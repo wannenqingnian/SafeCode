@@ -22,6 +22,7 @@ import android.view.autofill.AutofillId
 import android.view.autofill.AutofillManager
 import android.view.autofill.AutofillValue
 import android.widget.RemoteViews
+import androidx.core.content.FileProvider
 import io.flutter.embedding.android.FlutterFragmentActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
@@ -186,6 +187,43 @@ open class MainActivity : FlutterFragmentActivity() {
                             startActivity(intent)
                         }
                         result.success(true)
+                    }
+                    "installApk" -> {
+                        val path = call.argument<String>("path") ?: ""
+                        val apkFile = File(path)
+                        if (path.isEmpty() || !apkFile.exists()) {
+                            result.error("APK_NOT_FOUND", "安装包文件不存在", null)
+                            return@setMethodCallHandler
+                        }
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+                            !packageManager.canRequestPackageInstalls()
+                        ) {
+                            val settingsIntent = Intent(
+                                Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                                Uri.parse("package:$packageName")
+                            ).apply {
+                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            }
+                            startActivity(settingsIntent)
+                            result.success("permission_required")
+                            return@setMethodCallHandler
+                        }
+                        try {
+                            val uri = FileProvider.getUriForFile(
+                                this,
+                                "$packageName.fileprovider",
+                                apkFile
+                            )
+                            val installIntent = Intent(Intent.ACTION_VIEW).apply {
+                                setDataAndType(uri, "application/vnd.android.package-archive")
+                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            }
+                            startActivity(installIntent)
+                            result.success("started")
+                        } catch (e: Exception) {
+                            result.error("INSTALL_APK_ERR", e.message, null)
+                        }
                     }
                     "getAppIconsForPackages" -> {
                         val packages = call.argument<List<String>>("packages") ?: emptyList()

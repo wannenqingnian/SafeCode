@@ -160,7 +160,15 @@ class SafeCodeAutofillService : AutofillService() {
             return
         }
 
-        val targetLabel = safeDomain ?: caller ?: "此应用"
+        val appLabel = caller?.let { pkg ->
+            try {
+                val ai = packageManager.getApplicationInfo(pkg, 0)
+                packageManager.getApplicationLabel(ai)?.toString()?.trim()?.ifEmpty { pkg }
+            } catch (_: Exception) {
+                pkg
+            }
+        }
+        val targetLabel = safeDomain ?: appLabel ?: "此应用"
         val presentation = RemoteViews(packageName, android.R.layout.simple_list_item_1).apply {
             setTextViewText(android.R.id.text1, "使用 SafeCode 填充 ($targetLabel)")
         }

@@ -694,27 +694,97 @@ class SettingsScreen extends ConsumerWidget {
                           themeNotifier.setThemeMode(s.first),
                     ),
                     const SizedBox(height: 14),
+                    Row(
+                      children: [
+                        Text(
+                          themeState.liquidGlass
+                              ? '液态玻璃与界面强调色'
+                              : '界面强调色',
+                          style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                            color: Theme.of(context).colorScheme.onSurfaceVariant,
+                          ),
+                        ),
+                        const Spacer(),
+                        Text(
+                          _colorToHex(themeState.seedColor),
+                          style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                            fontFamily: 'monospace',
+                            color: Theme.of(context).colorScheme.onSurfaceVariant,
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 10),
                     Wrap(
                       spacing: 12,
                       runSpacing: 10,
-                      children: _seedColors.map((c) {
-                        final selected =
-                            c.toARGB32() == themeState.seedColor.toARGB32();
-                        return GestureDetector(
-                          onTap: () => themeNotifier.setSeedColor(c),
-                          child: CircleAvatar(
-                            radius: 17,
-                            backgroundColor: c,
-                            child: selected
-                                ? const Icon(
-                                    Icons.check_rounded,
-                                    color: Colors.white,
+                      children: [
+                        ..._seedColors.map((c) {
+                          final selected =
+                              c.toARGB32() == themeState.seedColor.toARGB32();
+                          return GestureDetector(
+                            onTap: () => themeNotifier.setSeedColor(c),
+                            child: CircleAvatar(
+                              radius: 17,
+                              backgroundColor: c,
+                              child: selected
+                                  ? const Icon(
+                                      Icons.check_rounded,
+                                      color: Colors.white,
+                                      size: 18,
+                                    )
+                                  : null,
+                            ),
+                          );
+                        }),
+                        Builder(
+                          builder: (ctx) {
+                            final scheme = Theme.of(ctx).colorScheme;
+                            final isCustom = !_seedColors.any(
+                              (c) =>
+                                  c.toARGB32() ==
+                                  themeState.seedColor.toARGB32(),
+                            );
+                            return Tooltip(
+                              message: '自定义强调色',
+                              child: GestureDetector(
+                                onTap: () => _showCustomAccentColorDialog(
+                                  context,
+                                  themeState.seedColor,
+                                  themeNotifier.setSeedColor,
+                                ),
+                                child: Container(
+                                  width: 34,
+                                  height: 34,
+                                  decoration: BoxDecoration(
+                                    shape: BoxShape.circle,
+                                    color: isCustom
+                                        ? themeState.seedColor
+                                        : scheme.surfaceContainerHighest,
+                                    border: Border.all(
+                                      color: isCustom
+                                          ? scheme.onSurface
+                                          : scheme.outlineVariant,
+                                      width: isCustom ? 2 : 1.2,
+                                    ),
+                                  ),
+                                  child: Icon(
+                                    Icons.palette_outlined,
                                     size: 18,
-                                  )
-                                : null,
-                          ),
-                        );
-                      }).toList(),
+                                    color: isCustom
+                                        ? (themeState.seedColor
+                                                    .computeLuminance() >
+                                                0.55
+                                            ? Colors.black87
+                                            : Colors.white)
+                                        : scheme.onSurfaceVariant,
+                                  ),
+                                ),
+                              ),
+                            );
+                          },
+                        ),
+                      ],
                     ),
                   ],
                 ),
@@ -772,6 +842,148 @@ class SettingsScreen extends ConsumerWidget {
         ],
       ),
     );
+  }
+
+  static String _colorToHex(Color color) {
+    final rgb = color.toARGB32() & 0x00FFFFFF;
+    return '#${rgb.toRadixString(16).padLeft(6, '0').toUpperCase()}';
+  }
+
+  static Color? _tryParseHexColor(String raw) {
+    final cleaned = raw.trim().replaceFirst('#', '');
+    if (!RegExp(r'^[0-9a-fA-F]{6}$').hasMatch(cleaned)) return null;
+    final val = int.tryParse(cleaned, radix: 16);
+    if (val == null) return null;
+    return Color(0xFF000000 | val);
+  }
+
+  Future<void> _showCustomAccentColorDialog(
+    BuildContext context,
+    Color initial,
+    void Function(Color color) onApply,
+  ) async {
+    var hsl = HSLColor.fromColor(initial);
+    final hexCtrl = TextEditingController(text: _colorToHex(initial));
+    String? hexError;
+
+    final picked = await showDialog<Color>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialogState) {
+          final current = hsl.toColor();
+          final onPreview = current.computeLuminance() > 0.55
+              ? Colors.black87
+              : Colors.white;
+          void updateFromHsl(HSLColor next) {
+            setDialogState(() {
+              hsl = next;
+              hexError = null;
+              hexCtrl.text = _colorToHex(next.toColor());
+            });
+          }
+
+          return AlertDialog(
+            title: const Text('自定义强调色'),
+            content: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Container(
+                    height: 56,
+                    decoration: BoxDecoration(
+                      borderRadius: BorderRadius.circular(14),
+                      gradient: LinearGradient(
+                        colors: [
+                          current,
+                          hsl
+                              .withHue((hsl.hue + 34) % 360)
+                              .toColor(),
+                        ],
+                      ),
+                    ),
+                    alignment: Alignment.center,
+                    child: Text(
+                      '预览 ${_colorToHex(current)}',
+                      style: TextStyle(
+                        color: onPreview,
+                        fontWeight: FontWeight.w700,
+                        fontFamily: 'monospace',
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 14),
+                  Text('色相 (${hsl.hue.round()}°)',
+                      style: Theme.of(ctx).textTheme.labelMedium),
+                  Slider(
+                    value: hsl.hue,
+                    min: 0,
+                    max: 360,
+                    activeColor: current,
+                    onChanged: (v) => updateFromHsl(hsl.withHue(v)),
+                  ),
+                  Text('饱和度 (${(hsl.saturation * 100).round()}%)',
+                      style: Theme.of(ctx).textTheme.labelMedium),
+                  Slider(
+                    value: hsl.saturation,
+                    min: 0.05,
+                    max: 1.0,
+                    activeColor: current,
+                    onChanged: (v) => updateFromHsl(hsl.withSaturation(v)),
+                  ),
+                  Text('亮度 (${(hsl.lightness * 100).round()}%)',
+                      style: Theme.of(ctx).textTheme.labelMedium),
+                  Slider(
+                    value: hsl.lightness.clamp(0.18, 0.82),
+                    min: 0.18,
+                    max: 0.82,
+                    activeColor: current,
+                    onChanged: (v) => updateFromHsl(hsl.withLightness(v)),
+                  ),
+                  const SizedBox(height: 8),
+                  TextField(
+                    controller: hexCtrl,
+                    decoration: InputDecoration(
+                      labelText: '十六进制色值 (#RRGGBB)',
+                      errorText: hexError,
+                      border: const OutlineInputBorder(),
+                      isDense: true,
+                    ),
+                    onChanged: (v) {
+                      final parsed = _tryParseHexColor(v);
+                      setDialogState(() {
+                        if (parsed != null) {
+                          hsl = HSLColor.fromColor(parsed);
+                          hexError = null;
+                        } else {
+                          hexError = '请输入 6 位十六进制色值，如 #3B82F6';
+                        }
+                      });
+                    },
+                  ),
+                ],
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.of(ctx).pop(),
+                child: const Text('取消'),
+              ),
+              FilledButton(
+                onPressed: hexError == null
+                    ? () => Navigator.of(ctx).pop(current)
+                    : null,
+                child: const Text('应用'),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+    hexCtrl.dispose();
+    if (picked != null) {
+      onApply(picked);
+    }
   }
 
   Future<void> _openExternalUrl(
@@ -836,17 +1048,58 @@ class SettingsScreen extends ConsumerWidget {
     } catch (_) {}
   }
 
+  Future<void> _installAndroidApk(
+    BuildContext context,
+    WidgetRef ref,
+    File file,
+  ) async {
+    try {
+      final status =
+          await ref.read(androidSecurityProvider).installApk(file.path);
+      if (!context.mounted) return;
+      if (status == 'permission_required') {
+        await showDialog<void>(
+          context: context,
+          builder: (ctx) => AlertDialog(
+            title: const Text('需要授权“安装未知应用”'),
+            content: const Text(
+              '请在刚打开的系统设置中允许 SafeCode 安装应用，然后返回点击「继续安装」。',
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.of(ctx).pop(),
+                child: const Text('稍后'),
+              ),
+              FilledButton(
+                onPressed: () {
+                  Navigator.of(ctx).pop();
+                  _installAndroidApk(context, ref, file);
+                },
+                child: const Text('继续安装'),
+              ),
+            ],
+          ),
+        );
+      } else if (status != 'started') {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('当前环境不支持直接拉起安装器')),
+        );
+      }
+    } catch (e) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('拉起安装失败：$e')),
+        );
+      }
+    }
+  }
+
   Future<void> _downloadAndPromptInstall(
     BuildContext context,
     WidgetRef ref,
     UpdateAsset asset,
   ) async {
-    // Android 直接唤起系统浏览器下载 APK，避免系统安装权限弹窗受阻
-    if (Platform.isAndroid) {
-      await _openExternalUrl(context, ref, asset.downloadUrl);
-      return;
-    }
-
+    var cancelled = false;
     final progress = ValueNotifier<({int received, int total})>(
       (received: 0, total: asset.sizeBytes),
     );
@@ -858,10 +1111,12 @@ class SettingsScreen extends ConsumerWidget {
         content: ValueListenableBuilder<({int received, int total})>(
           valueListenable: progress,
           builder: (_, p, _) {
-            final ratio = p.total > 0 ? (p.received / p.total).clamp(0.0, 1.0) : null;
+            final ratio =
+                p.total > 0 ? (p.received / p.total).clamp(0.0, 1.0) : null;
+            final pct = ratio != null ? ' (${(ratio * 100).toStringAsFixed(0)}%)' : '';
             final recMb = (p.received / (1024 * 1024)).toStringAsFixed(2);
             final totMb = p.total > 0
-                ? ' / ${(p.total / (1024 * 1024)).toStringAsFixed(2)} MB'
+                ? ' / ${(p.total / (1024 * 1024)).toStringAsFixed(2)} MB$pct'
                 : ' MB';
             return Column(
               mainAxisSize: MainAxisSize.min,
@@ -876,6 +1131,12 @@ class SettingsScreen extends ConsumerWidget {
             );
           },
         ),
+        actions: [
+          TextButton(
+            onPressed: () => cancelled = true,
+            child: const Text('取消下载'),
+          ),
+        ],
       ),
     );
 
@@ -885,6 +1146,7 @@ class SettingsScreen extends ConsumerWidget {
       downloaded = await UpdateService().downloadAsset(
         asset,
         onProgress: (r, t) => progress.value = (received: r, total: t),
+        isCancelled: () => cancelled,
       );
     } catch (e) {
       error = e;
@@ -894,6 +1156,13 @@ class SettingsScreen extends ConsumerWidget {
 
     if (!context.mounted) return;
     Navigator.of(context, rootNavigator: true).pop();
+
+    if (error is UpdateDownloadCancelledException || cancelled) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('已取消安装包下载')),
+      );
+      return;
+    }
 
     if (error != null || downloaded == null) {
       await showDialog<void>(
@@ -936,25 +1205,34 @@ class SettingsScreen extends ConsumerWidget {
       context: context,
       builder: (ctx) => AlertDialog(
         title: const Text('安装包已下载完成'),
-        content: Text('保存路径：\n${file.path}'),
+        content: Text(
+          Platform.isAndroid
+              ? '安装包「${asset.name}」已下载完成，可直接点击下方按钮安装更新。'
+              : '保存路径：\n${file.path}',
+        ),
         actions: [
           TextButton(
             onPressed: () => Navigator.of(ctx).pop(),
             child: const Text('稍后安装'),
           ),
-          TextButton(
-            onPressed: () {
-              Navigator.of(ctx).pop();
-              _revealInFolder(file);
-            },
-            child: const Text('打开所在文件夹'),
-          ),
+          if (!Platform.isAndroid)
+            TextButton(
+              onPressed: () {
+                Navigator.of(ctx).pop();
+                _revealInFolder(file);
+              },
+              child: const Text('打开所在文件夹'),
+            ),
           FilledButton(
             onPressed: () {
               Navigator.of(ctx).pop();
-              _openLocalInstaller(context, file);
+              if (Platform.isAndroid) {
+                _installAndroidApk(context, ref, file);
+              } else {
+                _openLocalInstaller(context, file);
+              }
             },
-            child: const Text('立即打开安装'),
+            child: Text(Platform.isAndroid ? '立即安装' : '立即打开安装'),
           ),
         ],
       ),

@@ -247,15 +247,15 @@ class LiquidGlassBackdrop extends StatelessWidget {
                         begin: Alignment.topLeft,
                         end: Alignment.bottomRight,
                         colors: isDark
-                            ? const [
-                                Color(0xFF0A0E1A),
-                                Color(0xFF11182A),
-                                Color(0xFF0B101D),
+                            ? [
+                                Color.lerp(const Color(0xFF0A0E1A), seedColor, 0.14)!,
+                                Color.lerp(const Color(0xFF11182A), hsl.withHue((hsl.hue + 32) % 360).toColor(), 0.16)!,
+                                Color.lerp(const Color(0xFF0B101D), hsl.withHue((hsl.hue + 320) % 360).toColor(), 0.12)!,
                               ]
-                            : const [
-                                Color(0xFFEEF4FF),
-                                Color(0xFFF6F2FF),
-                                Color(0xFFEAF7F8),
+                            : [
+                                Color.lerp(const Color(0xFFF6F8FC), seedColor, 0.14)!,
+                                Color.lerp(const Color(0xFFF9F7FD), hsl.withHue((hsl.hue + 36) % 360).toColor(), 0.12)!,
+                                Color.lerp(const Color(0xFFF3F8FA), hsl.withHue((hsl.hue + 320) % 360).toColor(), 0.10)!,
                               ],
                       ),
                     ),

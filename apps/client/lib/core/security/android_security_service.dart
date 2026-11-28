@@ -27,13 +27,21 @@ class InstalledAppInfo {
 
   String get displayValue => '$label ($packageName)';
 
-  /// 从 "微信 (com.tencent.mm)" 或 "com.tencent.mm" 中提取包名
+  /// 从 "微信 (com.tencent.mm)"、"androidapp://com.tencent.mm" 或 "com.tencent.mm" 中提取包名
   static String extractPackageName(String raw) {
     final trimmed = raw.trim();
-    final match = RegExp(r'\(([a-zA-Z0-9_]+(?:\.[a-zA-Z0-9_]+)+)\)\s*$')
+    if (trimmed.isEmpty) return '';
+    if (trimmed.toLowerCase().startsWith('androidapp://')) {
+      final rest = trimmed.substring('androidapp://'.length).split('/').first.trim();
+      if (RegExp(r'^[a-zA-Z0-9_]+(?:\.[a-zA-Z0-9_-]+)+$').hasMatch(rest)) {
+        return rest;
+      }
+      return '';
+    }
+    final match = RegExp(r'\(([a-zA-Z0-9_]+(?:\.[a-zA-Z0-9_-]+)+)\)\s*$')
         .firstMatch(trimmed);
     if (match != null) return match.group(1)!;
-    if (RegExp(r'^[a-zA-Z0-9_]+(?:\.[a-zA-Z0-9_]+)+$').hasMatch(trimmed)) {
+    if (RegExp(r'^[a-zA-Z0-9_]+(?:\.[a-zA-Z0-9_-]+)+$').hasMatch(trimmed)) {
       return trimmed;
     }
     return '';
@@ -156,6 +164,19 @@ class AndroidSecurityService {
           false;
     } on MissingPluginException {
       return false;
+    }
+  }
+
+  /// 通过 Android FileProvider 唤起系统安装器安装已下载的 APK。
+  /// 返回 "started" 表示已拉起安装器，"permission_required" 表示已跳转授权「安装未知应用」。
+  Future<String> installApk(String filePath) async {
+    try {
+      return (await _channel.invokeMethod<String>('installApk', {
+            'path': filePath,
+          })) ??
+          'unsupported';
+    } on MissingPluginException {
+      return 'unsupported';
     }
   }
 

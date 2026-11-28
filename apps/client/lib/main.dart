@@ -8,10 +8,12 @@ import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
+import 'core/security/android_security_service.dart';
 import 'core/state/vault_providers.dart';
 import 'core/security/session_quick_unlock.dart';
 import 'core/theme/liquid_glass.dart';
 import 'features/auth/setup_unlock_screen.dart';
+import 'features/autofill/autofill_picker_screen.dart';
 import 'features/home/home_shell.dart';
 
 void main() {
@@ -121,24 +123,33 @@ class _SafeCodeAppState extends ConsumerState<SafeCodeApp> {
         liquidGlass: themeState.liquidGlass,
       ),
       builder: (context, child) {
-        final backdrop = LiquidGlassBackdrop(
-          enabled: themeState.liquidGlass,
-          seedColor: themeState.seedColor,
-          child: child ?? const SizedBox.shrink(),
-        );
+        final autofillReq = ref.watch(_pendingAutofillProvider).valueOrNull;
+        final isAutofillDrawer = autofillReq != null;
+        final content = isAutofillDrawer
+            ? (child ?? const SizedBox.shrink())
+            : LiquidGlassBackdrop(
+                enabled: themeState.liquidGlass,
+                seedColor: themeState.seedColor,
+                child: child ?? const SizedBox.shrink(),
+              );
         return VaultSessionNotifier.isWindows
             ? Listener(
                 behavior: HitTestBehavior.translucent,
                 onPointerDown: (_) => _onWindowsActivity(),
                 onPointerSignal: (_) => _onWindowsActivity(),
-                child: backdrop,
+                child: content,
               )
-            : backdrop;
+            : content;
       },
       home: const _RootGate(),
     );
   }
 }
+
+final _pendingAutofillProvider =
+    FutureProvider<AutofillRequestInfo?>((ref) async {
+  return ref.read(androidSecurityProvider).getPendingAutofillRequest();
+});
 
 class _RootGate extends ConsumerWidget {
   const _RootGate();
@@ -146,6 +157,22 @@ class _RootGate extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final status = ref.watch(vaultSessionProvider.select((s) => s.status));
+    final autofillReq = ref.watch(_pendingAutofillProvider).valueOrNull;
+
+    if (autofillReq != null) {
+      if (status == VaultAuthStatus.unlocked) {
+        return AutofillPickerScreen(
+          key: const ValueKey('autofill_drawer'),
+          request: autofillReq,
+        );
+      }
+      if (status == VaultAuthStatus.locked) {
+        return _AutofillUnlockDrawer(
+          onDismiss: () => ref.read(androidSecurityProvider).cancelAutofill(),
+        );
+      }
+    }
+
     return switch (status) {
       VaultAuthStatus.loading => const Scaffold(
           key: ValueKey('loading'),
@@ -163,5 +190,75 @@ class _RootGate extends ConsumerWidget {
           key: ValueKey('home'),
         ),
     };
+  }
+}
+
+class _AutofillUnlockDrawer extends StatelessWidget {
+  const _AutofillUnlockDrawer({required this.onDismiss});
+
+  final VoidCallback onDismiss;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final height = MediaQuery.sizeOf(context).height;
+    return PopScope(
+      canPop: false,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) onDismiss();
+      },
+      child: Scaffold(
+        backgroundColor: Colors.transparent,
+        body: Stack(
+          children: [
+            Positioned.fill(
+              child: GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTap: onDismiss,
+                child: ColoredBox(
+                  color: Colors.black.withValues(alpha: 0.28),
+                ),
+              ),
+            ),
+            Align(
+              alignment: Alignment.bottomCenter,
+              child: Material(
+                color: theme.colorScheme.surface,
+                elevation: 16,
+                borderRadius: const BorderRadius.vertical(
+                  top: Radius.circular(24),
+                ),
+                clipBehavior: Clip.antiAlias,
+                child: SizedBox(
+                  height: height * 0.76,
+                  width: double.infinity,
+                  child: Column(
+                    children: [
+                      Padding(
+                        padding: const EdgeInsets.only(top: 10, bottom: 2),
+                        child: Container(
+                          width: 38,
+                          height: 4,
+                          decoration: BoxDecoration(
+                            color: theme.colorScheme.outlineVariant,
+                            borderRadius: BorderRadius.circular(2),
+                          ),
+                        ),
+                      ),
+                      const Expanded(
+                        child: SetupUnlockScreen(
+                          key: ValueKey('autofill_unlock'),
+                          isSetupMode: false,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
   }
 }

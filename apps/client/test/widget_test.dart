@@ -185,6 +185,89 @@ void main() {
     expect(find.text('已按单条设置隐藏 1 条关闭自动填充的密码'), findsOneWidget);
   });
 
+  testWidgets('App autofill matches strictly by Android package name in drawer',
+      (WidgetTester tester) async {
+    final now = DateTime.now().toUtc();
+    final items = [
+      VaultItem(
+        id: 'app-field-match',
+        vaultId: 'default',
+        type: VaultItemType.websiteLogin,
+        payload: const VaultItemPayload(
+          title: 'Gmail Work',
+          username: 'work@gmail.com',
+          customFields: [
+            CustomField(
+              id: 'app-1',
+              label: '应用程序',
+              value: 'Gmail (com.google.android.gm)',
+              fieldType: 'app',
+              isProtected: false,
+            ),
+          ],
+        ),
+        createdAt: now,
+        updatedAt: now,
+      ),
+      VaultItem(
+        id: 'androidapp-url-match',
+        vaultId: 'default',
+        type: VaultItemType.websiteLogin,
+        payload: const VaultItemPayload(
+          title: 'Gmail Personal',
+          username: 'me@gmail.com',
+          urls: ['androidapp://com.google.android.gm'],
+        ),
+        createdAt: now,
+        updatedAt: now,
+      ),
+      VaultItem(
+        id: 'unrelated-name-only',
+        vaultId: 'default',
+        type: VaultItemType.websiteLogin,
+        payload: const VaultItemPayload(
+          title: 'Gmail Fake By Name',
+          username: 'fake@example.com',
+        ),
+        createdAt: now,
+        updatedAt: now,
+      ),
+    ];
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          vaultSessionProvider.overrideWith(
+            (_) => _TestVaultSessionNotifier(items),
+          ),
+        ],
+        child: const MaterialApp(
+          home: AutofillPickerScreen(
+            request: AutofillRequestInfo(
+              packageName: 'com.google.android.gm',
+              webDomain: '',
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // 默认严格按包名匹配，不展示仅名字相似的未绑定条目
+    expect(find.text('按包名匹配'), findsOneWidget);
+    expect(find.text('匹配此应用的账号 (2)'), findsOneWidget);
+    expect(find.text('Gmail Work'), findsOneWidget);
+    expect(find.text('Gmail Personal'), findsOneWidget);
+    expect(find.text('Gmail Fake By Name'), findsNothing);
+
+    // 主动展开全部条目后才显示搜索框和其他条目
+    await tester.tap(find.text('未找到？从全部条目中选择 (1)'));
+    await tester.pumpAndSettle();
+    await tester.drag(find.byType(ListView).first, const Offset(0, -300));
+    await tester.pumpAndSettle();
+    expect(find.text('Gmail Fake By Name'), findsOneWidget);
+  });
+
   testWidgets('VaultListScreen supports swipe-to-delete with undo',
       (WidgetTester tester) async {
     final now = DateTime.now().toUtc();

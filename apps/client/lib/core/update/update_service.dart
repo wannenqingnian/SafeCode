@@ -49,7 +49,7 @@ class UpdateCheckResult {
 class UpdateService {
   UpdateService({HttpClient? httpClient}) : _injectedClient = httpClient;
 
-  static const String currentVersion = '0.1.7';
+  static const String currentVersion = '0.1.8';
   static const String repoOwner = 'wannenqingnian';
   static const String repoName = 'SafeCode';
   static const String releasesPageUrl =
@@ -196,15 +196,23 @@ class UpdateService {
     }
   }
 
-  /// 将新版本安装包直接下载到本地下载目录，并通过 [onProgress] 汇报 (已下载字节, 总字节)
+  /// 将新版本安装包直接下载到本地目录，并通过 [onProgress] 汇报 (已下载字节, 总字节)
   Future<File> downloadAsset(
     UpdateAsset asset, {
     void Function(int received, int total)? onProgress,
+    bool Function()? isCancelled,
     Directory? targetDirOverride,
   }) async {
-    final targetDir = targetDirOverride ??
-        await getDownloadsDirectory() ??
-        await getApplicationDocumentsDirectory();
+    Directory targetDir;
+    if (targetDirOverride != null) {
+      targetDir = targetDirOverride;
+    } else if (Platform.isAndroid) {
+      final tmp = await getTemporaryDirectory();
+      targetDir = Directory(p.join(tmp.path, 'updates'));
+    } else {
+      targetDir = await getDownloadsDirectory() ??
+          await getApplicationDocumentsDirectory();
+    }
     if (!await targetDir.exists()) {
       await targetDir.create(recursive: true);
     }
@@ -230,6 +238,9 @@ class UpdateService {
       final sink = tempFile.openWrite();
       try {
         await for (final chunk in resp) {
+          if (isCancelled?.call() == true) {
+            throw const UpdateDownloadCancelledException();
+          }
           sink.add(chunk);
           received += chunk.length;
           onProgress?.call(received, total);
@@ -255,4 +266,11 @@ class UpdateService {
       }
     }
   }
+}
+
+class UpdateDownloadCancelledException implements Exception {
+  const UpdateDownloadCancelledException();
+
+  @override
+  String toString() => '已取消下载';
 }

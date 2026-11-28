@@ -940,46 +940,6 @@ class _SyncDevicesScreenState extends ConsumerState<SyncDevicesScreen> {
                     ),
                   ),
                 ],
-
-                const SizedBox(height: 14),
-                Card(
-                  elevation: 0,
-                  child: Padding(
-                    padding: const EdgeInsets.all(16),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Row(
-                          children: [
-                            const Icon(Icons.verified_user_outlined, size: 18),
-                            const SizedBox(width: 8),
-                            Expanded(
-                              child: Text(
-                                '多设备防覆盖保护',
-                                style: theme.textTheme.titleSmall?.copyWith(
-                                  fontWeight: FontWeight.bold,
-                                ),
-                              ),
-                            ),
-                          ],
-                        ),
-                        const SizedBox(height: 8),
-                        Text(
-                          '• 端到端加密：上传前本地 XChaCha20-Poly1305 加密，云盘不可见明文。\n'
-                          '• 逐条版本号合并：先拉取再按条目 Revision 与修改时间合并，旧设备不会覆盖新数据。\n'
-                          '• 冲突自动留副本：两台设备离线同时改同一条目时，保留新版并自动保存冲突副本。\n'
-                          '• ETag 并发锁：多设备同时上传触发 412 时自动重新拉取合并再提交。\n'
-                          '• 当前版本：Rev ${cfg.highestSeenRevision}'
-                          '${cfg.formattedLastSyncAt != null ? ' · 最近同步 ${cfg.formattedLastSyncAt}' : ''}',
-                          style: theme.textTheme.bodySmall?.copyWith(
-                            color: scheme.onSurfaceVariant,
-                            height: 1.55,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
               ],
             ),
           ),

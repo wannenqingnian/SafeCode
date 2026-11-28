@@ -927,8 +927,18 @@ class AppThemeNotifier extends StateNotifier<AppThemeState> {
         final raw = prefRows.first['value'] as String?;
         if (raw != null && raw.isNotEmpty) {
           final m = jsonDecode(raw) as Map<String, dynamic>;
+          final savedModeName = m['themeMode'] as String?;
+          final savedMode = ThemeMode.values.firstWhere(
+            (e) => e.name == savedModeName,
+            orElse: () => state.mode,
+          );
+          final savedSeedArgb = m['seedColorArgb'] as int?;
           state = state.copyWith(
             syncConfig: loadedSync ?? state.syncConfig,
+            mode: savedMode,
+            seedColor: savedSeedArgb != null
+                ? Color(savedSeedArgb)
+                : state.seedColor,
             liquidGlass: m['liquidGlass'] as bool? ?? state.liquidGlass,
             screenSecure: m['screenSecure'] as bool? ?? state.screenSecure,
             idleLockMinutes: m['idleLockMinutes'] as int? ?? state.idleLockMinutes,
@@ -983,6 +993,8 @@ class AppThemeNotifier extends StateNotifier<AppThemeState> {
         {
           'key': _prefsMetaKey,
           'value': jsonEncode({
+            'themeMode': state.mode.name,
+            'seedColorArgb': state.seedColor.toARGB32(),
             'liquidGlass': state.liquidGlass,
             'screenSecure': state.screenSecure,
             'idleLockMinutes': state.idleLockMinutes,
@@ -1006,8 +1018,16 @@ class AppThemeNotifier extends StateNotifier<AppThemeState> {
     } catch (_) {}
   }
 
-  void setThemeMode(ThemeMode mode) => state = state.copyWith(mode: mode);
-  void setSeedColor(Color color) => state = state.copyWith(seedColor: color);
+  void setThemeMode(ThemeMode mode) {
+    state = state.copyWith(mode: mode);
+    _savePrefs();
+  }
+
+  void setSeedColor(Color color) {
+    state = state.copyWith(seedColor: color);
+    _savePrefs();
+  }
+
   void setLocale(Locale locale) => state = state.copyWith(locale: locale);
 
   void setIdleLockMinutes(int minutes) {

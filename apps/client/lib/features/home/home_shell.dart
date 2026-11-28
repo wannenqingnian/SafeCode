@@ -100,8 +100,25 @@ class _HomeShellState extends ConsumerState<HomeShell>
     if (req == null || !mounted) return;
     _autofillDialogOpen = true;
     await Navigator.of(context).push(
-      MaterialPageRoute<void>(
-        builder: (_) => AutofillPickerScreen(request: req),
+      PageRouteBuilder<void>(
+        opaque: false,
+        barrierColor: Colors.transparent,
+        transitionDuration: const Duration(milliseconds: 220),
+        reverseTransitionDuration: const Duration(milliseconds: 180),
+        pageBuilder: (_, _, _) => AutofillPickerScreen(request: req),
+        transitionsBuilder: (_, animation, _, child) {
+          final curved = CurvedAnimation(
+            parent: animation,
+            curve: Curves.easeOutCubic,
+          );
+          return SlideTransition(
+            position: Tween<Offset>(
+              begin: const Offset(0, 1),
+              end: Offset.zero,
+            ).animate(curved),
+            child: child,
+          );
+        },
       ),
     );
     _autofillDialogOpen = false;
