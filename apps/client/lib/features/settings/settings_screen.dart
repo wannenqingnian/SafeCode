@@ -87,6 +87,144 @@ class SettingsScreen extends ConsumerWidget {
     newCtrl.dispose();
   }
 
+  Future<void> _showRegenerateRecoveryKeyDialog(
+    BuildContext context,
+    WidgetRef ref,
+  ) async {
+    final pwdCtrl = TextEditingController();
+    bool skipPwdCheck = false;
+    final action = await showDialog<String>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setState) => AlertDialog(
+          title: const Text('重新生成 256-bit 恢复密钥'),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text(
+                  '恢复密钥仅在忘记主密码时用于急救；登录新设备只需主密码配合云同步或加密备份，无需恢复密钥。',
+                ),
+                const SizedBox(height: 8),
+                Text(
+                  '重新生成后，旧的恢复密钥将立即永久作废。',
+                  style: TextStyle(
+                    color: Theme.of(ctx).colorScheme.error,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                const SizedBox(height: 12),
+                if (!skipPwdCheck)
+                  TextField(
+                    controller: pwdCtrl,
+                    obscureText: true,
+                    decoration: const InputDecoration(
+                      labelText: '输入当前主密码以确认',
+                      border: OutlineInputBorder(),
+                    ),
+                  ),
+                const SizedBox(height: 4),
+                CheckboxListTile(
+                  contentPadding: EdgeInsets.zero,
+                  dense: true,
+                  value: skipPwdCheck,
+                  onChanged: (v) => setState(() => skipPwdCheck = v ?? false),
+                  title: const Text('我忘记了主密码（使用当前已解锁会话直接签发）'),
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(),
+              child: const Text('取消'),
+            ),
+            FilledButton(
+              onPressed: () =>
+                  Navigator.of(ctx).pop(skipPwdCheck ? 'session' : 'password'),
+              child: const Text('生成新密钥'),
+            ),
+          ],
+        ),
+      ),
+    );
+    final enteredPwd = pwdCtrl.text;
+    pwdCtrl.dispose();
+    if (action == null || !context.mounted) return;
+    if (action == 'password' && enteredPwd.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('请输入当前主密码')),
+      );
+      return;
+    }
+
+    try {
+      final newCode = await ref
+          .read(vaultSessionProvider.notifier)
+          .regenerateRecoveryKey(
+            currentPassword: action == 'password' ? enteredPwd : null,
+          );
+      if (!context.mounted) return;
+      await showDialog<void>(
+        context: context,
+        barrierDismissible: false,
+        builder: (ctx) => AlertDialog(
+          title: const Text('新恢复密钥已生成'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text(
+                '旧恢复密钥已失效。请妥善离线保存以下新恢复密钥（仅用于忘记主密码时重置）：',
+              ),
+              const SizedBox(height: 12),
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: Theme.of(ctx).colorScheme.surfaceContainerHighest,
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: SelectableText(
+                  newCode,
+                  style: const TextStyle(
+                    fontFamily: 'monospace',
+                    fontSize: 13,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () async {
+                await ref.read(androidSecurityProvider).copySensitive(newCode);
+                if (ctx.mounted) {
+                  ScaffoldMessenger.of(ctx).showSnackBar(
+                    const SnackBar(content: Text('新恢复密钥已复制')),
+                  );
+                }
+              },
+              child: const Text('复制'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.of(ctx).pop(),
+              child: const Text('我已妥善保存'),
+            ),
+          ],
+        ),
+      );
+    } catch (e) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('重新生成失败: $e')),
+        );
+      }
+    }
+  }
+
   Future<void> _showSetupPinDialog(BuildContext context, WidgetRef ref) async {
     final pinCtrl = TextEditingController();
     final confirmCtrl = TextEditingController();
@@ -443,6 +581,13 @@ class SettingsScreen extends ConsumerWidget {
                 title: const Text('修改主密码'),
                 trailing: const Icon(Icons.chevron_right_rounded),
                 onTap: () => _showChangePasswordDialog(context, ref),
+              ),
+              ListTile(
+                leading: const Icon(Icons.vpn_key_outlined),
+                title: const Text('重新生成恢复密钥'),
+                subtitle: const Text('遗失或泄露时轮换新恢复密钥，旧密钥立即作废'),
+                trailing: const Icon(Icons.chevron_right_rounded),
+                onTap: () => _showRegenerateRecoveryKeyDialog(context, ref),
               ),
               ListTile(
                 leading: const Icon(Icons.lock_rounded),

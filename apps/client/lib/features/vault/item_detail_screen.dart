@@ -34,9 +34,20 @@ class _ItemDetailScreenState extends ConsumerState<ItemDetailScreen> {
         ref.read(vaultSessionProvider.notifier).recordItemViewed(widget.itemId);
       }
     });
-    ref.read(androidSecurityProvider).getInstalledApps().then((_) {
-      if (mounted) setState(() {});
-    });
+    final initialItem = ref.read(vaultRepositoryProvider).getItemById(widget.itemId);
+    final appValues = [
+      if (initialItem != null)
+        for (final cf in initialItem.payload.customFields)
+          if (cf.fieldType == 'app' && cf.value.trim().isNotEmpty) cf.value,
+    ];
+    if (appValues.isNotEmpty) {
+      ref
+          .read(androidSecurityProvider)
+          .prefetchIconsForPackages(appValues)
+          .then((ok) {
+        if (ok && mounted) setState(() {});
+      });
+    }
     _totpTimer = Timer.periodic(const Duration(seconds: 1), (_) {
       _refreshTotp();
     });
@@ -208,7 +219,9 @@ class _ItemDetailScreenState extends ConsumerState<ItemDetailScreen> {
             ),
           if (payload.password.isNotEmpty)
             Card(
+              clipBehavior: Clip.antiAlias,
               child: ListTile(
+                onTap: () => _copySensitive('密码', payload.password),
                 title: const Text('密码', style: TextStyle(fontSize: 12)),
                 subtitle: _showPassword
                     ? _ColoredPasswordText(password: payload.password)
@@ -220,29 +233,22 @@ class _ItemDetailScreenState extends ConsumerState<ItemDetailScreen> {
                           fontWeight: FontWeight.w600,
                         ),
                       ),
-                trailing: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    IconButton(
-                      icon: Icon(
-                        _showPassword
-                            ? Icons.visibility_off_rounded
-                            : Icons.visibility_rounded,
-                      ),
-                      onPressed: () =>
-                          setState(() => _showPassword = !_showPassword),
-                    ),
-                    IconButton(
-                      icon: const Icon(Icons.copy_rounded),
-                      onPressed: () => _copySensitive('密码', payload.password),
-                    ),
-                  ],
+                trailing: IconButton(
+                  tooltip: _showPassword ? '隐藏密码' : '显示密码',
+                  icon: Icon(
+                    _showPassword
+                        ? Icons.visibility_off_rounded
+                        : Icons.visibility_rounded,
+                  ),
+                  onPressed: () =>
+                      setState(() => _showPassword = !_showPassword),
                 ),
               ),
             ),
           if (_totpCode != null) ...[
             const SizedBox(height: 8),
             Card(
+              clipBehavior: Clip.antiAlias,
               elevation: 0,
               color: theme.colorScheme.secondaryContainer.withValues(alpha: 0.4),
               shape: RoundedRectangleBorder(
@@ -250,6 +256,7 @@ class _ItemDetailScreenState extends ConsumerState<ItemDetailScreen> {
                 side: BorderSide(color: theme.colorScheme.outlineVariant),
               ),
               child: ListTile(
+                onTap: () => _copySensitive('验证码', _totpCode!),
                 leading: SizedBox(
                   width: 32,
                   height: 32,
@@ -277,52 +284,40 @@ class _ItemDetailScreenState extends ConsumerState<ItemDetailScreen> {
                     fontWeight: FontWeight.bold,
                   ),
                 ),
-                trailing: IconButton(
-                  icon: const Icon(Icons.copy_rounded),
-                  onPressed: () => _copySensitive('验证码', _totpCode!),
-                ),
               ),
             ),
           ],
           if (payload.urls.isNotEmpty) ...[
             const SizedBox(height: 8),
             Card(
+              clipBehavior: Clip.antiAlias,
               child: ListTile(
+                onTap: () => _copySensitive('网址', payload.urls.first),
                 title: const Text('网站网址', style: TextStyle(fontSize: 12)),
                 subtitle: Text(
                   payload.urls.join('\n'),
                   style: const TextStyle(fontSize: 15),
                 ),
-                trailing: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    IconButton(
-                      tooltip: '打开网页',
-                      icon: const Icon(Icons.open_in_browser_rounded),
-                      onPressed: () {
-                        final targetUrl = payload.urls.first;
-                        if (ref.read(appThemeProvider).useBuiltInBrowser) {
-                          Navigator.of(context).push(
-                            MaterialPageRoute<void>(
-                              builder: (_) => InAppBrowserScreen(
-                                initialUrl: targetUrl,
-                                linkedItem: item,
-                              ),
-                            ),
-                          );
-                        } else {
-                          ref
-                              .read(androidSecurityProvider)
-                              .openExternalUrl(targetUrl);
-                        }
-                      },
-                    ),
-                    IconButton(
-                      tooltip: '复制网址',
-                      icon: const Icon(Icons.copy_rounded),
-                      onPressed: () => _copySensitive('网址', payload.urls.first),
-                    ),
-                  ],
+                trailing: IconButton(
+                  tooltip: '打开网页',
+                  icon: const Icon(Icons.open_in_browser_rounded),
+                  onPressed: () {
+                    final targetUrl = payload.urls.first;
+                    if (ref.read(appThemeProvider).useBuiltInBrowser) {
+                      Navigator.of(context).push(
+                        MaterialPageRoute<void>(
+                          builder: (_) => InAppBrowserScreen(
+                            initialUrl: targetUrl,
+                            linkedItem: item,
+                          ),
+                        ),
+                      );
+                    } else {
+                      ref
+                          .read(androidSecurityProvider)
+                          .openExternalUrl(targetUrl);
+                    }
+                  },
                 ),
               ),
             ),
@@ -431,6 +426,7 @@ class _ItemDetailScreenState extends ConsumerState<ItemDetailScreen> {
                         for (final h in payload.passwordHistory)
                           ListTile(
                             dense: true,
+                            onTap: () => _copySensitive('历史密码', h.password),
                             title: Text(
                               _showPassword ? h.password : '••••••••••••',
                               style: const TextStyle(fontFamily: 'monospace'),
@@ -438,10 +434,6 @@ class _ItemDetailScreenState extends ConsumerState<ItemDetailScreen> {
                             subtitle: Text(
                               h.changedAt.toLocal().toString().substring(0, 19),
                               style: theme.textTheme.bodySmall,
-                            ),
-                            trailing: TextButton(
-                              onPressed: () => _copySensitive('历史密码', h.password),
-                              child: const Text('复制'),
                             ),
                           ),
                       ],
@@ -473,7 +465,7 @@ class _ColoredPasswordText extends StatelessWidget {
       }
       spans.add(TextSpan(text: ch, style: TextStyle(color: color)));
     }
-    return SelectableText.rich(
+    return Text.rich(
       TextSpan(
         style: const TextStyle(
           fontFamily: 'monospace',
@@ -508,7 +500,9 @@ class _AppFieldCard extends StatelessWidget {
     final iconBytes = appInfo?.iconBytes;
 
     return Card(
+      clipBehavior: Clip.antiAlias,
       child: ListTile(
+        onTap: onCopy,
         leading: iconBytes != null && iconBytes.isNotEmpty
             ? ClipRRect(
                 borderRadius: BorderRadius.circular(8),
@@ -542,11 +536,6 @@ class _AppFieldCard extends StatelessWidget {
               ),
           ],
         ),
-        trailing: IconButton(
-          tooltip: '复制包名',
-          icon: const Icon(Icons.copy_rounded),
-          onPressed: onCopy,
-        ),
       ),
     );
   }
@@ -566,13 +555,11 @@ class _FieldCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Card(
+      clipBehavior: Clip.antiAlias,
       child: ListTile(
+        onTap: onCopy,
         title: Text(label, style: const TextStyle(fontSize: 12)),
         subtitle: Text(value, style: const TextStyle(fontSize: 15)),
-        trailing: IconButton(
-          icon: const Icon(Icons.copy_rounded),
-          onPressed: onCopy,
-        ),
       ),
     );
   }

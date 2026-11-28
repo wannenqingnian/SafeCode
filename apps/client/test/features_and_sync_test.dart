@@ -82,6 +82,35 @@ void main() {
       );
       expect(repo.isUnlocked, isTrue);
 
+      // 重新生成恢复密钥：旧恢复密钥失效，新恢复密钥可用
+      await expectLater(
+        () => repo.regenerateRecoveryKey(
+          currentPassword: 'WrongPassword!',
+          enforceMinKdfParams: false,
+        ),
+        throwsA(isA<SafeCodeCryptoException>()),
+      );
+      final rotatedRecoveryCode = await repo.regenerateRecoveryKey(
+        currentPassword: 'RecoveredMaster#2028',
+        enforceMinKdfParams: false,
+      );
+      expect(rotatedRecoveryCode, isNot(equals(recoveryCode)));
+      repo.lock();
+      await expectLater(
+        () => repo.recoverWithRecoveryKey(
+          recoveryCode: recoveryCode,
+          newMasterPassword: 'ShouldFail#2029',
+          enforceMinKdfParams: false,
+        ),
+        throwsA(isA<SafeCodeCryptoException>()),
+      );
+      await repo.recoverWithRecoveryKey(
+        recoveryCode: rotatedRecoveryCode,
+        newMasterPassword: 'RotatedRecovery#2029',
+        enforceMinKdfParams: false,
+      );
+      expect(repo.isUnlocked, isTrue);
+
       // 本地加密备份 (.safecode.bak) 与恢复 + Bitwarden/KeePass/CSV 导入
       final ie = GeneralImporterExporter(repo: repo, crypto: crypto);
       final bakBytes = await ie.createEncryptedBackup(

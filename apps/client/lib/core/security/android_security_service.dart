@@ -57,6 +57,8 @@ class AndroidSecurityService {
 
   Timer? _clipboardClearTimer;
   List<InstalledAppInfo>? _cachedApps;
+  final Map<String, InstalledAppInfo> _appsByPkg = <String, InstalledAppInfo>{};
+  final Set<String> _fetchedIconPkgs = <String>{};
   bool autoClearClipboard = true;
   Duration defaultClearAfter = const Duration(seconds: 30);
 
@@ -194,20 +196,64 @@ class AndroidSecurityService {
           .where((a) => a.label.isNotEmpty && a.packageName.isNotEmpty)
           .toList();
       _cachedApps = apps;
+      for (final a in apps) {
+        _appsByPkg[a.packageName] = a;
+        _fetchedIconPkgs.add(a.packageName);
+      }
       return apps;
     } on MissingPluginException {
       return const [];
     }
   }
 
-  /// 按包名或展示字符串在已缓存应用列表中查找应用（含图标）
+  /// 按需仅预加载指定包名的应用图标（配合原生磁盘缓存，毫秒级返回，避免扫描全手机应用）
+  Future<bool> prefetchIconsForPackages(Iterable<String> rawValues) async {
+    final missing = <String>[];
+    for (final raw in rawValues) {
+      final pkg = InstalledAppInfo.extractPackageName(raw);
+      if (pkg.isNotEmpty && !_fetchedIconPkgs.contains(pkg)) {
+        _fetchedIconPkgs.add(pkg);
+        missing.add(pkg);
+      }
+    }
+    if (missing.isEmpty) return false;
+    try {
+      final raw = await _channel.invokeMethod<List<dynamic>>(
+        'getAppIconsForPackages',
+        {'packages': missing},
+      );
+      if (raw == null || raw.isEmpty) return false;
+      var updated = false;
+      for (final m in raw.whereType<Map<dynamic, dynamic>>()) {
+        final pkg = (m['packageName'] ?? '').toString();
+        final label = (m['label'] ?? '').toString();
+        if (pkg.isEmpty) continue;
+        _appsByPkg[pkg] = InstalledAppInfo(
+          label: label.isEmpty ? pkg : label,
+          packageName: pkg,
+          iconBytes: m['icon'] is Uint8List ? m['icon'] as Uint8List : null,
+        );
+        updated = true;
+      }
+      return updated;
+    } on MissingPluginException {
+      return false;
+    }
+  }
+
+  /// 按包名或展示字符串在已缓存应用列表中 O(1) 查找应用（含图标）
   InstalledAppInfo? findCachedApp(String rawValue) {
-    final apps = _cachedApps;
-    if (apps == null || apps.isEmpty) return null;
     final pkg = InstalledAppInfo.extractPackageName(rawValue);
     if (pkg.isEmpty) return null;
+    final direct = _appsByPkg[pkg];
+    if (direct != null) return direct;
+    final apps = _cachedApps;
+    if (apps == null || apps.isEmpty) return null;
     for (final a in apps) {
-      if (a.packageName == pkg) return a;
+      if (a.packageName == pkg) {
+        _appsByPkg[pkg] = a;
+        return a;
+      }
     }
     return null;
   }

@@ -1,6 +1,32 @@
-# SafeCode
+<p align="center">
+  <img src="assets/brand/safecode_icon_rounded.png" width="96" height="96" alt="SafeCode Logo" />
+</p>
 
-SafeCode 是一款**零知识（Zero-Knowledge）、端到端加密（E2EE）的跨平台密码管理软件**，目前以 **Android 客户端**为优先落地端。
+<h1 align="center">SafeCode</h1>
+
+<p align="center">
+  零知识（Zero-Knowledge）、端到端加密（E2EE）跨平台密码管理软件（Android + Windows 桌面端）
+</p>
+
+<p align="center">
+  <a href="https://github.com/wannenqingnian/SafeCode/releases/latest">
+    <img src="https://img.shields.io/github/v/release/wannenqingnian/SafeCode?style=flat-square&label=Latest%20Release" alt="Latest Release" />
+  </a>
+  <a href="https://github.com/wannenqingnian/SafeCode/actions/workflows/release.yml">
+    <img src="https://img.shields.io/github/actions/workflow/status/wannenqingnian/SafeCode/release.yml?style=flat-square&label=Release%20Build" alt="Release Build" />
+  </a>
+</p>
+
+## 下载与安装
+
+前往 [GitHub Releases](https://github.com/wannenqingnian/SafeCode/releases/latest) 下载对应平台安装包（附 `SHA256SUMS.txt` 校验）：
+
+- **Android（arm64-v8a）**：`SafeCode-v*-android-arm64.apk`（Release AOT，内置 Rust 原生 `libsafecode_core.so`）
+- **Windows（x64 绿色版）**：`SafeCode-v*-windows-x64-portable.zip`（解压后运行 `safecode.exe`，内置 Rust 原生 `safecode_core.dll`）
+- **Linux（x64 绿色版）**：`SafeCode-v*-linux-x64.tar.gz`（解压后运行 `./safecode`，内置 Rust 原生 `libsafecode_core.so`）
+- **浏览器扩展（Chrome / Edge MV3）**：`SafeCode-v*-browser-extension-mv3.zip`（解压后在扩展页开启开发者模式加载）
+
+---
 
 ## 这个软件是做什么的？
 
@@ -16,12 +42,16 @@ SafeCode 用于在本地加密保管个人敏感数字资产（网站/应用账�
 #### 1. 核心加密与本地安全存储
 - **零知识密钥体系**：`Argon2id` 主密码派生 + `HKDF-SHA256` 分级派生 + `XChaCha20-Poly1305` / `AES-256-GCM` 认证加密，支持 AAD 上下文绑定防密文替换。
 - **原生 Rust 加速**：`crates/safecode-core` 提供 `Argon2id` C-ABI（通过 `dart:ffi` 调用，内置 Android arm64 `.so` 与 Windows `.dll`，无原生库时自动回退纯 Dart）。
-- **恢复与密钥预留**：支持 256-bit 恢复码（Recovery Key）生成与恢复解锁；初始化时生成 X25519 / Ed25519 身份密钥对；加密引擎已预留 2SKD（Secret Key）接口。
+- **恢复与密钥管理**：支持 256-bit 恢复码（Recovery Key）生成、恢复解锁及**应用内重新生成轮换（旧密钥立即作废）**；初始化时生成 X25519 / Ed25519 身份密钥对；加密引擎已预留 2SKD（Secret Key）接口。
 - **本地加密数据库**：SQLite 元数据最小化存储（条目类型、文件夹、标签、收藏、密码历史等全部密文落库）。
 
-#### 2. Android 客户端核心功能（Flutter）
-- **身份解锁与设备防护**：主密码、PIN 码、Android Keystore 硬件密钥绑定的指纹/人脸生物识别解锁；支持后台/闲置自动锁定、防截屏（`FLAG_SECURE`）、多次输错自动擦除。
-- **保险库与条目管理**：支持多保险库、自定义分类、标签、收藏、回收站、全文检索，内置 **12 种条目类型**、自定义字段与密码历史记录。
+#### 2. Android & Windows 客户端核心功能（Flutter）
+- **多平台自适应界面**：
+  - **Windows 桌面端**：经典三栏工作台（常驻分类标签栏 + 条目列表栏 + 详情工作区）、全局快捷键（`Ctrl+1~4` 切换页面、`Ctrl+L` 立即锁定）、极简登录页。
+  - **Android 移动端**：底部导航 / 液态玻璃浮动底栏、按需磁盘缓存应用图标（毫秒级加载）、并行冷启动优化。
+  - **统一交互体验**：详情页账号、密码、2FA 验证码、网址、备注等**点击文本本身即可直接复制**；浅色/深色模式、多主题色、液态玻璃（Liquid Glass）视觉风格，支持简体中文、繁体中文与英文。
+- **身份解锁与设备防护**：主密码、PIN 码、Android Keystore 硬件密钥绑定的指纹/人脸生物识别解锁；支持后台/闲置自动锁定、防截屏（`FLAG_SECURE`）、剪贴板自动清除（可自定义时长或关闭）、多次输错自动擦除。
+- **保险库与条目管理**：支持多保险库、自定义分类、标签、收藏、归档、最近浏览、回收站、全文检索，内置 **12 种条目类型**、36 种自定义项目图标与配色、自定义字段与密码历史记录。
 - **密码生成与 TOTP**：高强度随机密码/易记短语生成与强度评估；TOTP 动态口令生成、二维码扫描录入及实时倒计时。
 - **自动填充与内置浏览器**：支持 Android 系统级 `AutofillService`（识别包名与 Web 域名并跳转解锁填充）与内置 WebView 浏览器一键填表。
 - **安全中心**：本地检测弱密码、重复密码、长期未更新密码并给出安全评分；支持基于 HIBP Range API 的 **k-Anonymity 密码泄露检测**。
@@ -30,11 +60,23 @@ SafeCode 用于在本地加密保管个人敏感数字资产（网站/应用账�
   - 支持 Bitwarden、1Password、KeePass、LastPass、主流浏览器 CSV 及通用 JSON/CSV 导入导出。
   - 支持 `.safecode.bak` 本地端到端加密备份及定期自动备份。
 - **多端加密同步（客户端）**：支持 WebDAV 及 Google Drive / OneDrive / Dropbox（OAuth PKCE）密文快照同步（含版本冲突三方合并与防回滚校验），以及对接自托管同步服务端。
-- **界面与本地化**：浅色/深色模式、多主题色、液态玻璃（Liquid Glass）视觉风格，支持简体中文、繁体中文与英文。
 
 #### 3. 配套模块原型
 - **自托管同步服务端原型**（`apps/server`）：Node.js + Docker 实现，提供注册、增量拉取（`pull`）、乐观锁推送（`push` 冲突返回 `409`）与设备列表接口。
 - **浏览器扩展原型**（`apps/browser-extension`）：Chrome / Edge Manifest V3，支持本地 Web Crypto（PBKDF2 + AES-256-GCM）加密存储、严格域名防钓鱼匹配、弹窗生成密码与显式点击填充。
+
+---
+
+## 如何发布新版本
+
+仓库已配置 GitHub Actions 自动发布流水线（[`.github/workflows/release.yml`](./.github/workflows/release.yml)）。推送版本号 Tag 即可自动构建 Android APK、Windows 绿色版 ZIP、浏览器扩展 ZIP 与 `SHA256SUMS.txt` 并创建 GitHub Release：
+
+```bash
+git tag v0.1.0
+git push origin v0.1.0
+```
+
+也可直接在 GitHub 仓库的 **Actions → Release SafeCode → Run workflow** 手动触发发布。
 
 ---
 

@@ -806,6 +806,76 @@ class VaultRepository {
     }
   }
 
+  /// 在已解锁状态下重新生成 256-bit 恢复密钥（旧恢复密钥立即永久作废）。
+  ///
+  /// - 若提供 [currentPassword]，会先通过 Argon2id 验证当前主密码。
+  /// - 若用户在旧设备上已通过生物识别/PIN 解锁但忘记主密码，可传 `currentPassword: null`
+  ///   直接基于内存中已解锁的 `UserKey` 签发新恢复密钥用于重置主密码。
+  Future<String> regenerateRecoveryKey({
+    String? currentPassword,
+    bool enforceMinKdfParams = true,
+  }) async {
+    _assertUnlocked();
+    final db = await database.open();
+    if (currentPassword != null) {
+      final meta = await _readMetaMap(db);
+      final kdfJson = meta[_metaKdfParams];
+      final wrappedStr = meta[_metaWrappedUserKey];
+      if (kdfJson == null || wrappedStr == null) {
+        throw const SafeCodeCryptoException(
+          CryptoErrorCode.invalidFormat,
+          '密码库元数据不完整',
+        );
+      }
+      final kdf = KdfParams.fromJson(
+        jsonDecode(kdfJson) as Map<String, dynamic>,
+      );
+      final material = await crypto.deriveMasterKeyMaterial(
+        masterPassword: currentPassword,
+        params: kdf,
+        enforceMinParams: enforceMinKdfParams,
+      );
+      try {
+        final checkKey = await crypto.unwrapKey(
+          wrappedKey: EncryptedBox.fromEncodedString(wrappedStr),
+          wrappingKey: material.masterEncryptionKey,
+          aad: _aad('user_key'),
+        );
+        crypto.zeroize(checkKey);
+      } on SafeCodeCryptoException {
+        throw const SafeCodeCryptoException(
+          CryptoErrorCode.invalidPassword,
+          '当前主密码不正确',
+        );
+      } finally {
+        material.zeroize();
+      }
+    }
+
+    final recoveryKeyRaw = crypto.generateRandomBytes(32);
+    final recoveryEncKey =
+        await crypto.deriveRecoveryEncryptionKey(recoveryKeyRaw);
+    try {
+      final recoveryWrappedUserKey = await crypto.wrapKey(
+        targetKey: _userKey!,
+        wrappingKey: recoveryEncKey,
+        aad: _aad('recovery_user_key'),
+      );
+      await db.insert(
+        'local_meta',
+        {
+          'key': _metaRecoveryWrappedUserKey,
+          'value': recoveryWrappedUserKey.toEncodedString(),
+        },
+        conflictAlgorithm: ConflictAlgorithm.replace,
+      );
+      return crypto.formatRecoveryKey(recoveryKeyRaw);
+    } finally {
+      crypto.zeroize(recoveryKeyRaw);
+      crypto.zeroize(recoveryEncKey);
+    }
+  }
+
   /// 立即锁定并擦除内存中所有密钥与明文条目缓存
   void lock() {
     if (_userKey != null) {

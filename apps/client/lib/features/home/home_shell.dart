@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/l10n/app_strings.dart';
@@ -104,7 +105,7 @@ class _HomeShellState extends ConsumerState<HomeShell>
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             const Text(
-              'SafeCode 采用零知识架构，无法替您找回主密码。请将以下恢复码离线抄写并安全保管：',
+              '恢复密钥仅在忘记主密码时用于急救；登录新设备只需主密码配合云同步或加密备份，无需恢复密钥。\n若日后遗失，只要还能解锁软件，随时可在「设置 → 安全 → 重新生成恢复密钥」中更换。',
             ),
             const SizedBox(height: 12),
             Container(
@@ -212,95 +213,402 @@ class _HomeShellState extends ConsumerState<HomeShell>
       ),
     );
 
-    return Listener(
-      behavior: HitTestBehavior.translucent,
-      onPointerDown: (_) =>
-          ref.read(vaultSessionProvider.notifier).recordUserActivity(),
-      child: LayoutBuilder(
-        builder: (context, constraints) {
-          final isDesktopOrTablet = constraints.maxWidth >= 760;
-          final isWideDesktop = constraints.maxWidth >= 1080;
+    return CallbackShortcuts(
+      bindings: {
+        const SingleActivator(LogicalKeyboardKey.digit1, control: true): () =>
+            setState(() => _selectedIndex = 0),
+        const SingleActivator(LogicalKeyboardKey.digit2, control: true): () =>
+            setState(() => _selectedIndex = 1),
+        const SingleActivator(LogicalKeyboardKey.digit3, control: true): () =>
+            setState(() => _selectedIndex = 2),
+        const SingleActivator(LogicalKeyboardKey.digit4, control: true): () =>
+            setState(() => _selectedIndex = 3),
+        const SingleActivator(LogicalKeyboardKey.keyL, control: true): () =>
+            ref.read(vaultSessionProvider.notifier).lock(),
+      },
+      child: Focus(
+        autofocus: true,
+        child: Listener(
+          behavior: HitTestBehavior.translucent,
+          onPointerDown: (_) =>
+              ref.read(vaultSessionProvider.notifier).recordUserActivity(),
+          child: LayoutBuilder(
+            builder: (context, constraints) {
+              final isDesktopOrTablet = constraints.maxWidth >= 760;
+              final isWideDesktop = constraints.maxWidth >= 1080;
 
-          if (isDesktopOrTablet) {
-            return Scaffold(
-              body: Row(
-                children: [
-                  SafeArea(
-                    child: NavigationRail(
-                      extended: isWideDesktop,
-                      selectedIndex: _selectedIndex,
-                      onDestinationSelected: (idx) =>
-                          setState(() => _selectedIndex = idx),
-                      leading: Padding(
-                        padding: const EdgeInsets.symmetric(vertical: 12),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            CircleAvatar(
-                              radius: 18,
-                              backgroundColor: Theme.of(context)
-                                  .colorScheme
-                                  .primaryContainer,
-                              child: Icon(
-                                Icons.shield_rounded,
-                                size: 20,
-                                color: Theme.of(context).colorScheme.primary,
-                              ),
+              if (isDesktopOrTablet) {
+                final theme = Theme.of(context);
+                final isDark = theme.brightness == Brightness.dark;
+                final railBg = themeState.liquidGlass
+                    ? (isDark
+                        ? const Color(0x99111827)
+                        : const Color(0xB8FFFFFF))
+                    : theme.colorScheme.surfaceContainerLow;
+
+                final navItems = [
+                  (
+                    icon: Icons.lock_outline_rounded,
+                    selectedIcon: Icons.lock_rounded,
+                    label: s.navVault,
+                    shortcut: 'Ctrl+1',
+                  ),
+                  (
+                    icon: Icons.password_outlined,
+                    selectedIcon: Icons.password_rounded,
+                    label: s.navGenerator,
+                    shortcut: 'Ctrl+2',
+                  ),
+                  (
+                    icon: Icons.shield_outlined,
+                    selectedIcon: Icons.shield_rounded,
+                    label: s.navSecurity,
+                    shortcut: 'Ctrl+3',
+                  ),
+                  (
+                    icon: Icons.settings_outlined,
+                    selectedIcon: Icons.settings_rounded,
+                    label: s.navSettings,
+                    shortcut: 'Ctrl+4',
+                  ),
+                ];
+
+                final desktopPages = [
+                  const VaultListScreen(),
+                  Center(
+                    child: ConstrainedBox(
+                      constraints: const BoxConstraints(maxWidth: 880),
+                      child: const GeneratorScreen(),
+                    ),
+                  ),
+                  Center(
+                    child: ConstrainedBox(
+                      constraints: const BoxConstraints(maxWidth: 920),
+                      child: const SecurityCenterScreen(),
+                    ),
+                  ),
+                  Center(
+                    child: ConstrainedBox(
+                      constraints: const BoxConstraints(maxWidth: 880),
+                      child: const SettingsScreen(),
+                    ),
+                  ),
+                ];
+
+                return Scaffold(
+                  body: Row(
+                    children: [
+                      Container(
+                        width: isWideDesktop ? 212 : 76,
+                        decoration: BoxDecoration(
+                          color: railBg,
+                          border: Border(
+                            right: BorderSide(
+                              color: theme.colorScheme.outlineVariant
+                                  .withValues(alpha: 0.45),
+                              width: 0.8,
                             ),
-                            if (isWideDesktop) ...[
-                              const SizedBox(width: 10),
-                              const Text(
-                                'SafeCode',
-                                style: TextStyle(
-                                  fontWeight: FontWeight.bold,
-                                  fontSize: 16,
+                          ),
+                        ),
+                        child: SafeArea(
+                          child: Column(
+                            children: [
+                              Padding(
+                                padding: EdgeInsets.fromLTRB(
+                                  isWideDesktop ? 16 : 12,
+                                  18,
+                                  isWideDesktop ? 16 : 12,
+                                  16,
+                                ),
+                                child: Row(
+                                  mainAxisAlignment: isWideDesktop
+                                      ? MainAxisAlignment.start
+                                      : MainAxisAlignment.center,
+                                  children: [
+                                    ClipRRect(
+                                      borderRadius: BorderRadius.circular(11),
+                                      child: Image.asset(
+                                        'assets/icon/safecode_icon.png',
+                                        width: 36,
+                                        height: 36,
+                                        fit: BoxFit.cover,
+                                        errorBuilder: (_, _, _) => CircleAvatar(
+                                          radius: 18,
+                                          backgroundColor: theme
+                                              .colorScheme.primaryContainer,
+                                          child: Icon(
+                                            Icons.shield_rounded,
+                                            size: 20,
+                                            color: theme.colorScheme.primary,
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                    if (isWideDesktop) ...[
+                                      const SizedBox(width: 11),
+                                      Expanded(
+                                        child: Column(
+                                          crossAxisAlignment:
+                                              CrossAxisAlignment.start,
+                                          children: [
+                                            const Text(
+                                              'SafeCode',
+                                              style: TextStyle(
+                                                fontWeight: FontWeight.w800,
+                                                fontSize: 16,
+                                                letterSpacing: -0.3,
+                                              ),
+                                            ),
+                                            Text(
+                                              '零知识保险库',
+                                              style: theme.textTheme.labelSmall
+                                                  ?.copyWith(
+                                                color: theme.colorScheme
+                                                    .onSurfaceVariant,
+                                              ),
+                                            ),
+                                          ],
+                                        ),
+                                      ),
+                                    ],
+                                  ],
+                                ),
+                              ),
+                              Expanded(
+                                child: ListView.separated(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 10,
+                                    vertical: 4,
+                                  ),
+                                  itemCount: navItems.length,
+                                  separatorBuilder: (_, _) =>
+                                      const SizedBox(height: 4),
+                                  itemBuilder: (context, idx) {
+                                    final item = navItems[idx];
+                                    final selected = _selectedIndex == idx;
+                                    return Tooltip(
+                                      message: isWideDesktop
+                                          ? '${item.label} (${item.shortcut})'
+                                          : item.label,
+                                      waitDuration:
+                                          const Duration(milliseconds: 500),
+                                      child: Material(
+                                        color: selected
+                                            ? theme.colorScheme.primary
+                                                .withValues(
+                                                alpha: isDark ? 0.22 : 0.13,
+                                              )
+                                            : Colors.transparent,
+                                        borderRadius: BorderRadius.circular(14),
+                                        child: InkWell(
+                                          borderRadius:
+                                              BorderRadius.circular(14),
+                                          onTap: () => setState(
+                                            () => _selectedIndex = idx,
+                                          ),
+                                          child: Padding(
+                                            padding: EdgeInsets.symmetric(
+                                              horizontal:
+                                                  isWideDesktop ? 12 : 0,
+                                              vertical: 11,
+                                            ),
+                                            child: Row(
+                                              mainAxisAlignment: isWideDesktop
+                                                  ? MainAxisAlignment.start
+                                                  : MainAxisAlignment.center,
+                                              children: [
+                                                Icon(
+                                                  selected
+                                                      ? item.selectedIcon
+                                                      : item.icon,
+                                                  size: 21,
+                                                  color: selected
+                                                      ? theme
+                                                          .colorScheme.primary
+                                                      : theme.colorScheme
+                                                          .onSurfaceVariant,
+                                                ),
+                                                if (isWideDesktop) ...[
+                                                  const SizedBox(width: 12),
+                                                  Expanded(
+                                                    child: Text(
+                                                      item.label,
+                                                      style: TextStyle(
+                                                        fontWeight: selected
+                                                            ? FontWeight.w700
+                                                            : FontWeight.w500,
+                                                        fontSize: 14,
+                                                        color: selected
+                                                            ? theme.colorScheme
+                                                                .primary
+                                                            : theme.colorScheme
+                                                                .onSurface,
+                                                      ),
+                                                    ),
+                                                  ),
+                                                ],
+                                              ],
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+                                    );
+                                  },
+                                ),
+                              ),
+                              Padding(
+                                padding: const EdgeInsets.fromLTRB(
+                                  10,
+                                  8,
+                                  10,
+                                  14,
+                                ),
+                                child: Column(
+                                  children: [
+                                    Divider(
+                                      height: 16,
+                                      color: theme.colorScheme.outlineVariant
+                                          .withValues(alpha: 0.45),
+                                    ),
+                                    Tooltip(
+                                      message: themeState.liquidGlass
+                                          ? '关闭液态玻璃主题'
+                                          : '开启液态玻璃主题',
+                                      child: Material(
+                                        color: Colors.transparent,
+                                        borderRadius: BorderRadius.circular(12),
+                                        child: InkWell(
+                                          borderRadius:
+                                              BorderRadius.circular(12),
+                                          onTap: () => ref
+                                              .read(appThemeProvider.notifier)
+                                              .setLiquidGlass(
+                                                !themeState.liquidGlass,
+                                              ),
+                                          child: Padding(
+                                            padding: EdgeInsets.symmetric(
+                                              horizontal:
+                                                  isWideDesktop ? 12 : 0,
+                                              vertical: 9,
+                                            ),
+                                            child: Row(
+                                              mainAxisAlignment: isWideDesktop
+                                                  ? MainAxisAlignment.start
+                                                  : MainAxisAlignment.center,
+                                              children: [
+                                                Icon(
+                                                  themeState.liquidGlass
+                                                      ? Icons
+                                                          .auto_awesome_rounded
+                                                      : Icons
+                                                          .auto_awesome_outlined,
+                                                  size: 19,
+                                                  color: themeState.liquidGlass
+                                                      ? theme
+                                                          .colorScheme.primary
+                                                      : theme.colorScheme
+                                                          .onSurfaceVariant,
+                                                ),
+                                                if (isWideDesktop) ...[
+                                                  const SizedBox(width: 10),
+                                                  Expanded(
+                                                    child: Text(
+                                                      '液态玻璃',
+                                                      style: theme
+                                                          .textTheme.bodyMedium,
+                                                    ),
+                                                  ),
+                                                ],
+                                              ],
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                    const SizedBox(height: 4),
+                                    Tooltip(
+                                      message: '立即锁定 (Ctrl+L)',
+                                      child: Material(
+                                        color: Colors.transparent,
+                                        borderRadius: BorderRadius.circular(12),
+                                        child: InkWell(
+                                          borderRadius:
+                                              BorderRadius.circular(12),
+                                          onTap: () => ref
+                                              .read(
+                                                vaultSessionProvider.notifier,
+                                              )
+                                              .lock(),
+                                          child: Padding(
+                                            padding: EdgeInsets.symmetric(
+                                              horizontal:
+                                                  isWideDesktop ? 12 : 0,
+                                              vertical: 9,
+                                            ),
+                                            child: Row(
+                                              mainAxisAlignment: isWideDesktop
+                                                  ? MainAxisAlignment.start
+                                                  : MainAxisAlignment.center,
+                                              children: [
+                                                Icon(
+                                                  Icons.lock_outline_rounded,
+                                                  size: 19,
+                                                  color: theme.colorScheme
+                                                      .onSurfaceVariant,
+                                                ),
+                                                if (isWideDesktop) ...[
+                                                  const SizedBox(width: 10),
+                                                  Expanded(
+                                                    child: Text(
+                                                      '锁定保险库',
+                                                      style: theme
+                                                          .textTheme.bodyMedium,
+                                                    ),
+                                                  ),
+                                                  Text(
+                                                    'Ctrl+L',
+                                                    style: theme
+                                                        .textTheme.labelSmall
+                                                        ?.copyWith(
+                                                      color: theme
+                                                          .colorScheme.outline,
+                                                    ),
+                                                  ),
+                                                ],
+                                              ],
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                  ],
                                 ),
                               ),
                             ],
-                          ],
+                          ),
                         ),
                       ),
-                      destinations: [
-                        NavigationRailDestination(
-                          icon: const Icon(Icons.lock_outline_rounded),
-                          selectedIcon: const Icon(Icons.lock_rounded),
-                          label: Text(s.navVault),
+                      Expanded(
+                        child: IndexedStack(
+                          index: _selectedIndex,
+                          children: desktopPages,
                         ),
-                        NavigationRailDestination(
-                          icon: const Icon(Icons.password_outlined),
-                          selectedIcon: const Icon(Icons.password_rounded),
-                          label: Text(s.navGenerator),
-                        ),
-                        NavigationRailDestination(
-                          icon: const Icon(Icons.shield_outlined),
-                          selectedIcon: const Icon(Icons.shield_rounded),
-                          label: Text(s.navSecurity),
-                        ),
-                        NavigationRailDestination(
-                          icon: const Icon(Icons.settings_outlined),
-                          selectedIcon: const Icon(Icons.settings_rounded),
-                          label: Text(s.navSettings),
-                        ),
-                      ],
-                    ),
+                      ),
+                    ],
                   ),
-                  const VerticalDivider(width: 1, thickness: 0.6),
-                  Expanded(
-                    child: IndexedStack(index: _selectedIndex, children: pages),
-                  ),
-                ],
-              ),
-            );
-          }
+                );
+              }
 
-          return Scaffold(
-            extendBody: themeState.liquidGlass,
-            body: IndexedStack(index: _selectedIndex, children: pages),
-            bottomNavigationBar: themeState.liquidGlass
-                ? LiquidGlassDock(child: navBar)
-                : navBar,
-          );
-        },
+              return Scaffold(
+                extendBody: themeState.liquidGlass,
+                body: IndexedStack(index: _selectedIndex, children: pages),
+                bottomNavigationBar: themeState.liquidGlass
+                    ? LiquidGlassDock(child: navBar)
+                    : navBar,
+              );
+            },
+          ),
+        ),
       ),
     );
   }

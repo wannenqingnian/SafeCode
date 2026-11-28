@@ -174,12 +174,20 @@ class VaultSessionNotifier extends StateNotifier<VaultSessionState> {
   DateTime? _backgroundedAt;
 
   Future<void> checkStatus() async {
-    final initialized = await _repo.isInitialized();
-    final bioAvail = await _security.isBiometricAvailable();
-    final bioEnrolled = await _security.isBiometricEnrolled();
-    final pinEnrolled = await _repo.hasPinUnlock();
-    final preferred = await _repo.getPreferredUnlockMethod();
-    final recentIds = await _repo.getRecentlyViewedIds();
+    final results = await Future.wait<dynamic>([
+      _repo.isInitialized(),
+      _security.isBiometricAvailable(),
+      _security.isBiometricEnrolled(),
+      _repo.hasPinUnlock(),
+      _repo.getPreferredUnlockMethod(),
+      _repo.getRecentlyViewedIds(),
+    ]);
+    final initialized = results[0] as bool;
+    final bioAvail = results[1] as bool;
+    final bioEnrolled = results[2] as bool;
+    final pinEnrolled = results[3] as bool;
+    final preferred = results[4] as String;
+    final recentIds = results[5] as List<String>;
     if (!initialized) {
       state = VaultSessionState(
         status: VaultAuthStatus.uninitialized,
@@ -417,6 +425,10 @@ class VaultSessionNotifier extends StateNotifier<VaultSessionState> {
       state = state.copyWith(errorMessage: '恢复失败: $e');
       return false;
     }
+  }
+
+  Future<String> regenerateRecoveryKey({String? currentPassword}) async {
+    return _repo.regenerateRecoveryKey(currentPassword: currentPassword);
   }
 
   void setActiveVault(String? vaultId) {

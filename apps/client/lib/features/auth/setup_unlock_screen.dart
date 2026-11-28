@@ -174,51 +174,63 @@ class _SetupUnlockScreenState extends ConsumerState<SetupUnlockScreen> {
     final useBioDefault = !widget.isSetupMode && activeMethod == 'biometric';
     final usePinDefault = !widget.isSetupMode && activeMethod == 'pin';
 
+    Widget buildBrandIcon(double size) {
+      return ClipRRect(
+        borderRadius: BorderRadius.circular(size * 0.24),
+        child: Image.asset(
+          'assets/icon/safecode_icon.png',
+          width: size,
+          height: size,
+          fit: BoxFit.cover,
+          errorBuilder: (_, _, _) => Container(
+            width: size,
+            height: size,
+            decoration: BoxDecoration(
+              color: theme.colorScheme.primaryContainer.withValues(alpha: 0.7),
+              borderRadius: BorderRadius.circular(size * 0.24),
+            ),
+            child: Icon(
+              Icons.shield_rounded,
+              size: size * 0.55,
+              color: theme.colorScheme.primary,
+            ),
+          ),
+        ),
+      );
+    }
+
     return Scaffold(
       body: SafeArea(
         child: Center(
           child: SingleChildScrollView(
             padding: const EdgeInsets.all(24),
             child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 420),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  Center(
-                    child: Container(
-                      width: 76,
-                      height: 76,
-                      decoration: BoxDecoration(
-                        color: theme.colorScheme.primaryContainer
-                            .withValues(alpha: 0.7),
-                        borderRadius: BorderRadius.circular(22),
+              constraints: const BoxConstraints(maxWidth: 440),
+              child: Card(
+                elevation: 0,
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(28),
+                  side: BorderSide(
+                    color: theme.colorScheme.outlineVariant
+                        .withValues(alpha: 0.55),
+                  ),
+                ),
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(28, 32, 28, 28),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Center(child: buildBrandIcon(72)),
+                      const SizedBox(height: 16),
+                      Text(
+                        'SafeCode',
+                        textAlign: TextAlign.center,
+                        style: theme.textTheme.headlineSmall?.copyWith(
+                          fontWeight: FontWeight.w800,
+                          letterSpacing: -0.3,
+                        ),
                       ),
-                      child: Icon(
-                        Icons.shield_rounded,
-                        size: 42,
-                        color: theme.colorScheme.primary,
-                      ),
-                    ),
-                  ),
-                  const SizedBox(height: 16),
-                  Text(
-                    'SafeCode',
-                    textAlign: TextAlign.center,
-                    style: theme.textTheme.headlineMedium?.copyWith(
-                      fontWeight: FontWeight.bold,
-                    ),
-                  ),
-                  const SizedBox(height: 6),
-                  Text(
-                    widget.isSetupMode
-                        ? '创建新保险库，或从其他软件还原'
-                        : '选择解锁方式（自动记住上次选项）',
-                    textAlign: TextAlign.center,
-                    style: theme.textTheme.bodyMedium?.copyWith(
-                      color: theme.colorScheme.onSurfaceVariant,
-                    ),
-                  ),
-                  const SizedBox(height: 20),
+                      const SizedBox(height: 22),
                   if (widget.isSetupMode) ...[
                     SegmentedButton<_SetupEntryMode>(
                       segments: const [
@@ -422,20 +434,14 @@ class _SetupUnlockScreenState extends ConsumerState<SetupUnlockScreen> {
                       ),
                     ),
                   ),
-                  const SizedBox(height: 16),
-                  Text(
-                    'Argon2id + HKDF + XChaCha20-Poly1305\n本地端到端加密，主密码绝不上传',
-                    textAlign: TextAlign.center,
-                    style: theme.textTheme.bodySmall?.copyWith(
-                      color: theme.colorScheme.onSurfaceVariant,
-                    ),
-                  ),
                 ],
               ),
             ),
           ),
         ),
       ),
-    );
+    ),
+  ),
+);
   }
 }

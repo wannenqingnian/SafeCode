@@ -1,0 +1,198 @@
+name: Release SafeCode
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag (e.g. v0.1.0)'
+        required: true
+        default: 'v0.1.0'
+
+permissions:
+  contents: write
+
+jobs:
+  build-android:
+    name: Build Android Release APK (arm64-v8a)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Analyze & Test Flutter client
+        working-directory: apps/client
+        run: |
+          flutter pub get
+          flutter analyze
+          flutter test
+
+      - name: Build Android arm64-v8a Release APK
+        working-directory: apps/client
+        run: flutter build apk --release --target-platform android-arm64 --split-per-abi
+
+      - name: Prepare Android release artifact
+        shell: bash
+        run: |
+          VERSION="${GITHUB_REF_NAME}"
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            VERSION="${{ github.event.inputs.tag }}"
+          fi
+          mkdir -p dist
+          cp apps/client/build/app/outputs/flutter-apk/app-arm64-v8a-release.apk \
+             "dist/SafeCode-${VERSION}-android-arm64.apk"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-android
+          path: dist/*
+
+  build-windows:
+    name: Build Windows x64 Portable Release
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Build Rust safecode_core.dll
+        working-directory: crates/safecode-core
+        run: |
+          cargo build --release
+          Copy-Item target/release/safecode_core.dll ../../apps/client/windows/safecode_core.dll -Force
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Build Windows Release
+        working-directory: apps/client
+        run: |
+          flutter pub get
+          flutter build windows --release
+
+      - name: Package Windows Portable ZIP
+        shell: pwsh
+        run: |
+          $version = if ("${{ github.event_name }}" -eq "workflow_dispatch") { "${{ github.event.inputs.tag }}" } else { "${{ github.ref_name }}" }
+          New-Item -ItemType Directory -Path dist -Force | Out-Null
+          Compress-Archive -Path "apps/client/build/windows/x64/runner/Release/*" `
+            -DestinationPath "dist/SafeCode-$version-windows-x64-portable.zip" -Force
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-windows
+          path: dist/*
+
+  build-linux:
+    name: Build Linux x64 Portable Release
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Linux GTK build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang cmake ninja-build pkg-config libgtk-3-dev liblzma-dev libstdc++-12-dev libsqlite3-dev
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Build Rust libsafecode_core.so (Linux x64)
+        working-directory: crates/safecode-core
+        run: |
+          cargo build --release
+          cp target/release/libsafecode_core.so ../../apps/client/linux/libsafecode_core.so
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Build Linux Release
+        working-directory: apps/client
+        run: |
+          flutter pub get
+          flutter build linux --release
+
+      - name: Package Linux x64 tarball
+        shell: bash
+        run: |
+          VERSION="${GITHUB_REF_NAME}"
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            VERSION="${{ github.event.inputs.tag }}"
+          fi
+          mkdir -p dist
+          tar -czf "dist/SafeCode-${VERSION}-linux-x64.tar.gz" \
+            -C apps/client/build/linux/x64/release/bundle .
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-linux
+          path: dist/*
+
+  build-extension:
+    name: Package Browser Extension (MV3)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Test browser extension & sync server
+        run: |
+          (cd apps/browser-extension && npm test)
+          (cd apps/server && npm test)
+
+      - name: Zip browser extension
+        shell: bash
+        run: |
+          VERSION="${GITHUB_REF_NAME}"
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            VERSION="${{ github.event.inputs.tag }}"
+          fi
+          mkdir -p dist
+          (cd apps/browser-extension && zip -r "../../dist/SafeCode-${VERSION}-browser-extension-mv3.zip" . -x "tests/*" "node_modules/*")
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-extension
+          path: dist/*
+
+  publish-release:
+    name: Publish GitHub Release
+    needs: [build-android, build-windows, build-linux, build-extension]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download all artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS.txt
+        working-directory: release-assets
+        run: sha256sum * > SHA256SUMS.txt
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.tag || github.ref_name }}
+          name: SafeCode ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.tag || github.ref_name }}
+          generate_release_notes: true
+          files: release-assets/*

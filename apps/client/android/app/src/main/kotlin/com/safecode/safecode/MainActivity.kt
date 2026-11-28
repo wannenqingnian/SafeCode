@@ -26,6 +26,8 @@ import io.flutter.embedding.android.FlutterFragmentActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 import java.io.ByteArrayOutputStream
+import java.io.File
+import java.util.concurrent.ConcurrentHashMap
 
 class MainActivity : FlutterFragmentActivity() {
     companion object {
@@ -37,6 +39,7 @@ class MainActivity : FlutterFragmentActivity() {
 
     private lateinit var bioCrypto: BiometricCryptoManager
     private var cachedInstalledApps: List<Map<String, Any?>>? = null
+    private val iconMemCache = ConcurrentHashMap<String, ByteArray>()
     private var pendingAutofillPackage: String? = null
     private var pendingAutofillDomain: String? = null
     private var pendingUsernameId: AutofillId? = null
@@ -187,6 +190,45 @@ class MainActivity : FlutterFragmentActivity() {
                         }
                         result.success(true)
                     }
+                    "getAppIconsForPackages" -> {
+                        val packages = call.argument<List<String>>("packages") ?: emptyList()
+                        if (packages.isEmpty()) {
+                            result.success(emptyList<Map<String, Any?>>())
+                            return@setMethodCallHandler
+                        }
+                        Thread {
+                            try {
+                                val pm = packageManager
+                                val out = ArrayList<Map<String, Any?>>(packages.size)
+                                for (rawPkg in packages.distinct()) {
+                                    val pkg = rawPkg.trim()
+                                    if (pkg.isEmpty()) continue
+                                    try {
+                                        val ai = pm.getApplicationInfo(pkg, 0)
+                                        val label = pm.getApplicationLabel(ai)?.toString()?.trim()
+                                            ?.ifEmpty { pkg } ?: pkg
+                                        val iconBytes = loadCachedAppIcon(pkg) {
+                                            drawableToPngBytes(pm.getApplicationIcon(ai), 64)
+                                        }
+                                        out.add(
+                                            mapOf(
+                                                "label" to label,
+                                                "packageName" to pkg,
+                                                "icon" to iconBytes
+                                            )
+                                        )
+                                    } catch (_: Exception) {
+                                        // 未安装或不可见包名跳过
+                                    }
+                                }
+                                runOnUiThread { result.success(out) }
+                            } catch (e: Exception) {
+                                runOnUiThread {
+                                    result.error("APP_ICON_ERR", e.message, null)
+                                }
+                            }
+                        }.start()
+                    }
                     "getInstalledApps" -> {
                         val force = call.argument<Boolean>("forceRefresh") ?: false
                         val existing = cachedInstalledApps
@@ -209,7 +251,9 @@ class MainActivity : FlutterFragmentActivity() {
                                     val label = ri.loadLabel(pm)?.toString()?.trim()
                                     if (!label.isNullOrEmpty()) {
                                         val iconBytes = try {
-                                            drawableToPngBytes(ri.loadIcon(pm), 72)
+                                            loadCachedAppIcon(pkg) {
+                                                drawableToPngBytes(ri.loadIcon(pm), 64)
+                                            }
                                         } catch (_: Exception) {
                                             null
                                         }
@@ -293,13 +337,36 @@ class MainActivity : FlutterFragmentActivity() {
             }
     }
 
+    private fun loadCachedAppIcon(pkg: String, loader: () -> ByteArray?): ByteArray? {
+        iconMemCache[pkg]?.let { return it }
+        val safeName = pkg.replace(Regex("[^a-zA-Z0-9._-]"), "_")
+        val iconDir = File(cacheDir, "app_icons")
+        val iconFile = File(iconDir, "$safeName.png")
+        if (iconFile.exists() && iconFile.length() > 0) {
+            try {
+                val bytes = iconFile.readBytes()
+                iconMemCache[pkg] = bytes
+                return bytes
+            } catch (_: Exception) {
+            }
+        }
+        val bytes = loader() ?: return null
+        iconMemCache[pkg] = bytes
+        try {
+            if (!iconDir.exists()) iconDir.mkdirs()
+            iconFile.writeBytes(bytes)
+        } catch (_: Exception) {
+        }
+        return bytes
+    }
+
     private fun drawableToPngBytes(drawable: Drawable, sizePx: Int): ByteArray? {
         val bitmap = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bitmap)
         drawable.setBounds(0, 0, canvas.width, canvas.height)
         drawable.draw(canvas)
         val out = ByteArrayOutputStream()
-        bitmap.compress(Bitmap.CompressFormat.PNG, 80, out)
+        bitmap.compress(Bitmap.CompressFormat.PNG, 75, out)
         bitmap.recycle()
         return out.toByteArray()
     }

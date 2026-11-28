@@ -1,0 +1,47 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  flutter-and-rust:
+    name: Flutter Analyze & Test + Rust Core
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Check Rust core
+        working-directory: crates/safecode-core
+        run: cargo test
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Flutter analyze & test
+        working-directory: apps/client
+        run: |
+          flutter pub get
+          flutter analyze
+          flutter test
+
+  node-packages:
+    name: Browser Extension & Sync Server Tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Run tests
+        run: |
+          (cd apps/browser-extension && npm test)
+          (cd apps/server && npm test)
