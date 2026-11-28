@@ -23,6 +23,7 @@ class _AutofillPickerScreenState extends ConsumerState<AutofillPickerScreen> {
   static const _uuid = Uuid();
   String _query = '';
   bool _bindAppOnFill = true;
+  bool _showAllOnWebsite = false;
 
   @override
   void initState() {
@@ -32,57 +33,81 @@ class _AutofillPickerScreenState extends ConsumerState<AutofillPickerScreen> {
     });
   }
 
+  static String _stripWww(String host) =>
+      host.toLowerCase().replaceFirst(RegExp(r'^www\.'), '');
+
   bool _matchesRequest(VaultItem item) {
     final pkg = widget.request.packageName.toLowerCase();
     final domain = widget.request.webDomain.trim().toLowerCase();
     if (domain.isNotEmpty) {
       return item.payload.urls.any((value) {
         final url = value.trim();
+        if (url.isEmpty) return false;
         final uri = Uri.tryParse(url.contains('://') ? url : 'https://$url');
         return uri != null &&
             uri.scheme == 'https' &&
             uri.userInfo.isEmpty &&
             uri.port == 443 &&
-            uri.host.toLowerCase() == domain;
+            _stripWww(uri.host) == _stripWww(domain);
       });
     }
-    return pkg.isNotEmpty && item.payload.customFields.any(
-      (field) => field.fieldType == 'app' &&
-          InstalledAppInfo.extractPackageName(field.value).toLowerCase() == pkg,
-    );
+    return pkg.isNotEmpty &&
+        item.payload.customFields.any(
+          (field) =>
+              field.fieldType == 'app' &&
+              InstalledAppInfo.extractPackageName(field.value).toLowerCase() ==
+                  pkg,
+        );
   }
 
   Future<void> _fillItem(VaultItem item, {required bool alreadyMatched}) async {
     final security = ref.read(androidSecurityProvider);
     final pkg = widget.request.packageName;
-    final isWebsite = widget.request.webDomain.isNotEmpty;
-    if (isWebsite && !_matchesRequest(item)) return;
+    final domain = widget.request.webDomain.trim().toLowerCase();
+    final isWebsite = domain.isNotEmpty;
 
-    // 若用户从“全部条目”中选择了未绑定的条目，且开启自动绑定，则自动追加应用包名字段便于下次直接匹配
-    if (!isWebsite && !alreadyMatched && _bindAppOnFill && pkg.isNotEmpty) {
-      final appInfo = security.findCachedApp(pkg);
-      final display = appInfo?.displayValue ?? pkg;
-      final hasApp = item.payload.customFields.any(
-        (cf) =>
-            cf.fieldType == 'app' &&
-            InstalledAppInfo.extractPackageName(cf.value) == pkg,
-      );
-      if (!hasApp) {
-        final updatedFields = [
-          ...item.payload.customFields,
-          CustomField(
-            id: _uuid.v4(),
-            label: '应用程序',
-            value: display,
-            isProtected: false,
-            fieldType: 'app',
-          ),
-        ];
-        await ref.read(vaultSessionProvider.notifier).updateItem(
-              item.copyWith(
-                payload: item.payload.copyWith(customFields: updatedFields),
-              ),
-            );
+    // 若用户从“其他条目”中手动选择了未绑定的条目，且开启自动绑定，则自动追加应用包名或网址便于下次直接匹配
+    if (!alreadyMatched && _bindAppOnFill) {
+      if (isWebsite) {
+        final normalizedUrl = 'https://$domain';
+        final hasUrl = item.payload.urls.any((u) {
+          final uri = Uri.tryParse(u.contains('://') ? u : 'https://$u');
+          return uri != null && _stripWww(uri.host) == _stripWww(domain);
+        });
+        if (!hasUrl) {
+          await ref.read(vaultSessionProvider.notifier).updateItem(
+                item.copyWith(
+                  payload: item.payload.copyWith(
+                    urls: [...item.payload.urls, normalizedUrl],
+                  ),
+                ),
+              );
+        }
+      } else if (pkg.isNotEmpty) {
+        final appInfo = security.findCachedApp(pkg);
+        final display = appInfo?.displayValue ?? pkg;
+        final hasApp = item.payload.customFields.any(
+          (cf) =>
+              cf.fieldType == 'app' &&
+              InstalledAppInfo.extractPackageName(cf.value) == pkg,
+        );
+        if (!hasApp) {
+          final updatedFields = [
+            ...item.payload.customFields,
+            CustomField(
+              id: _uuid.v4(),
+              label: '应用程序',
+              value: display,
+              isProtected: false,
+              fieldType: 'app',
+            ),
+          ];
+          await ref.read(vaultSessionProvider.notifier).updateItem(
+                item.copyWith(
+                  payload: item.payload.copyWith(customFields: updatedFields),
+                ),
+              );
+        }
       }
     }
 
@@ -140,7 +165,7 @@ class _AutofillPickerScreenState extends ConsumerState<AutofillPickerScreen> {
             .toList();
 
     final matched = filtered.where(_matchesRequest).toList();
-    final others = isWebsite
+    final others = (isWebsite && !_showAllOnWebsite && q.isEmpty)
         ? const <VaultItem>[]
         : filtered.where((i) => !_matchesRequest(i)).toList();
 
@@ -218,12 +243,18 @@ class _AutofillPickerScreenState extends ConsumerState<AutofillPickerScreen> {
               ),
             ),
           ),
-          if (!isWebsite && widget.request.packageName.isNotEmpty && matched.isEmpty)
+          if ((isWebsite || widget.request.packageName.isNotEmpty) &&
+              matched.isEmpty &&
+              others.isNotEmpty)
             CheckboxListTile(
               dense: true,
               value: _bindAppOnFill,
               onChanged: (v) => setState(() => _bindAppOnFill = v ?? true),
-              title: const Text('填充后自动将此应用关联到所选条目'),
+              title: Text(
+                isWebsite
+                    ? '填充后自动将此网站关联到所选条目'
+                    : '填充后自动将此应用关联到所选条目',
+              ),
             ),
           if (disabledCount > 0)
             Padding(
@@ -252,16 +283,30 @@ class _AutofillPickerScreenState extends ConsumerState<AutofillPickerScreen> {
                 ? Center(
                     child: Padding(
                       padding: const EdgeInsets.all(24),
-                      child: Text(
-                        isWebsite
-                            ? '没有匹配此网站的条目，请检查保险库条目中保存的网址和自动填充设置'
-                            : disabledCount > 0
-                            ? '当前没有允许自动填充的匹配条目\n可在对应密码详情或编辑页重新开启「允许自动填充」'
-                            : '暂无可用于自动填充的条目',
-                        textAlign: TextAlign.center,
-                        style: theme.textTheme.bodyMedium?.copyWith(
-                          color: theme.colorScheme.onSurfaceVariant,
-                        ),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Text(
+                            isWebsite
+                                ? '没有严格匹配此网站的条目，可直接搜索或手动选择并关联'
+                                : disabledCount > 0
+                                    ? '当前没有允许自动填充的匹配条目\n可在对应密码详情或编辑页重新开启「允许自动填充」'
+                                    : '暂无可用于自动填充的条目',
+                            textAlign: TextAlign.center,
+                            style: theme.textTheme.bodyMedium?.copyWith(
+                              color: theme.colorScheme.onSurfaceVariant,
+                            ),
+                          ),
+                          if (isWebsite && !_showAllOnWebsite && items.isNotEmpty) ...[
+                            const SizedBox(height: 14),
+                            FilledButton.tonalIcon(
+                              onPressed: () =>
+                                  setState(() => _showAllOnWebsite = true),
+                              icon: const Icon(Icons.search_rounded, size: 18),
+                              label: Text('从全部条目中选择 (${items.length})'),
+                            ),
+                          ],
+                        ],
                       ),
                     ),
                   )
@@ -315,6 +360,15 @@ class _AutofillPickerScreenState extends ConsumerState<AutofillPickerScreen> {
                       onTap: () => _fillItem(item, alreadyMatched: false),
                     ),
                 ],
+                if (isWebsite && !_showAllOnWebsite && q.isEmpty && items.length > matched.length)
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 12, 16, 20),
+                    child: OutlinedButton.icon(
+                      onPressed: () => setState(() => _showAllOnWebsite = true),
+                      icon: const Icon(Icons.list_alt_rounded, size: 18),
+                      label: Text('未找到？显示全部条目 (${items.length - matched.length})'),
+                    ),
+                  ),
               ],
             ),
           ),

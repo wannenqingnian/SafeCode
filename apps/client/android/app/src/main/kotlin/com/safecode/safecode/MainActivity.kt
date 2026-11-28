@@ -298,16 +298,32 @@ open class MainActivity : FlutterFragmentActivity() {
                             ).apply {
                                 setTextViewText(android.R.id.text1, title)
                             }
+                            @Suppress("DEPRECATION")
                             val datasetBuilder = Dataset.Builder(presentation)
+                            var filledAny = false
                             pendingUsernameId?.let { id ->
-                                if (username.isNotEmpty()) {
-                                    datasetBuilder.setValue(id, AutofillValue.forText(username))
+                                val value = when {
+                                    username.isNotEmpty() -> username
+                                    pendingPasswordId == null && password.isNotEmpty() -> password
+                                    else -> ""
+                                }
+                                if (value.isNotEmpty()) {
+                                    datasetBuilder.setValue(id, AutofillValue.forText(value))
+                                    filledAny = true
                                 }
                             }
                             pendingPasswordId?.let { id ->
                                 if (password.isNotEmpty()) {
                                     datasetBuilder.setValue(id, AutofillValue.forText(password))
+                                    filledAny = true
                                 }
+                            }
+                            if (!filledAny) {
+                                clearPendingAutofill()
+                                setResult(Activity.RESULT_CANCELED)
+                                result.success(false)
+                                finish()
+                                return@setMethodCallHandler
                             }
                             val replyIntent = Intent().apply {
                                 putExtra(
