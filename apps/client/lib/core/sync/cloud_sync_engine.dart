@@ -24,6 +24,24 @@ class CloudSyncPreconditionFailedException implements Exception {
   String toString() => message;
 }
 
+enum CloudSyncFailureKind {
+  needMasterPasswordForUpload,
+  needMasterPasswordForDecrypt,
+  wrongMasterPassword,
+  legacyV1Unreadable,
+  corruptedRemote,
+}
+
+class CloudSyncDecryptException implements Exception {
+  const CloudSyncDecryptException(this.kind, this.message);
+
+  final CloudSyncFailureKind kind;
+  final String message;
+
+  @override
+  String toString() => message;
+}
+
 /// 远端下载的密文对象
 class RemoteEncryptedBlob {
   const RemoteEncryptedBlob({
@@ -971,9 +989,11 @@ class CloudSyncEngine {
   }
 
   /// 执行一次完整的零知识双向防覆盖同步（遇到 HTTP 412 自动重新拉取合并重试，最多 3 次）
+  /// 当 [forceOverwriteRemote] 为 true 时，跳过解密无法读取的旧云端文件，直接用本机数据以 V2 跨设备格式覆盖云端。
   Future<CloudSyncReport> syncNow(
     SyncConfig config, {
     String? masterPasswordOverride,
+    bool forceOverwriteRemote = false,
   }) async {
     if (!repo.isUnlocked) {
       throw const FormatException('请先解锁保险库再执行云同步');
@@ -983,8 +1003,47 @@ class CloudSyncEngine {
     final userKey = repo.exportCurrentUserKeyCopy();
     final masterPassword =
         masterPasswordOverride ?? repo.sessionMasterPassword;
+    final hasMasterPassword =
+        masterPassword != null && masterPassword.isNotEmpty;
 
     try {
+      if (forceOverwriteRemote) {
+        if (!hasMasterPassword) {
+          throw const CloudSyncDecryptException(
+            CloudSyncFailureKind.needMasterPasswordForUpload,
+            '请先输入主密码，以便使用跨设备加密格式重新写入云端',
+          );
+        }
+        final now = DateTime.now().toUtc();
+        final localRecords = repo
+            .listAllItems()
+            .map(CloudSyncItemRecord.fromVaultItem)
+            .toList();
+        final nextRev = config.highestSeenRevision + 1;
+        final nextSnapshot = CloudSyncSnapshot(
+          vaultRevision: nextRev,
+          deviceId: config.deviceId.isEmpty ? 'safecode' : config.deviceId,
+          updatedAt: now,
+          items: localRecords,
+        );
+        final encryptedBytes = await _encryptEnvelope(
+          nextSnapshot,
+          userKey: userKey,
+          masterPassword: masterPassword,
+        );
+        await adapter.upload(encryptedBytes);
+        return CloudSyncReport(
+          pulledNew: 0,
+          pulledUpdated: 0,
+          pushedCount: localRecords.length,
+          conflictCopiesCreated: 0,
+          rollbackGuarded: false,
+          newVaultRevision: nextRev,
+          syncedAt: now,
+          upgradedFromLegacyV1: true,
+        );
+      }
+
       for (var attempt = 0; attempt < 3; attempt++) {
         // 1. 先拉取云端密文（绝不盲目覆盖）
         final remoteBlob = await adapter.download();
@@ -1013,8 +1072,6 @@ class CloudSyncEngine {
 
         // 4. 若有需要上传的变更，或远端仍为旧版 V1 且当前持有主密码，则使用 ETag 乐观锁安全上传/升级为 V2
         final now = DateTime.now().toUtc();
-        final hasMasterPassword =
-            masterPassword != null && masterPassword.isNotEmpty;
         final needsV1Upgrade =
             (decodedRemote?.isLegacyV1 ?? false) && hasMasterPassword;
         final legacyNeedsPassword =
@@ -1023,6 +1080,15 @@ class CloudSyncEngine {
         final targetVaultRevision = needsV1Upgrade && !merge.needsRemoteUpload
             ? merge.nextVaultRevision + 1
             : merge.nextVaultRevision;
+
+        // 杜绝无主密码时偷偷回退写入单设备 V1 格式导致其他设备无法同步
+        final needsNewV2Wrap = decodedRemote == null || decodedRemote.isLegacyV1;
+        if (shouldUpload && needsNewV2Wrap && !hasMasterPassword) {
+          throw const CloudSyncDecryptException(
+            CloudSyncFailureKind.needMasterPasswordForUpload,
+            '为保证所有设备都能解密同步，首次上传或升级云端备份时请输入一次主密码',
+          );
+        }
 
         if (shouldUpload) {
           final nextSnapshot = CloudSyncSnapshot(
@@ -1171,7 +1237,19 @@ class CloudSyncEngine {
     required Uint8List userKey,
     String? masterPassword,
   }) async {
-    final map = jsonDecode(utf8.decode(rawBytes)) as Map<String, dynamic>;
+    late final Map<String, dynamic> map;
+    try {
+      final decoded = jsonDecode(utf8.decode(rawBytes));
+      if (decoded is! Map<String, dynamic>) {
+        throw const FormatException('not a map');
+      }
+      map = decoded;
+    } catch (_) {
+      throw const CloudSyncDecryptException(
+        CloudSyncFailureKind.corruptedRemote,
+        '云端同步文件格式不兼容或已损坏，可点击下方「用当前设备覆盖云端」重新初始化',
+      );
+    }
     final magic = map['magic'] as String?;
 
     if (magic == 'SAFECODE_SYNC_V2') {
@@ -1194,8 +1272,9 @@ class CloudSyncEngine {
           );
           await repo.saveCachedCloudSyncKey(syncKey);
         } on SafeCodeCryptoException {
-          throw const FormatException(
-            '云端数据解密失败：主密码与原设备不一致，请确认输入了原设备的 SafeCode 主密码',
+          throw const CloudSyncDecryptException(
+            CloudSyncFailureKind.wrongMasterPassword,
+            '云端数据解密失败：主密码与云端备份不一致，请确认输入了原设备的 SafeCode 主密码',
           );
         } finally {
           material.zeroize();
@@ -1203,8 +1282,9 @@ class CloudSyncEngine {
       } else {
         syncKey = await repo.loadCachedCloudSyncKey();
         if (syncKey == null) {
-          throw const FormatException(
-            '首次在此设备解密云端数据时，请先使用主密码解锁一次',
+          throw const CloudSyncDecryptException(
+            CloudSyncFailureKind.needMasterPasswordForDecrypt,
+            '首次在此设备解密云端数据时，请输入主密码',
           );
         }
       }
@@ -1222,6 +1302,12 @@ class CloudSyncEngine {
           v2KdfParams: kdfParams,
           v2WrappedSyncKey: wrappedSyncKeyStr,
         );
+      } on SafeCodeCryptoException {
+        cryptoEngine.zeroize(syncKey);
+        throw const CloudSyncDecryptException(
+          CloudSyncFailureKind.corruptedRemote,
+          '云端数据校验失败或已损坏，请检查密码或用当前设备覆盖重建云端备份',
+        );
       } catch (e) {
         cryptoEngine.zeroize(syncKey);
         rethrow;
@@ -1229,7 +1315,10 @@ class CloudSyncEngine {
     }
 
     if (magic != 'SAFECODE_SYNC_V1') {
-      throw const FormatException('云端同步文件格式不兼容或已损坏');
+      throw const CloudSyncDecryptException(
+        CloudSyncFailureKind.corruptedRemote,
+        '云端同步文件格式不兼容或已损坏，可点击下方「用当前设备覆盖云端」重新初始化',
+      );
     }
     final box = EncryptedBox.fromJson(map['box'] as Map<String, dynamic>);
     final syncKey = await _deriveSyncKey(userKey);
@@ -1245,8 +1334,9 @@ class CloudSyncEngine {
         isLegacyV1: true,
       );
     } on SafeCodeCryptoException {
-      throw const FormatException(
-        '云端数据解密失败：该云端文件由旧版单设备密钥加密，请在原设备先执行一次同步升级为跨设备格式后再恢复',
+      throw const CloudSyncDecryptException(
+        CloudSyncFailureKind.legacyV1Unreadable,
+        '云端文件由旧版单设备密钥加密，当前设备无法解密。如原设备仍在请先在原设备升级同步；否则可点击下方「用当前设备覆盖云端」重建跨设备同步文件',
       );
     } finally {
       syncKey.fillRange(0, syncKey.length, 0);

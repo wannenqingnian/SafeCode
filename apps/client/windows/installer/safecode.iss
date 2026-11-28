@@ -3,7 +3,7 @@
 ;   ISCC.exe /DAppVersion=v0.1.0 /DReleaseDir="...\Release" /DOutputDir="...\dist" safecode.iss
 
 #ifndef AppVersion
-  #define AppVersion "v0.1.3"
+  #define AppVersion "v0.1.4"
 #endif
 
 #ifndef ReleaseDir

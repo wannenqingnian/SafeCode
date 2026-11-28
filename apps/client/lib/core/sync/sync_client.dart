@@ -114,6 +114,7 @@ class SyncConfig {
     String? deviceId,
     String? deviceName,
     DateTime? lastSyncAt,
+    bool clearLastSyncAt = false,
     int? highestSeenRevision,
   }) {
     return SyncConfig(
@@ -131,7 +132,7 @@ class SyncConfig {
       autoSyncEnabled: autoSyncEnabled ?? this.autoSyncEnabled,
       deviceId: deviceId ?? this.deviceId,
       deviceName: deviceName ?? this.deviceName,
-      lastSyncAt: lastSyncAt ?? this.lastSyncAt,
+      lastSyncAt: clearLastSyncAt ? null : (lastSyncAt ?? this.lastSyncAt),
       highestSeenRevision: highestSeenRevision ?? this.highestSeenRevision,
     );
   }

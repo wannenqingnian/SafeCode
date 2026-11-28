@@ -756,7 +756,7 @@ void main() {
         ),
       );
 
-      // 1. 模拟旧版单设备上传（通过 unlockWithUserKey 无主密码会话触发 V1 封装）
+      // 1. 验证：无主密码会话首次上传绝不偷偷写回单设备 V1，而是提示需要主密码
       final userKeyA = repoA.exportCurrentUserKeyCopy();
       repoA.lock();
       await repoA.unlockWithUserKey(userKeyA);
@@ -773,29 +773,53 @@ void main() {
         allowInsecureLanHttp: true,
         deviceId: 'device-a',
       );
-      final v1Report = await engineA.syncNow(cfg);
-      expect(
-        (jsonDecode(utf8.decode(cloudBytes!)) as Map<String, dynamic>)['magic'],
-        'SAFECODE_SYNC_V1',
+      await expectLater(
+        () => engineA.syncNow(cfg),
+        throwsA(
+          isA<CloudSyncDecryptException>().having(
+            (e) => e.kind,
+            'kind',
+            CloudSyncFailureKind.needMasterPasswordForUpload,
+          ),
+        ),
       );
 
-      // 2. 原设备用主密码解锁，在没有任何条目改动的情况下点一次同步 -> 自动升级为 V2
+      // 2. 模拟云盘上残留无法解密的旧版 V1（例如原设备已重装）-> 触发 legacyV1Unreadable
+      final fakeBox = await cryptoEng.encrypt(
+        key: cryptoEng.generateRandomBytes(32),
+        plaintext: Uint8List.fromList(utf8.encode('{}')),
+        aad: Uint8List.fromList(utf8.encode('safecode:cloud-sync:v1')),
+      );
+      cloudBytes = Uint8List.fromList(
+        utf8.encode(jsonEncode({'magic': 'SAFECODE_SYNC_V1', 'box': fakeBox.toJson()})),
+      );
+
       repoA.lock();
       await repoA.unlock(sharedPwd, enforceMinKdfParams: false);
       expect(repoA.isUnlocked, isTrue);
-      final upgradeReport = await engineA.syncNow(
-        cfg.copyWith(
-          highestSeenRevision: v1Report.newVaultRevision,
-          lastSyncAt: v1Report.syncedAt,
+
+      await expectLater(
+        () => engineA.syncNow(cfg),
+        throwsA(
+          isA<CloudSyncDecryptException>().having(
+            (e) => e.kind,
+            'kind',
+            CloudSyncFailureKind.legacyV1Unreadable,
+          ),
         ),
       );
-      expect(upgradeReport.upgradedFromLegacyV1, isTrue);
+
+      // 3. 使用 forceOverwriteRemote 用当前设备覆盖云端为 V2 跨设备格式
+      final overwriteReport =
+          await engineA.syncNow(cfg, forceOverwriteRemote: true);
+      expect(overwriteReport.upgradedFromLegacyV1, isTrue);
+      expect(overwriteReport.pushedCount, 1);
       expect(
         (jsonDecode(utf8.decode(cloudBytes!)) as Map<String, dynamic>)['magic'],
         'SAFECODE_SYNC_V2',
       );
 
-      // 3. 全新设备 B 仅凭同一主密码成功恢复
+      // 4. 全新设备 B 仅凭同一主密码成功恢复
       await repoB.initializeNewVault(
         masterPassword: sharedPwd,
         kdfParamsOverride: fastKdf,

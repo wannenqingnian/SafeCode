@@ -47,6 +47,7 @@ class _VaultListScreenState extends ConsumerState<VaultListScreen> {
   String? _selectedTag;
   String? _selectedFolderId;
   String? _desktopSelectedItemId;
+  String? _revealedItemId;
   bool _speedDialOpen = false;
   bool _syncing = false;
 
@@ -286,6 +287,17 @@ class _VaultListScreenState extends ConsumerState<VaultListScreen> {
       ),
     );
     return confirmed ?? false;
+  }
+
+  Future<void> _handleRevealDeleteTap(VaultItem item, bool isTrash) async {
+    if (_revealedItemId == item.id) {
+      setState(() => _revealedItemId = null);
+    }
+    if (isTrash) {
+      final confirmed = await _confirmPermanentDelete(item);
+      if (!confirmed || !mounted) return;
+    }
+    await _handleSwipeDismiss(item, isTrash);
   }
 
   Future<void> _handleSwipeDismiss(VaultItem item, bool isTrash) async {
@@ -1119,47 +1131,30 @@ class _VaultListScreenState extends ConsumerState<VaultListScreen> {
                           final boundApp = _resolveItemApp(item);
                           final isDesktopSelected =
                               isWideSplit && _desktopSelectedItemId == item.id;
-                          return Dismissible(
+                          final isRevealed = _revealedItemId == item.id;
+                          return _SwipeRevealDeleteTile(
                             key: ValueKey(
                               'vault-item-${item.id}-${isTrash ? 'trash' : 'active'}',
                             ),
-                            direction: DismissDirection.endToStart,
-                            background: const SizedBox.shrink(),
-                            secondaryBackground: Container(
-                              alignment: Alignment.centerRight,
-                              padding: const EdgeInsets.symmetric(horizontal: 20),
-                              decoration: BoxDecoration(
-                                color: theme.colorScheme.error,
-                                borderRadius: BorderRadius.circular(20),
-                              ),
-                              child: Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  Icon(
-                                    isTrash
-                                        ? Icons.delete_forever_rounded
-                                        : Icons.delete_outline_rounded,
-                                    color: theme.colorScheme.onError,
-                                  ),
-                                  const SizedBox(width: 6),
-                                  Text(
-                                    isTrash ? '永久删除' : '删除',
-                                    style: TextStyle(
-                                      color: theme.colorScheme.onError,
-                                      fontWeight: FontWeight.w600,
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            ),
-                            confirmDismiss: (_) async {
-                              if (isTrash) {
-                                return _confirmPermanentDelete(item);
+                            isRevealed: isRevealed,
+                            actionLabel: isTrash ? '永久删除' : '删除',
+                            actionIcon: isTrash
+                                ? Icons.delete_forever_rounded
+                                : Icons.delete_outline_rounded,
+                            actionWidth: isTrash ? 108 : 88,
+                            onRevealChanged: (open) {
+                              if (open) {
+                                if (_revealedItemId != item.id) {
+                                  setState(() => _revealedItemId = item.id);
+                                }
+                              } else if (_revealedItemId == item.id) {
+                                setState(() => _revealedItemId = null);
                               }
-                              return true;
                             },
-                            onDismissed: (_) => _handleSwipeDismiss(item, isTrash),
+                            onDeletePressed: () =>
+                                _handleRevealDeleteTap(item, isTrash),
                             child: Card(
+                            margin: EdgeInsets.zero,
                             color: isDesktopSelected
                                 ? theme.colorScheme.primaryContainer
                                     .withValues(alpha: 0.45)
@@ -1277,6 +1272,10 @@ class _VaultListScreenState extends ConsumerState<VaultListScreen> {
                                 ],
                               ),
                               onTap: () {
+                                if (_revealedItemId != null) {
+                                  setState(() => _revealedItemId = null);
+                                  return;
+                                }
                                 final isSplit =
                                     MediaQuery.of(context).size.width >= 900;
                                 if (isSplit) {
@@ -1646,6 +1645,152 @@ class _DesktopStatChip extends StatelessWidget {
               ),
             ),
           ],
+        ),
+      ),
+    );
+  }
+}
+
+/// 左滑展开操作按钮组件：滑动后停留在展开态显示删除按钮，点击按钮才执行删除，不会误滑直接删掉。
+class _SwipeRevealDeleteTile extends StatefulWidget {
+  const _SwipeRevealDeleteTile({
+    super.key,
+    required this.child,
+    required this.isRevealed,
+    required this.actionLabel,
+    required this.actionIcon,
+    required this.onRevealChanged,
+    required this.onDeletePressed,
+    this.actionWidth = 88,
+  });
+
+  final Widget child;
+  final bool isRevealed;
+  final String actionLabel;
+  final IconData actionIcon;
+  final double actionWidth;
+  final ValueChanged<bool> onRevealChanged;
+  final VoidCallback onDeletePressed;
+
+  @override
+  State<_SwipeRevealDeleteTile> createState() => _SwipeRevealDeleteTileState();
+}
+
+class _SwipeRevealDeleteTileState extends State<_SwipeRevealDeleteTile>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _controller;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 180),
+      value: widget.isRevealed ? 1.0 : 0.0,
+    );
+  }
+
+  @override
+  void didUpdateWidget(covariant _SwipeRevealDeleteTile oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.isRevealed != oldWidget.isRevealed) {
+      if (widget.isRevealed) {
+        _controller.animateTo(1.0, curve: Curves.easeOutCubic);
+      } else {
+        _controller.animateTo(0.0, curve: Curves.easeOutCubic);
+      }
+    }
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  void _handleDragUpdate(DragUpdateDetails details) {
+    final delta = details.primaryDelta ?? 0;
+    final next = (_controller.value - delta / widget.actionWidth).clamp(0.0, 1.0);
+    _controller.value = next;
+  }
+
+  void _handleDragEnd(DragEndDetails details) {
+    final velocity = details.primaryVelocity ?? 0;
+    final shouldOpen = velocity < -240 ||
+        (velocity <= 240 && _controller.value >= 0.4);
+    if (shouldOpen) {
+      _controller.animateTo(1.0, curve: Curves.easeOutCubic);
+      if (!widget.isRevealed) {
+        widget.onRevealChanged(true);
+      }
+    } else {
+      _controller.animateTo(0.0, curve: Curves.easeOutCubic);
+      if (widget.isRevealed) {
+        widget.onRevealChanged(false);
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onHorizontalDragUpdate: _handleDragUpdate,
+      onHorizontalDragEnd: _handleDragEnd,
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(20),
+        child: AnimatedBuilder(
+          animation: _controller,
+          builder: (context, child) {
+            final revealPx = _controller.value * widget.actionWidth;
+            return Stack(
+              children: [
+                if (revealPx > 0.5)
+                  Positioned.fill(
+                    child: Align(
+                      alignment: Alignment.centerRight,
+                      child: SizedBox(
+                        width: widget.actionWidth,
+                        height: double.infinity,
+                        child: Material(
+                          color: theme.colorScheme.error,
+                          child: InkWell(
+                            onTap: widget.onDeletePressed,
+                            child: Column(
+                              mainAxisAlignment: MainAxisAlignment.center,
+                              children: [
+                                Icon(
+                                  widget.actionIcon,
+                                  color: theme.colorScheme.onError,
+                                  size: 20,
+                                ),
+                                const SizedBox(height: 2),
+                                Text(
+                                  widget.actionLabel,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    color: theme.colorScheme.onError,
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                Transform.translate(
+                  offset: Offset(-revealPx, 0),
+                  child: child,
+                ),
+              ],
+            );
+          },
+          child: widget.child,
         ),
       ),
     );

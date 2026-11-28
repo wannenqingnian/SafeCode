@@ -755,7 +755,7 @@ class SettingsScreen extends ConsumerWidget {
                 title: const Text('检查更新'),
                 subtitle: const Text('检测 GitHub Releases 最新版本'),
                 trailing: const Icon(Icons.chevron_right_rounded),
-                onTap: () => _checkForUpdates(context),
+                onTap: () => _checkForUpdates(context, ref),
               ),
               ListTile(
                 leading: const Icon(Icons.info_outline_rounded),
@@ -777,9 +777,17 @@ class SettingsScreen extends ConsumerWidget {
     );
   }
 
-  Future<void> _openExternalUrl(BuildContext context, String url) async {
+  Future<void> _openExternalUrl(
+    BuildContext context,
+    WidgetRef ref,
+    String url,
+  ) async {
     try {
-      if (Platform.isWindows) {
+      if (Platform.isAndroid) {
+        final opened =
+            await ref.read(androidSecurityProvider).openExternalUrl(url);
+        if (opened) return;
+      } else if (Platform.isWindows) {
         await Process.start('cmd', ['/c', 'start', '', url]);
         return;
       } else if (Platform.isMacOS) {
@@ -793,12 +801,170 @@ class SettingsScreen extends ConsumerWidget {
     await Clipboard.setData(ClipboardData(text: url));
     if (context.mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('已复制下载链接，请在浏览器中打开')),
+        const SnackBar(content: Text('未能唤起系统浏览器，已复制下载链接')),
       );
     }
   }
 
-  Future<void> _checkForUpdates(BuildContext context) async {
+  Future<void> _openLocalInstaller(BuildContext context, File file) async {
+    try {
+      if (Platform.isWindows) {
+        await Process.start('cmd', ['/c', 'start', '', file.path]);
+        return;
+      } else if (Platform.isMacOS) {
+        await Process.start('open', [file.path]);
+        return;
+      } else if (Platform.isLinux) {
+        await Process.start('xdg-open', [file.path]);
+        return;
+      }
+    } catch (e) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('打开安装包失败：$e')),
+        );
+      }
+    }
+  }
+
+  Future<void> _revealInFolder(File file) async {
+    try {
+      if (Platform.isWindows) {
+        await Process.start('explorer', ['/select,', file.path]);
+      } else if (Platform.isMacOS) {
+        await Process.start('open', ['-R', file.path]);
+      } else if (Platform.isLinux) {
+        await Process.start('xdg-open', [file.parent.path]);
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _downloadAndPromptInstall(
+    BuildContext context,
+    WidgetRef ref,
+    UpdateAsset asset,
+  ) async {
+    // Android 直接唤起系统浏览器下载 APK，避免系统安装权限弹窗受阻
+    if (Platform.isAndroid) {
+      await _openExternalUrl(context, ref, asset.downloadUrl);
+      return;
+    }
+
+    final progress = ValueNotifier<({int received, int total})>(
+      (received: 0, total: asset.sizeBytes),
+    );
+    showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => AlertDialog(
+        title: const Text('正在下载安装包'),
+        content: ValueListenableBuilder<({int received, int total})>(
+          valueListenable: progress,
+          builder: (_, p, _) {
+            final ratio = p.total > 0 ? (p.received / p.total).clamp(0.0, 1.0) : null;
+            final recMb = (p.received / (1024 * 1024)).toStringAsFixed(2);
+            final totMb = p.total > 0
+                ? ' / ${(p.total / (1024 * 1024)).toStringAsFixed(2)} MB'
+                : ' MB';
+            return Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(asset.name, style: const TextStyle(fontSize: 13)),
+                const SizedBox(height: 12),
+                LinearProgressIndicator(value: ratio),
+                const SizedBox(height: 8),
+                Text('$recMb$totMb', style: const TextStyle(fontSize: 12)),
+              ],
+            );
+          },
+        ),
+      ),
+    );
+
+    File? downloaded;
+    Object? error;
+    try {
+      downloaded = await UpdateService().downloadAsset(
+        asset,
+        onProgress: (r, t) => progress.value = (received: r, total: t),
+      );
+    } catch (e) {
+      error = e;
+    } finally {
+      progress.dispose();
+    }
+
+    if (!context.mounted) return;
+    Navigator.of(context, rootNavigator: true).pop();
+
+    if (error != null || downloaded == null) {
+      await showDialog<void>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('下载失败'),
+          content: Text('安装包下载失败：$error\n您也可以复制链接后使用浏览器下载。'),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(),
+              child: const Text('关闭'),
+            ),
+            TextButton(
+              onPressed: () async {
+                await Clipboard.setData(ClipboardData(text: asset.downloadUrl));
+                if (ctx.mounted) {
+                  Navigator.of(ctx).pop();
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(content: Text('已复制下载链接')),
+                  );
+                }
+              },
+              child: const Text('复制链接'),
+            ),
+            FilledButton(
+              onPressed: () {
+                Navigator.of(ctx).pop();
+                _openExternalUrl(context, ref, asset.downloadUrl);
+              },
+              child: const Text('浏览器下载'),
+            ),
+          ],
+        ),
+      );
+      return;
+    }
+
+    final file = downloaded;
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('安装包已下载完成'),
+        content: Text('保存路径：\n${file.path}'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: const Text('稍后安装'),
+          ),
+          TextButton(
+            onPressed: () {
+              Navigator.of(ctx).pop();
+              _revealInFolder(file);
+            },
+            child: const Text('打开所在文件夹'),
+          ),
+          FilledButton(
+            onPressed: () {
+              Navigator.of(ctx).pop();
+              _openLocalInstaller(context, file);
+            },
+            child: const Text('立即打开安装'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _checkForUpdates(BuildContext context, WidgetRef ref) async {
     showDialog<void>(
       context: context,
       barrierDismissible: false,
@@ -842,7 +1008,7 @@ class SettingsScreen extends ConsumerWidget {
             FilledButton(
               onPressed: () {
                 Navigator.of(ctx).pop();
-                _checkForUpdates(context);
+                _checkForUpdates(context, ref);
               },
               child: const Text('重试'),
             ),
@@ -865,7 +1031,7 @@ class SettingsScreen extends ConsumerWidget {
             children: [
               Text('当前版本：v${r.currentVersion}'),
               Text('最新版本：v${r.latestVersion}'),
-              if (r.recommendedAsset != null) ...[
+              if (r.hasUpdate && r.recommendedAsset != null) ...[
                 const SizedBox(height: 8),
                 Text(
                   '适配安装包：${r.recommendedAsset!.name}'
@@ -888,33 +1054,46 @@ class SettingsScreen extends ConsumerWidget {
             ],
           ),
         ),
-        actions: [
-          TextButton(
-            onPressed: () async {
-              await Clipboard.setData(ClipboardData(text: downloadUrl));
-              if (ctx.mounted) {
-                Navigator.of(ctx).pop();
-                ScaffoldMessenger.of(context).showSnackBar(
-                  const SnackBar(content: Text('已复制下载链接')),
-                );
-              }
-            },
-            child: const Text('复制链接'),
-          ),
-          if (r.hasUpdate)
-            FilledButton(
-              onPressed: () {
-                Navigator.of(ctx).pop();
-                _openExternalUrl(context, downloadUrl);
-              },
-              child: const Text('前往下载'),
-            )
-          else
-            FilledButton(
-              onPressed: () => Navigator.of(ctx).pop(),
-              child: const Text('好的'),
-            ),
-        ],
+        actions: r.hasUpdate
+            ? [
+                TextButton(
+                  onPressed: () => Navigator.of(ctx).pop(),
+                  child: const Text('暂不更新'),
+                ),
+                TextButton(
+                  onPressed: () async {
+                    await Clipboard.setData(ClipboardData(text: downloadUrl));
+                    if (ctx.mounted) {
+                      Navigator.of(ctx).pop();
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        const SnackBar(content: Text('已复制下载链接')),
+                      );
+                    }
+                  },
+                  child: const Text('复制链接'),
+                ),
+                FilledButton(
+                  onPressed: () {
+                    Navigator.of(ctx).pop();
+                    if (r.recommendedAsset != null) {
+                      _downloadAndPromptInstall(
+                        context,
+                        ref,
+                        r.recommendedAsset!,
+                      );
+                    } else {
+                      _openExternalUrl(context, ref, downloadUrl);
+                    }
+                  },
+                  child: const Text('下载安装包'),
+                ),
+              ]
+            : [
+                FilledButton(
+                  onPressed: () => Navigator.of(ctx).pop(),
+                  child: const Text('知道了'),
+                ),
+              ],
       ),
     );
   }

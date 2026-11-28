@@ -1,6 +1,9 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:path/path.dart' as p;
+import 'package:path_provider/path_provider.dart';
+
 class UpdateAsset {
   const UpdateAsset({
     required this.name,
@@ -46,7 +49,7 @@ class UpdateCheckResult {
 class UpdateService {
   UpdateService({HttpClient? httpClient}) : _injectedClient = httpClient;
 
-  static const String currentVersion = '0.1.3';
+  static const String currentVersion = '0.1.4';
   static const String repoOwner = 'wannenqingnian';
   static const String repoName = 'SafeCode';
   static const String releasesPageUrl =
@@ -186,6 +189,66 @@ class UpdateService {
         throw const FormatException('更新接口返回格式异常');
       }
       return parseReleaseJson(decoded, current: current);
+    } finally {
+      if (_injectedClient == null) {
+        client.close(force: true);
+      }
+    }
+  }
+
+  /// 将新版本安装包直接下载到本地下载目录，并通过 [onProgress] 汇报 (已下载字节, 总字节)
+  Future<File> downloadAsset(
+    UpdateAsset asset, {
+    void Function(int received, int total)? onProgress,
+    Directory? targetDirOverride,
+  }) async {
+    final targetDir = targetDirOverride ??
+        await getDownloadsDirectory() ??
+        await getApplicationDocumentsDirectory();
+    if (!await targetDir.exists()) {
+      await targetDir.create(recursive: true);
+    }
+    final safeName = asset.name.replaceAll(RegExp(r'[\\/:*?"<>|]'), '_');
+    final destFile = File(p.join(targetDir.path, safeName));
+    final tempFile = File('${destFile.path}.downloading');
+
+    final client = _injectedClient ??
+        (HttpClient()..connectionTimeout = const Duration(seconds: 20));
+    try {
+      final req = await client.getUrl(Uri.parse(asset.downloadUrl));
+      req.headers.set('User-Agent', 'SafeCode/$currentVersion');
+      final resp = await req.close().timeout(const Duration(seconds: 30));
+      if (resp.statusCode < 200 || resp.statusCode >= 300) {
+        await resp.drain<void>();
+        throw HttpException(
+          '安装包下载失败 (HTTP ${resp.statusCode})',
+          uri: Uri.parse(asset.downloadUrl),
+        );
+      }
+      final total = resp.contentLength > 0 ? resp.contentLength : asset.sizeBytes;
+      var received = 0;
+      final sink = tempFile.openWrite();
+      try {
+        await for (final chunk in resp) {
+          sink.add(chunk);
+          received += chunk.length;
+          onProgress?.call(received, total);
+        }
+        await sink.flush();
+      } finally {
+        await sink.close();
+      }
+      if (await destFile.exists()) {
+        await destFile.delete();
+      }
+      return await tempFile.rename(destFile.path);
+    } catch (_) {
+      if (await tempFile.exists()) {
+        try {
+          await tempFile.delete();
+        } catch (_) {}
+      }
+      rethrow;
     } finally {
       if (_injectedClient == null) {
         client.close(force: true);

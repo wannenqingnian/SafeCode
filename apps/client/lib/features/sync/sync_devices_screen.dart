@@ -4,6 +4,7 @@ import 'package:uuid/uuid.dart';
 
 import '../../core/state/vault_providers.dart';
 import '../../core/sync/cloud_oauth_service.dart';
+import '../../core/sync/cloud_sync_engine.dart';
 import '../../core/sync/sync_client.dart';
 
 /// 多云端零知识同步与恢复页面：支持 WebDAV 以及 Google Drive / OneDrive / Dropbox 一键 OAuth PKCE 登录
@@ -36,6 +37,7 @@ class _SyncDevicesScreenState extends ConsumerState<SyncDevicesScreen> {
   bool _restoreSucceeded = false;
   String? _statusMsg;
   bool _isError = false;
+  CloudSyncFailureKind? _lastFailureKind;
 
   @override
   void initState() {
@@ -248,16 +250,115 @@ class _SyncDevicesScreenState extends ConsumerState<SyncDevicesScreen> {
     }
   }
 
-  Future<void> _syncNow() async {
+  Future<String?> _promptSyncMasterPassword({
+    required String title,
+    required String hint,
+  }) async {
+    final ctrl = TextEditingController();
+    var obscure = true;
+    final result = await showDialog<String>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setLocal) => AlertDialog(
+          title: Text(title),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(hint, style: const TextStyle(height: 1.4)),
+              const SizedBox(height: 14),
+              TextField(
+                controller: ctrl,
+                obscureText: obscure,
+                autofocus: true,
+                onSubmitted: (_) => Navigator.of(ctx).pop(ctrl.text),
+                decoration: InputDecoration(
+                  labelText: 'SafeCode 主密码',
+                  border: const OutlineInputBorder(),
+                  suffixIcon: IconButton(
+                    icon: Icon(
+                      obscure
+                          ? Icons.visibility_rounded
+                          : Icons.visibility_off_rounded,
+                    ),
+                    onPressed: () => setLocal(() => obscure = !obscure),
+                  ),
+                ),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(),
+              child: const Text('取消'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.of(ctx).pop(ctrl.text),
+              child: const Text('确认继续'),
+            ),
+          ],
+        ),
+      ),
+    );
+    ctrl.dispose();
+    if (result == null || result.isEmpty) return null;
+    return result;
+  }
+
+  Future<void> _confirmOverwriteRemoteWithCurrentDevice() async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        icon: Icon(
+          Icons.cloud_upload_rounded,
+          color: Theme.of(ctx).colorScheme.error,
+          size: 30,
+        ),
+        title: const Text('用当前设备覆盖云端备份'),
+        content: const Text(
+          '此操作会用当前设备里的全部密码条目，以全新「跨设备 V2 加密格式」覆盖云盘上的旧文件。\n\n'
+          '覆盖完成后，其他设备（手机/电脑）只需使用同一主密码即可正常双向同步。\n\n'
+          '确认要覆盖云端旧文件吗？',
+          style: TextStyle(height: 1.45),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(
+              backgroundColor: Theme.of(ctx).colorScheme.error,
+              foregroundColor: Theme.of(ctx).colorScheme.onError,
+            ),
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text('确认覆盖云端'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    await _syncNow(forceOverwriteRemote: true);
+  }
+
+  Future<void> _syncNow({
+    String? masterPasswordOverride,
+    bool forceOverwriteRemote = false,
+  }) async {
     final cfg = _buildCurrentConfig();
     await ref.read(appThemeProvider.notifier).setSyncConfig(cfg);
     setState(() {
       _busy = true;
       _statusMsg = null;
       _isError = false;
+      _lastFailureKind = null;
     });
     try {
-      final report = await ref.read(cloudSyncEngineProvider).syncNow(cfg);
+      final report = await ref.read(cloudSyncEngineProvider).syncNow(
+            cfg,
+            masterPasswordOverride: masterPasswordOverride,
+            forceOverwriteRemote: forceOverwriteRemote,
+          );
       await ref.read(appThemeProvider.notifier).setSyncConfig(
             cfg.copyWith(
               highestSeenRevision: report.newVaultRevision,
@@ -267,9 +368,11 @@ class _SyncDevicesScreenState extends ConsumerState<SyncDevicesScreen> {
       ref.read(vaultSessionProvider.notifier).refreshAll();
       if (mounted) {
         final parts = <String>[
-          widget.isRestoreFlow
-              ? '恢复完成 (Rev ${report.newVaultRevision})'
-              : '同步完成 (Rev ${report.newVaultRevision})',
+          forceOverwriteRemote
+              ? '已用当前设备重建云端备份 (Rev ${report.newVaultRevision})'
+              : (widget.isRestoreFlow
+                  ? '恢复完成 (Rev ${report.newVaultRevision})'
+                  : '同步完成 (Rev ${report.newVaultRevision})'),
           '同步时间 ${SyncConfig.formatSyncTime(report.syncedAt)}',
           '拉取新增 ${report.pulledNew}',
           '更新 ${report.pulledUpdated}',
@@ -278,11 +381,11 @@ class _SyncDevicesScreenState extends ConsumerState<SyncDevicesScreen> {
         if (report.conflictCopiesCreated > 0) {
           parts.add('保留冲突副本 ${report.conflictCopiesCreated}');
         }
-        if (report.upgradedFromLegacyV1) {
+        if (report.upgradedFromLegacyV1 && !forceOverwriteRemote) {
           parts.add('已自动升级为跨设备加密格式');
         }
         if (report.legacyV1NeedsMasterPasswordUpgrade) {
-          parts.add('提示：云端仍为旧版单设备格式，请使用主密码解锁一次后再同步以升级');
+          parts.add('提示：云端仍为旧版单设备格式，请点击同步并输入主密码升级');
         }
         if (report.rollbackGuarded) {
           parts.add('已触发防旧版回滚保护');
@@ -290,15 +393,46 @@ class _SyncDevicesScreenState extends ConsumerState<SyncDevicesScreen> {
         setState(() {
           _busy = false;
           _isError = false;
+          _lastFailureKind = null;
           _restoreSucceeded = widget.isRestoreFlow;
           _statusMsg = parts.join(' · ');
         });
       }
+    } on CloudSyncDecryptException catch (e) {
+      if (!mounted) return;
+      if (e.kind == CloudSyncFailureKind.needMasterPasswordForUpload ||
+          e.kind == CloudSyncFailureKind.needMasterPasswordForDecrypt) {
+        setState(() => _busy = false);
+        final pwd = await _promptSyncMasterPassword(
+          title: '请输入主密码以完成跨设备同步',
+          hint: e.message,
+        );
+        if (pwd != null && mounted) {
+          await _syncNow(
+            masterPasswordOverride: pwd,
+            forceOverwriteRemote: forceOverwriteRemote,
+          );
+        } else if (mounted) {
+          setState(() {
+            _isError = true;
+            _lastFailureKind = e.kind;
+            _statusMsg = e.message;
+          });
+        }
+        return;
+      }
+      setState(() {
+        _busy = false;
+        _isError = true;
+        _lastFailureKind = e.kind;
+        _statusMsg = '${widget.isRestoreFlow ? '恢复' : '同步'}失败：${e.message}';
+      });
     } catch (e) {
       if (mounted) {
         setState(() {
           _busy = false;
           _isError = true;
+          _lastFailureKind = null;
           _statusMsg = '${widget.isRestoreFlow ? '恢复' : '同步'}失败：$e';
         });
       }
@@ -681,6 +815,62 @@ class _SyncDevicesScreenState extends ConsumerState<SyncDevicesScreen> {
                               height: 1.45,
                             ),
                           ),
+                          if (_isError && _lastFailureKind != null) ...[
+                            const SizedBox(height: 12),
+                            if (_lastFailureKind ==
+                                    CloudSyncFailureKind.wrongMasterPassword ||
+                                _lastFailureKind ==
+                                    CloudSyncFailureKind
+                                        .needMasterPasswordForDecrypt)
+                              SizedBox(
+                                height: 42,
+                                child: OutlinedButton.icon(
+                                  onPressed: _busy
+                                      ? null
+                                      : () async {
+                                          final pwd =
+                                              await _promptSyncMasterPassword(
+                                            title: '使用其他主密码解密云端备份',
+                                            hint: '请输入创建该云端备份时所用的 SafeCode 主密码：',
+                                          );
+                                          if (pwd != null && mounted) {
+                                            await _syncNow(
+                                              masterPasswordOverride: pwd,
+                                            );
+                                          }
+                                        },
+                                  icon: const Icon(Icons.key_rounded, size: 18),
+                                  label: const Text('输入云端主密码重试'),
+                                ),
+                              ),
+                            if (!widget.isRestoreFlow &&
+                                (_lastFailureKind ==
+                                        CloudSyncFailureKind.legacyV1Unreadable ||
+                                    _lastFailureKind ==
+                                        CloudSyncFailureKind.corruptedRemote ||
+                                    _lastFailureKind ==
+                                        CloudSyncFailureKind
+                                            .wrongMasterPassword)) ...[
+                              const SizedBox(height: 8),
+                              SizedBox(
+                                height: 42,
+                                child: FilledButton.icon(
+                                  style: FilledButton.styleFrom(
+                                    backgroundColor: scheme.error,
+                                    foregroundColor: scheme.onError,
+                                  ),
+                                  onPressed: _busy
+                                      ? null
+                                      : _confirmOverwriteRemoteWithCurrentDevice,
+                                  icon: const Icon(
+                                    Icons.cloud_upload_rounded,
+                                    size: 18,
+                                  ),
+                                  label: const Text('用当前设备覆盖云端（重建跨设备格式）'),
+                                ),
+                              ),
+                            ],
+                          ],
                           if (_restoreSucceeded && !_isError) ...[
                             const SizedBox(height: 12),
                             SizedBox(

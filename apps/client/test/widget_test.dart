@@ -161,8 +161,16 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('Swipe Me'), findsOneWidget);
+    expect(find.text('删除'), findsNothing);
 
-    await tester.drag(find.text('Swipe Me'), const Offset(-500, 0));
+    await tester.drag(find.text('Swipe Me'), const Offset(-140, 0));
+    await tester.pumpAndSettle();
+
+    // 左滑后不直接删除，仅展开删除按钮
+    expect(find.text('Swipe Me'), findsOneWidget);
+    expect(find.text('删除'), findsOneWidget);
+
+    await tester.tap(find.text('删除'));
     await tester.pumpAndSettle();
 
     expect(find.text('Swipe Me'), findsNothing);

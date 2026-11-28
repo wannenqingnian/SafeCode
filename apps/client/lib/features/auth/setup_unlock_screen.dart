@@ -163,6 +163,70 @@ class _SetupUnlockScreenState extends ConsumerState<SetupUnlockScreen> {
     newPwdCtrl.dispose();
   }
 
+  Future<void> _confirmDeleteLocalVault() async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        icon: Icon(
+          Icons.delete_forever_rounded,
+          color: Theme.of(ctx).colorScheme.error,
+          size: 32,
+        ),
+        title: const Text('删除本地密码库'),
+        content: const Text(
+          '确定要删除本机保存的 SafeCode 密码库吗？\n\n'
+          '• 本机所有未同步的密码条目与附件将被永久清除，无法恢复。\n'
+          '• 云端网盘（如坚果云 WebDAV）里的加密备份不受影响。\n'
+          '• 删除后将返回初始引导页，可重新选择「从云端恢复」或「创建新保险库」。',
+          style: TextStyle(height: 1.45),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(
+              backgroundColor: Theme.of(ctx).colorScheme.error,
+              foregroundColor: Theme.of(ctx).colorScheme.onError,
+            ),
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text('确认删除'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+
+    setState(() => _submitting = true);
+    try {
+      await ref.read(vaultSessionProvider.notifier).eraseAllLocalData();
+      // 重置本地同步版本号，避免删除后从云端恢复被旧版本号拦截
+      final syncCfg = ref.read(appThemeProvider).syncConfig;
+      await ref.read(appThemeProvider.notifier).setSyncConfig(
+            syncCfg.copyWith(
+              highestSeenRevision: 0,
+              clearLastSyncAt: true,
+            ),
+          );
+      if (mounted) {
+        _passwordController.clear();
+        _confirmController.clear();
+        _pinController.clear();
+        setState(() {
+          _selectedMode = null;
+          _submitting = false;
+        });
+        _showSnack('已删除本地密码库，请重新创建或从云端恢复');
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() => _submitting = false);
+        _showSnack('删除本地密码库失败：$e');
+      }
+    }
+  }
+
   void _showSnack(String msg) {
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
   }
@@ -674,9 +738,29 @@ class _SetupUnlockScreenState extends ConsumerState<SetupUnlockScreen> {
         ),
         const SizedBox(height: 8),
         TextButton(
-          onPressed: _showRecoveryDialog,
+          onPressed: _submitting ? null : _showRecoveryDialog,
           child: const Text('忘记主密码？使用恢复码重置'),
         ),
+        if (session.errorMessage != null) ...[
+          const SizedBox(height: 6),
+          OutlinedButton.icon(
+            style: OutlinedButton.styleFrom(
+              foregroundColor: scheme.error,
+              side: BorderSide(color: scheme.error.withValues(alpha: 0.5)),
+            ),
+            onPressed: _submitting ? null : _confirmDeleteLocalVault,
+            icon: const Icon(Icons.delete_outline_rounded, size: 18),
+            label: const Text('打不开？删除本地密码库并重新开始'),
+          ),
+        ] else
+          TextButton.icon(
+            style: TextButton.styleFrom(
+              foregroundColor: scheme.error.withValues(alpha: 0.85),
+            ),
+            onPressed: _submitting ? null : _confirmDeleteLocalVault,
+            icon: const Icon(Icons.delete_outline_rounded, size: 17),
+            label: const Text('删除本地密码库'),
+          ),
       ],
     );
   }
