@@ -1,8 +1,8 @@
 # 非 Android 平台与服务端实现思路规划（修订版 v2）
 
-> v2 调整（2026-11-28）：交付顺序改为 **Rust 核心 + Android → 服务端同步 + 浏览器扩展 → iOS → 桌面端 → Web（可选）**；Web 端因服务端下发代码会削弱零知识保证，降为最后一个可选端；系统集成（Autofill / Credential Provider）用原生代码直接调用 Rust 核心；第四阶段引入 Secret Key（2SKD）与同步完整性清单；注册时生成用户 X25519/Ed25519 密钥对，为共享保险库预留。详见 `architecture-and-security.md`。
+> v2 调整（2026-11-28）：取消“Android 优先”的串行限制，改为 **Rust 核心 + Flutter 多端（Android / Windows 等桌面端）+ 服务端同步 + 浏览器扩展** 协同推进，iOS 随后跟进，Web 端因服务端下发代码会削弱零知识保证，列为最后一个可选端；系统集成（Autofill / Credential Provider / Windows Hello 等）由原生代码直接对接 Rust 核心；第四阶段引入 Secret Key（2SKD）与同步完整性清单；注册时生成用户 X25519/Ed25519 密钥对，为共享保险库预留。详见 `architecture-and-security.md`。
 
-> 本文档记录除 Android 客户端之外的所有模块的架构设计与后续落地思路。
+> 本文档记录桌面端、iOS、Web、Rust 核心、服务端与浏览器扩展的架构设计与落地思路。
 
 ---
 

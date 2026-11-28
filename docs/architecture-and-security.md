@@ -13,7 +13,7 @@
 | D5 | **元数据最小化**：本地与云端明文仅保留 id / revision / 时间戳；条目类型、收藏、文件夹、删除标记移入加密负载或 AAD | 本地已实施 |
 | D6 | **系统集成走原生**：Android Autofill、iOS Credential Provider 使用 Kotlin/Swift 直接调用 Rust 核心，不嵌入 Flutter 引擎 | 第五阶段 |
 | D7 | **Web 端降级为最后一个可选端**；浏览器扩展承担主要网页使用场景 | 已调整路线 |
-| D8 | **平台分批交付**：Rust 核心 + Android → 服务端 + 扩展 → iOS → 桌面 → Web | 已调整路线 |
+| D8 | **多端协同演进**：Rust 核心 + Flutter 跨平台（Android / Windows 等桌面端）+ 服务端 + 扩展同步推进，iOS 跟进，Web 列为可选端 | 已调整路线 |
 
 ## 1. 分层结构
 

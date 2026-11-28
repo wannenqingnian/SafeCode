@@ -83,7 +83,7 @@ git push origin v0.1.0
 ### 未实现 / 规划中功能
 
 - **全量 Rust 核心下沉与 WASM 编译**：目前 `crates/safecode-core` 仅包含 `Argon2id` FFI；加解密流水线、SQLite 保险库引擎、SafeInCloud 解析器及 `safecode-wasm` 尚未从 Dart 迁入 Rust。
-- **其他平台正式适配与发布**：iOS（Face ID / Secure Enclave 与 `ASCredentialProviderViewController` 系统自动填充）、桌面端（Windows Hello / macOS Keychain / Linux Secret Service 与三栏桌面布局）及可选 Web 端尚未完成平台级原生集成。
+- **其他平台原生安全深度集成**：Windows（Windows Hello、DPAPI / 凭据管理器、系统托盘与原生防截屏）、macOS（Touch ID / Keychain）、Linux（Secret Service）、iOS（Face ID / Secure Enclave 与 `ASCredentialProviderViewController` 自动填充）及可选 Web 端尚未完成原生安全能力集成。
 - **服务端与同步高级安全特性**：
   - 服务端生产化（Rust Axum + PostgreSQL、Token 鉴权中间件、TOTP 2FA、附件分块存储与限速）尚未落地，当前为 Node.js JSON 原型。
   - **Secret Key（2SKD）界面引导流程**与**同步完整性清单（MAC 防选择性丢弃）**尚未在应用层正式启用。
@@ -97,7 +97,7 @@ git push origin v0.1.0
 
 ```text
 ├── apps/
-│   ├── client/              # Flutter 客户端（Android 主力实现）
+│   ├── client/              # Flutter 跨平台客户端（Android / Windows / Linux / macOS / iOS）
 │   ├── server/              # 零知识同步服务端原型（Node.js + Docker）
 │   └── browser-extension/   # 浏览器扩展原型（Manifest V3）
 ├── crates/
