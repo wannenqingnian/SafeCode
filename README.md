@@ -5,7 +5,7 @@
 <h1 align="center">SafeCode</h1>
 
 <p align="center">
-  零知识（Zero-Knowledge）、端到端加密（E2EE）跨平台密码管理软件（Android + Windows 桌面端）
+  零知识（Zero-Knowledge）、端到端加密（E2EE）全平台密码管理软件（Android / iOS / Windows / macOS / Linux / Web / 浏览器扩展 / 自托管服务端）
 </p>
 
 <p align="center">
@@ -45,10 +45,10 @@ SafeCode 用于在本地加密保管个人敏感数字资产（网站/应用账�
 - **恢复与密钥管理**：支持 256-bit 恢复码（Recovery Key）生成、恢复解锁及**应用内重新生成轮换（旧密钥立即作废）**；初始化时生成 X25519 / Ed25519 身份密钥对；加密引擎已预留 2SKD（Secret Key）接口。
 - **本地加密数据库**：SQLite 元数据最小化存储（条目类型、文件夹、标签、收藏、密码历史等全部密文落库）。
 
-#### 2. Android & Windows 客户端核心功能（Flutter）
+#### 2. 全平台客户端核心功能（Flutter）
 - **多平台自适应界面**：
-  - **Windows 桌面端**：经典三栏工作台（常驻分类标签栏 + 条目列表栏 + 详情工作区）、全局快捷键（`Ctrl+1~4` 切换页面、`Ctrl+L` 立即锁定）、极简登录页。
-  - **Android 移动端**：底部导航 / 液态玻璃浮动底栏、按需磁盘缓存应用图标（毫秒级加载）、并行冷启动优化。
+  - **桌面端（Windows / macOS / Linux）**：经典三栏工作台（常驻分类标签栏 + 条目列表栏 + 详情工作区）、全局快捷键（`Ctrl+1~4` 切换页面、`Ctrl+L` 立即锁定）、极简登录页。
+  - **移动端（Android / iOS）**：底部导航 / 液态玻璃浮动底栏、Android 按需磁盘缓存应用图标（毫秒级加载）、并行冷启动优化。
   - **统一交互体验**：详情页账号、密码、2FA 验证码、网址、备注等**点击文本本身即可直接复制**；浅色/深色模式、多主题色、液态玻璃（Liquid Glass）视觉风格，支持简体中文、繁体中文与英文。
 - **身份解锁与设备防护**：主密码、PIN 码、Android Keystore 硬件密钥绑定的指纹/人脸生物识别解锁；支持后台/闲置自动锁定、防截屏（`FLAG_SECURE`）、剪贴板自动清除（可自定义时长或关闭）、多次输错自动擦除。
 - **保险库与条目管理**：支持多保险库、自定义分类、标签、收藏、归档、最近浏览、回收站、全文检索，内置 **12 种条目类型**、36 种自定义项目图标与配色、自定义字段与密码历史记录。
@@ -69,7 +69,7 @@ SafeCode 用于在本地加密保管个人敏感数字资产（网站/应用账�
 
 ## 如何发布新版本
 
-仓库已配置 GitHub Actions 自动发布流水线（[`.github/workflows/release.yml`](./.github/workflows/release.yml)）。推送版本号 Tag 即可自动构建 Android APK、Windows 绿色版 ZIP、浏览器扩展 ZIP 与 `SHA256SUMS.txt` 并创建 GitHub Release：
+仓库已配置 GitHub Actions 自动发布流水线（[`.github/workflows/release.yml`](./.github/workflows/release.yml)）。推送版本号 Tag 即可自动构建 Android APK、Windows 绿色版 ZIP、Linux 绿色版 tar.gz、浏览器扩展 ZIP 与 `SHA256SUMS.txt` 并创建 GitHub Release：
 
 ```bash
 git tag v0.1.0
@@ -109,5 +109,5 @@ git push origin v0.1.0
 
 - [文档索引](./docs/README.md)
 - [架构设计与威胁模型](./docs/architecture-and-security.md)
-- [非 Android 平台与服务端规划](./docs/other-platforms-plan.md)
+- [全平台与服务端实现规划](./docs/other-platforms-plan.md)
 - [SafeInCloud 原生加密备份导入方案](./docs/safeincloud-import-plan.md)

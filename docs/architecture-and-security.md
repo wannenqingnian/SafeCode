@@ -12,8 +12,8 @@
 | D4 | **同步完整性清单**：每保险库维护以 Vault Key 计算 MAC 的条目清单（id、revision、密文哈希），防选择性丢弃/单条回滚 | 第四阶段实现 |
 | D5 | **元数据最小化**：本地与云端明文仅保留 id / revision / 时间戳；条目类型、收藏、文件夹、删除标记移入加密负载或 AAD | 本地已实施 |
 | D6 | **系统集成走原生**：Android Autofill、iOS Credential Provider 使用 Kotlin/Swift 直接调用 Rust 核心，不嵌入 Flutter 引擎 | 第五阶段 |
-| D7 | **Web 端降级为最后一个可选端**；浏览器扩展承担主要网页使用场景 | 已调整路线 |
-| D8 | **多端协同演进**：Rust 核心 + Flutter 跨平台（Android / Windows 等桌面端）+ 服务端 + 扩展同步推进，iOS 跟进，Web 列为可选端 | 已调整路线 |
+| D7 | **Web 端与浏览器扩展并重**：Web 端作为正式支持平台纳入路线（本地 WASM / Web Worker 加密 + CSP/SRI 加固，并透明披露托管信任边界），浏览器扩展承担网页自动填充主场景 | 全平台正式目标 |
+| D8 | **全平台平等协同研发**：取消“Android 优先”策略，Android / iOS / Windows / macOS / Linux / Web / 浏览器扩展 / 自托管同步服务端全部纳入平等的正式目标与发布矩阵 | 已确立 |
 
 ## 1. 分层结构
 

@@ -2,14 +2,14 @@
 
 SafeCode 是一款零知识（Zero-Knowledge）、端到端加密（E2EE）的跨平台密码管理软件。
 
-## 开发策略：跨平台协同推进
+## 开发策略：全平台平等协同推进
 
-本项目基于 **Rust 原生核心（`crates/safecode-core`）+ Flutter 跨平台客户端（`apps/client`）** 推进开发，同步覆盖 Android 与桌面端（Windows / macOS / Linux）的本地加密保险库、核心安全模块、密码管理、生成器、TOTP、安全检测与迁移导入能力，并与自托管同步服务端及浏览器扩展协同落地；iOS 与 Web 端按架构规划逐步接入。
+本项目取消任何单端优先（如“Android 优先”）的串行策略，基于 **Rust 原生核心（`crates/safecode-core`）+ Flutter 跨平台客户端（`apps/client`）+ 浏览器扩展（`apps/browser-extension`）+ 自托管同步服务端（`apps/server`）** 全面推进，将 **Android、iOS、Windows、macOS、Linux、Web、浏览器扩展与自托管同步服务端** 全部纳入平等的正式交付目标。
 
 ## 文档索引
 
 - [架构与安全设计（含加密体系、数据库与威胁模型）](./architecture-and-security.md)
-- [非 Android 平台与服务端实现思路规划](./other-platforms-plan.md)
+- [全平台与服务端实现规划](./other-platforms-plan.md)
 - [SafeInCloud 原生加密备份文件导入方案](./safeincloud-import-plan.md)
 
 ## 安全声明

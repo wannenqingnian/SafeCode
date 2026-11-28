@@ -3,7 +3,7 @@
 ## 1. 开源参考与许可证合规
 
 - 参考项目：`Alezy80/SIC2KeePass`（MIT License；内含 DotNetZip 为 Zlib License）。
-- 合规策略：不直接复用 C# 或 DotNetZip 源码，在 Android 端先使用 Dart 纯本地安全实现（后续跨平台阶段同步移植至独立 Rust Crate `safecode-importer-sic`），并在应用“关于页面”与 `THIRD_PARTY_NOTICES.md` 中规范致谢。
+- 合规策略：不直接复用 C# 或 DotNetZip 源码，全平台客户端现已采用 Dart 纯本地安全实现（后续统一迁移至独立 Rust Crate `safecode-importer-sic`），并在应用“关于页面”与 `THIRD_PARTY_NOTICES.md` 中规范致谢。
 
 ## 2. 支持的文件格式与自动识别
 
