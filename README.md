@@ -22,7 +22,7 @@
 前往 [GitHub Releases](https://github.com/wannenqingnian/SafeCode/releases/latest) 下载对应平台安装包（附 `SHA256SUMS.txt` 校验）：
 
 - **Android（arm64-v8a）**：`SafeCode-v*-android-arm64.apk`（Release AOT，内置 Rust 原生 `libsafecode_core.so`）
-- **Windows（x64 绿色版）**：`SafeCode-v*-windows-x64-portable.zip`（解压后运行 `safecode.exe`，内置 Rust 原生 `safecode_core.dll`）
+- **Windows（x64 安装版 / 绿色版）**：`SafeCode-v*-windows-x64-setup.exe`（标准安装向导）与 `SafeCode-v*-windows-x64-portable.zip`（免安装绿色版），均内置 Rust 原生 `safecode_core.dll`
 - **Linux（x64 绿色版）**：`SafeCode-v*-linux-x64.tar.gz`（解压后运行 `./safecode`，内置 Rust 原生 `libsafecode_core.so`）
 - **浏览器扩展（Chrome / Edge MV3）**：`SafeCode-v*-browser-extension-mv3.zip`（解压后在扩展页开启开发者模式加载）
 

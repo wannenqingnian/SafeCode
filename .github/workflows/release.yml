@@ -84,13 +84,23 @@ jobs:
           flutter pub get
           flutter build windows --release
 
-      - name: Package Windows Portable ZIP
+      - name: Package Windows Portable ZIP & Setup Installer
         shell: pwsh
         run: |
           $version = if ("${{ github.event_name }}" -eq "workflow_dispatch") { "${{ github.event.inputs.tag }}" } else { "${{ github.ref_name }}" }
           New-Item -ItemType Directory -Path dist -Force | Out-Null
           Compress-Archive -Path "apps/client/build/windows/x64/runner/Release/*" `
             -DestinationPath "dist/SafeCode-$version-windows-x64-portable.zip" -Force
+          $iscc = @(
+            "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe",
+            "${env:ProgramFiles}\Inno Setup 6\ISCC.exe",
+            "${env:ProgramFiles}\Inno Setup 7\ISCC.exe"
+          ) | Where-Object { Test-Path $_ } | Select-Object -First 1
+          if (-not $iscc) { throw "Inno Setup ISCC.exe not found" }
+          & $iscc "/DAppVersion=$version" `
+            "/DReleaseDir=$((Resolve-Path 'apps/client/build/windows/x64/runner/Release').Path)" `
+            "/DOutputDir=$((Resolve-Path 'dist').Path)" `
+            "apps/client/windows/installer/safecode.iss"
 
       - uses: actions/upload-artifact@v4
         with:
