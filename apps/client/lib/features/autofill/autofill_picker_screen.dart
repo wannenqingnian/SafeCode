@@ -118,11 +118,13 @@ class _AutofillPickerScreenState extends ConsumerState<AutofillPickerScreen> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final security = ref.watch(androidSecurityProvider);
-    final items = ref
+    final activeItems = ref
         .watch(vaultSessionProvider)
         .items
         .where((i) => !i.isDeleted)
         .toList();
+    final items = activeItems.where((i) => i.payload.allowAutofill).toList();
+    final disabledCount = activeItems.length - items.length;
 
     final targetApp = widget.request.packageName.isNotEmpty
         ? security.findCachedApp(widget.request.packageName)
@@ -226,9 +228,46 @@ class _AutofillPickerScreenState extends ConsumerState<AutofillPickerScreen> {
               onChanged: (v) => setState(() => _bindAppOnFill = v ?? true),
               title: const Text('填充后自动将此应用关联到所选条目'),
             ),
+          if (disabledCount > 0)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 4, 16, 4),
+              child: Row(
+                children: [
+                  Icon(
+                    Icons.visibility_off_outlined,
+                    size: 16,
+                    color: theme.colorScheme.onSurfaceVariant,
+                  ),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Text(
+                      '已按单条设置隐藏 $disabledCount 条关闭自动填充的密码',
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: theme.colorScheme.onSurfaceVariant,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
           Expanded(
-            child: ListView(
-              children: [
+            child: matched.isEmpty && others.isEmpty
+                ? Center(
+                    child: Padding(
+                      padding: const EdgeInsets.all(24),
+                      child: Text(
+                        disabledCount > 0
+                            ? '当前没有允许自动填充的匹配条目\n可在对应密码详情或编辑页重新开启「允许自动填充」'
+                            : '暂无可用于自动填充的条目',
+                        textAlign: TextAlign.center,
+                        style: theme.textTheme.bodyMedium?.copyWith(
+                          color: theme.colorScheme.onSurfaceVariant,
+                        ),
+                      ),
+                    ),
+                  )
+                : ListView(
+                    children: [
                 if (matched.isNotEmpty) ...[
                   Padding(
                     padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),

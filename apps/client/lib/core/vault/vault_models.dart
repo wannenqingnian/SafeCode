@@ -271,6 +271,7 @@ class VaultItemPayload {
     this.importSourceId,
     this.isTemplate = false,
     this.isArchived = false,
+    this.allowAutofill = true,
   });
 
   final String title;
@@ -291,6 +292,7 @@ class VaultItemPayload {
   final String? importSourceId;
   final bool isTemplate;
   final bool isArchived;
+  final bool allowAutofill;
 
   /// 解析卡片中有效期字段（expiry / date），支持 MM/YY、MM/YYYY、YYYY-MM-DD、YYYY/MM
   DateTime? parsedExpiryDate() {
@@ -351,6 +353,7 @@ class VaultItemPayload {
     String? importSourceId,
     bool? isTemplate,
     bool? isArchived,
+    bool? allowAutofill,
   }) {
     return VaultItemPayload(
       title: title ?? this.title,
@@ -371,6 +374,7 @@ class VaultItemPayload {
       importSourceId: importSourceId ?? this.importSourceId,
       isTemplate: isTemplate ?? this.isTemplate,
       isArchived: isArchived ?? this.isArchived,
+      allowAutofill: allowAutofill ?? this.allowAutofill,
     );
   }
 
@@ -393,6 +397,7 @@ class VaultItemPayload {
         'importSourceId': importSourceId,
         'isTemplate': isTemplate,
         'isArchived': isArchived,
+        'allowAutofill': allowAutofill,
       };
 
   factory VaultItemPayload.fromJson(Map<String, dynamic> json) {
@@ -429,6 +434,7 @@ class VaultItemPayload {
       importSourceId: json['importSourceId'] as String?,
       isTemplate: json['isTemplate'] as bool? ?? false,
       isArchived: json['isArchived'] as bool? ?? false,
+      allowAutofill: json['allowAutofill'] as bool? ?? true,
     );
   }
 }

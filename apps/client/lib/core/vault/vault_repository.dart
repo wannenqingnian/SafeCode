@@ -331,6 +331,20 @@ class VaultRepository {
     );
   }
 
+  /// 切换单条密码是否允许参与系统自动填充
+  Future<void> toggleAutofill(String itemId) async {
+    _assertUnlocked();
+    final item = _itemsById[itemId];
+    if (item == null) return;
+    await upsertItem(
+      item.copyWith(
+        payload: item.payload.copyWith(
+          allowAutofill: !item.payload.allowAutofill,
+        ),
+      ),
+    );
+  }
+
   /// 执行一次本地自动加密备份（使用当前 UserKey 派生密钥加密，保留最近 5 份并轮转清理旧备份）
   Future<String> createAutoEncryptedBackup({Directory? targetDirOverride}) async {
     _assertUnlocked();

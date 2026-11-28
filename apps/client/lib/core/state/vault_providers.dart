@@ -538,6 +538,11 @@ class VaultSessionNotifier extends StateNotifier<VaultSessionState> {
     refreshAll();
   }
 
+  Future<void> toggleAutofill(String id) async {
+    await _repo.toggleAutofill(id);
+    refreshAll();
+  }
+
   Future<VaultItem> createItem({
     required VaultItemType type,
     required VaultItemPayload payload,

@@ -495,6 +495,29 @@ void main() {
       await repo.toggleArchive(card.id);
       expect(repo.getItemById(card.id)!.payload.isArchived, isTrue);
 
+      // 单条密码自动填充开关：默认开启，切换为关闭后持久化，可再次开启
+      expect(repo.getItemById(card.id)!.payload.allowAutofill, isTrue);
+      await repo.toggleAutofill(card.id);
+      expect(repo.getItemById(card.id)!.payload.allowAutofill, isFalse);
+
+      // 验证缺少 allowAutofill 字段的旧 JSON 默认反序列化为 true
+      final legacyPayload = VaultItemPayload.fromJson({'title': 'Legacy'});
+      expect(legacyPayload.allowAutofill, isTrue);
+      expect(
+        VaultItemPayload.fromJson(
+          const VaultItemPayload(title: 'Blocked', allowAutofill: false)
+              .toJson(),
+        ).allowAutofill,
+        isFalse,
+      );
+
+      repo.lock();
+      await repo.unlockWithPin('2580');
+      expect(repo.getItemById(card.id)!.payload.allowAutofill, isFalse);
+
+      await repo.toggleAutofill(card.id);
+      expect(repo.getItemById(card.id)!.payload.allowAutofill, isTrue);
+
       // 自动加密备份（密文不泄露明文）
       final backupPath = await repo.createAutoEncryptedBackup(
         targetDirOverride: tempDir,

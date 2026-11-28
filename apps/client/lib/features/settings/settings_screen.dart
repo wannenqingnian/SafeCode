@@ -742,13 +742,13 @@ class SettingsScreen extends ConsumerWidget {
                 leading: const Icon(Icons.info_outline_rounded),
                 title: const Text('关于 SafeCode'),
                 trailing: Text(
-                  'v0.1.0',
+                  'v0.1.1',
                   style: Theme.of(context).textTheme.bodySmall,
                 ),
                 onTap: () => showAboutDialog(
                   context: context,
                   applicationName: 'SafeCode',
-                  applicationVersion: 'v0.1.0 (Android)',
+                  applicationVersion: 'v0.1.1',
                 ),
               ),
             ],

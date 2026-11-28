@@ -61,6 +61,7 @@ class _ItemEditorScreenState extends ConsumerState<ItemEditorScreen> {
   String? _colorHex;
   String? _folderId;
   bool _isFavorite = false;
+  bool _allowAutofill = true;
   bool _saving = false;
   bool _showHistoryPasswords = false;
   String? _lastAutoAppTitle;
@@ -84,6 +85,7 @@ class _ItemEditorScreenState extends ConsumerState<ItemEditorScreen> {
       _colorHex = existing.payload.colorHex;
       _folderId = existing.folderId;
       _isFavorite = existing.isFavorite;
+      _allowAutofill = existing.payload.allowAutofill;
       _titleController = TextEditingController(text: existing.payload.title);
       _notesController = TextEditingController(text: existing.payload.notes);
       _tags.addAll(existing.payload.tags);
@@ -977,6 +979,8 @@ class _ItemEditorScreenState extends ConsumerState<ItemEditorScreen> {
       colorHex: _colorHex,
       iconName: _iconName,
       importSourceId: widget.existingItem?.payload.importSourceId,
+      isArchived: widget.existingItem?.payload.isArchived ?? false,
+      allowAutofill: _allowAutofill,
     );
 
     final notifier = ref.read(vaultSessionProvider.notifier);
@@ -1237,6 +1241,25 @@ class _ItemEditorScreenState extends ConsumerState<ItemEditorScreen> {
               labelText: '笔记',
               hintText: '输入备注或安全笔记...',
               border: UnderlineInputBorder(),
+            ),
+          ),
+
+          const SizedBox(height: 16),
+
+          Card(
+            elevation: 0,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(12),
+              side: BorderSide(color: theme.colorScheme.outlineVariant),
+            ),
+            child: SwitchListTile(
+              secondary: Icon(
+                _allowAutofill ? Icons.bolt_rounded : Icons.block_rounded,
+              ),
+              title: const Text('允许自动填充'),
+              subtitle: const Text('关闭后，此密码不会出现在 Android 自动填充候选列表中'),
+              value: _allowAutofill,
+              onChanged: (v) => setState(() => _allowAutofill = v),
             ),
           ),
 

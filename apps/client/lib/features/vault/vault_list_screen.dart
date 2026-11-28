@@ -262,6 +262,68 @@ class _VaultListScreenState extends ConsumerState<VaultListScreen> {
     }
   }
 
+  Future<bool> _confirmPermanentDelete(VaultItem item) async {
+    final title = item.payload.title.isEmpty ? '未命名条目' : item.payload.title;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('永久删除条目'),
+        content: Text('确定要永久删除「$title」吗？此操作无法撤销。'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(
+              backgroundColor: Theme.of(ctx).colorScheme.error,
+              foregroundColor: Theme.of(ctx).colorScheme.onError,
+            ),
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text('永久删除'),
+          ),
+        ],
+      ),
+    );
+    return confirmed ?? false;
+  }
+
+  Future<void> _handleSwipeDismiss(VaultItem item, bool isTrash) async {
+    if (_desktopSelectedItemId == item.id) {
+      setState(() => _desktopSelectedItemId = null);
+    }
+    final notifier = ref.read(vaultSessionProvider.notifier);
+    final title = item.payload.title.isEmpty ? '未命名条目' : item.payload.title;
+    if (isTrash) {
+      await notifier.permanentlyDelete(item.id);
+      if (mounted) {
+        final messenger = ScaffoldMessenger.of(context);
+        messenger.hideCurrentSnackBar();
+        messenger.showSnackBar(
+          SnackBar(content: Text('已永久删除「$title」')),
+        );
+      }
+      return;
+    }
+
+    await notifier.softDelete(item.id);
+    if (mounted) {
+      final messenger = ScaffoldMessenger.of(context);
+      messenger.hideCurrentSnackBar();
+      messenger.showSnackBar(
+        SnackBar(
+          content: Text('已将「$title」移入回收站'),
+          action: SnackBarAction(
+            label: '撤销',
+            onPressed: () {
+              notifier.restore(item.id);
+            },
+          ),
+        ),
+      );
+    }
+  }
+
   Future<void> _showGlobalPasswordHistory() async {
     final items = ref
         .read(vaultSessionProvider)
@@ -1038,7 +1100,47 @@ class _VaultListScreenState extends ConsumerState<VaultListScreen> {
                           final boundApp = _resolveItemApp(item);
                           final isDesktopSelected =
                               isWideSplit && _desktopSelectedItemId == item.id;
-                          return Card(
+                          return Dismissible(
+                            key: ValueKey(
+                              'vault-item-${item.id}-${isTrash ? 'trash' : 'active'}',
+                            ),
+                            direction: DismissDirection.endToStart,
+                            background: const SizedBox.shrink(),
+                            secondaryBackground: Container(
+                              alignment: Alignment.centerRight,
+                              padding: const EdgeInsets.symmetric(horizontal: 20),
+                              decoration: BoxDecoration(
+                                color: theme.colorScheme.error,
+                                borderRadius: BorderRadius.circular(20),
+                              ),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Icon(
+                                    isTrash
+                                        ? Icons.delete_forever_rounded
+                                        : Icons.delete_outline_rounded,
+                                    color: theme.colorScheme.onError,
+                                  ),
+                                  const SizedBox(width: 6),
+                                  Text(
+                                    isTrash ? '永久删除' : '删除',
+                                    style: TextStyle(
+                                      color: theme.colorScheme.onError,
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            confirmDismiss: (_) async {
+                              if (isTrash) {
+                                return _confirmPermanentDelete(item);
+                              }
+                              return true;
+                            },
+                            onDismissed: (_) => _handleSwipeDismiss(item, isTrash),
+                            child: Card(
                             color: isDesktopSelected
                                 ? theme.colorScheme.primaryContainer
                                     .withValues(alpha: 0.45)
@@ -1172,7 +1274,8 @@ class _VaultListScreenState extends ConsumerState<VaultListScreen> {
                                 }
                               },
                             ),
-                          );
+                          ),
+                        );
                         },
                       ),
               ),

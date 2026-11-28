@@ -152,7 +152,9 @@ class _InAppBrowserScreenState extends ConsumerState<InAppBrowserScreen> {
     final items = ref
         .read(vaultSessionProvider)
         .items
-        .where((i) => !i.isDeleted && !i.payload.isArchived)
+        .where(
+          (i) => !i.isDeleted && !i.payload.isArchived && i.payload.allowAutofill,
+        )
         .toList();
     final chosen = await showModalBottomSheet<VaultItem>(
       context: context,

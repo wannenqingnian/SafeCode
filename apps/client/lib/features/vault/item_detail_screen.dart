@@ -403,6 +403,33 @@ class _ItemDetailScreenState extends ConsumerState<ItemDetailScreen> {
               children: payload.tags.map((t) => Chip(label: Text(t))).toList(),
             ),
           ],
+          const SizedBox(height: 12),
+          Card(
+            elevation: 0,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(14),
+              side: BorderSide(color: theme.colorScheme.outlineVariant),
+            ),
+            child: SwitchListTile(
+              secondary: Icon(
+                payload.allowAutofill
+                    ? Icons.bolt_rounded
+                    : Icons.block_rounded,
+              ),
+              title: const Text('允许自动填充'),
+              subtitle: Text(
+                payload.allowAutofill
+                    ? '已启用，Android 自动填充与内置浏览器填表将显示此条目'
+                    : '已关闭，此条目不会出现在 Android 自动填充候选列表中',
+              ),
+              value: payload.allowAutofill,
+              onChanged: item.isDeleted
+                  ? null
+                  : (_) => ref
+                      .read(vaultSessionProvider.notifier)
+                      .toggleAutofill(item.id),
+            ),
+          ),
           if (payload.password.isNotEmpty || payload.passwordHistory.isNotEmpty) ...[
             const SizedBox(height: 16),
             Card(
