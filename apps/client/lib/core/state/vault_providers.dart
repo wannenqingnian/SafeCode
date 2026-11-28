@@ -82,7 +82,6 @@ class VaultSessionState {
     this.preferredUnlockMethod = 'password',
     this.biometricAvailable = false,
     this.biometricEnrolled = false,
-    this.pinEnrolled = false,
     this.recentlyViewedIds = const [],
   });
 
@@ -100,7 +99,6 @@ class VaultSessionState {
   final String preferredUnlockMethod;
   final bool biometricAvailable;
   final bool biometricEnrolled;
-  final bool pinEnrolled;
   final List<String> recentlyViewedIds;
 
   VaultSessionState copyWith({
@@ -123,7 +121,6 @@ class VaultSessionState {
     String? preferredUnlockMethod,
     bool? biometricAvailable,
     bool? biometricEnrolled,
-    bool? pinEnrolled,
     List<String>? recentlyViewedIds,
   }) {
     return VaultSessionState(
@@ -147,7 +144,6 @@ class VaultSessionState {
           preferredUnlockMethod ?? this.preferredUnlockMethod,
       biometricAvailable: biometricAvailable ?? this.biometricAvailable,
       biometricEnrolled: biometricEnrolled ?? this.biometricEnrolled,
-      pinEnrolled: pinEnrolled ?? this.pinEnrolled,
       recentlyViewedIds: recentlyViewedIds ?? this.recentlyViewedIds,
     );
   }
@@ -178,29 +174,25 @@ class VaultSessionNotifier extends StateNotifier<VaultSessionState> {
       _repo.isInitialized(),
       _security.isBiometricAvailable(),
       _security.isBiometricEnrolled(),
-      _repo.hasPinUnlock(),
       _repo.getPreferredUnlockMethod(),
       _repo.getRecentlyViewedIds(),
     ]);
     final initialized = results[0] as bool;
     final bioAvail = results[1] as bool;
     final bioEnrolled = results[2] as bool;
-    final pinEnrolled = results[3] as bool;
-    final preferred = results[4] as String;
-    final recentIds = results[5] as List<String>;
+    final preferred = results[3] as String;
+    final recentIds = results[4] as List<String>;
     if (!initialized) {
       state = VaultSessionState(
         status: VaultAuthStatus.uninitialized,
         preferredUnlockMethod: preferred,
         biometricAvailable: bioAvail,
         biometricEnrolled: bioEnrolled,
-        pinEnrolled: false,
       );
     } else if (_repo.isUnlocked) {
       _syncUnlockedState(
         bioAvail: bioAvail,
         bioEnrolled: bioEnrolled,
-        pinEnrolled: pinEnrolled,
         preferredMethod: preferred,
         recentlyViewedIds: recentIds,
       );
@@ -211,7 +203,6 @@ class VaultSessionNotifier extends StateNotifier<VaultSessionState> {
         preferredUnlockMethod: preferred,
         biometricAvailable: bioAvail,
         biometricEnrolled: bioEnrolled,
-        pinEnrolled: pinEnrolled,
         recentlyViewedIds: recentIds,
       );
     }
@@ -283,35 +274,6 @@ class VaultSessionNotifier extends StateNotifier<VaultSessionState> {
     }
   }
 
-  Future<bool> unlockWithPin(String pin) async {
-    final now = DateTime.now();
-    if (state.lockoutUntil != null && now.isBefore(state.lockoutUntil!)) {
-      final secs = state.lockoutUntil!.difference(now).inSeconds + 1;
-      state = state.copyWith(errorMessage: '尝试次数过多，请 $secs 秒后重试');
-      return false;
-    }
-
-    state = state.copyWith(clearError: true);
-    try {
-      await _repo.unlockWithPin(pin);
-      await _repo.resetFailedUnlockCount();
-      await _repo.setPreferredUnlockMethod('pin');
-      final recentIds = await _repo.getRecentlyViewedIds();
-      _syncUnlockedState(
-        failedAttempts: 0,
-        preferredMethod: 'pin',
-        recentlyViewedIds: recentIds,
-      );
-      _resetIdleTimer();
-      return true;
-    } on SafeCodeCryptoException catch (e) {
-      return _handleFailedUnlock(e.message);
-    } catch (e) {
-      state = state.copyWith(errorMessage: 'PIN 解锁异常: $e');
-      return false;
-    }
-  }
-
   Future<bool> _handleFailedUnlock(String message) async {
     final persistedAttempts = await _repo.incrementFailedUnlockCount();
     if (maxFailedAttemptsBeforeWipe > 0 &&
@@ -338,24 +300,6 @@ class VaultSessionNotifier extends StateNotifier<VaultSessionState> {
     return false;
   }
 
-  Future<void> enablePinUnlock(String pin) async {
-    await _repo.setPinUnlock(pin);
-    state = state.copyWith(pinEnrolled: true);
-  }
-
-  Future<void> disablePinUnlock() async {
-    await _repo.clearPinUnlock();
-    if (state.preferredUnlockMethod == 'pin') {
-      await _repo.setPreferredUnlockMethod('password');
-    }
-    state = state.copyWith(
-      pinEnrolled: false,
-      preferredUnlockMethod: state.preferredUnlockMethod == 'pin'
-          ? 'password'
-          : state.preferredUnlockMethod,
-    );
-  }
-
   Future<void> eraseAllLocalData() async {
     _idleTimer?.cancel();
     _backgroundedAt = null;
@@ -365,7 +309,6 @@ class VaultSessionNotifier extends StateNotifier<VaultSessionState> {
       status: VaultAuthStatus.uninitialized,
       biometricAvailable: state.biometricAvailable,
       biometricEnrolled: false,
-      pinEnrolled: false,
     );
   }
 
@@ -389,10 +332,10 @@ class VaultSessionNotifier extends StateNotifier<VaultSessionState> {
     }
   }
 
-  Future<bool> enableBiometricUnlock({String mode = 'system'}) async {
+  Future<bool> enableBiometricUnlock() async {
     final userKey = _repo.exportCurrentUserKeyCopy();
     try {
-      await _security.enrollBiometric(userKey, mode: mode);
+      await _security.enrollBiometric(userKey);
       state = state.copyWith(biometricEnrolled: true);
       return true;
     } catch (_) {
@@ -488,7 +431,6 @@ class VaultSessionNotifier extends StateNotifier<VaultSessionState> {
         preferredUnlockMethod: state.preferredUnlockMethod,
         biometricAvailable: state.biometricAvailable,
         biometricEnrolled: state.biometricEnrolled,
-        pinEnrolled: state.pinEnrolled,
         recentlyViewedIds: state.recentlyViewedIds,
       );
     }
@@ -506,7 +448,6 @@ class VaultSessionNotifier extends StateNotifier<VaultSessionState> {
     int? failedAttempts,
     bool? bioAvail,
     bool? bioEnrolled,
-    bool? pinEnrolled,
     List<String>? recentlyViewedIds,
   }) {
     state = state.copyWith(
@@ -522,7 +463,6 @@ class VaultSessionNotifier extends StateNotifier<VaultSessionState> {
       failedAttempts: failedAttempts ?? state.failedAttempts,
       biometricAvailable: bioAvail ?? state.biometricAvailable,
       biometricEnrolled: bioEnrolled ?? state.biometricEnrolled,
-      pinEnrolled: pinEnrolled ?? state.pinEnrolled,
       recentlyViewedIds: recentlyViewedIds ?? state.recentlyViewedIds,
       clearError: true,
     );

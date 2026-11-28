@@ -436,9 +436,9 @@ void main() {
     }
   });
 
-  test('PIN unlock, archive, recently viewed history, expiry parsing, auto-backup, and local data erase work end-to-end',
+  test('Archive, recently viewed history, auto-backup and local data erase work end-to-end',
       () async {
-    final tempDir = await Directory.systemTemp.createTemp('pin_wipe_test_');
+    final tempDir = await Directory.systemTemp.createTemp('vault_wipe_test_');
     final db = VaultDatabase(
       customPath: p.join(tempDir.path, 'vault.db'),
       databaseFactoryOverride: databaseFactoryFfi,
@@ -459,16 +459,7 @@ void main() {
         enforceMinKdfParams: false,
       );
 
-      // PIN 码设置、锁定后用 PIN 解锁、错误 PIN 拒绝
-      await repo.setPinUnlock('2580');
-      expect(await repo.hasPinUnlock(), isTrue);
-      repo.lock();
-      await expectLater(
-        repo.unlockWithPin('9999'),
-        throwsA(isA<SafeCodeCryptoException>()),
-      );
-      await repo.unlockWithPin('2580');
-      expect(repo.isUnlocked, isTrue);
+      final masterPassword = repo.sessionMasterPassword!;
 
       // 归档、最近查看历史、有效期解析
       final card = await repo.createItem(
@@ -513,7 +504,7 @@ void main() {
       );
 
       repo.lock();
-      await repo.unlockWithPin('2580');
+      await repo.unlock(masterPassword, enforceMinKdfParams: false);
       expect(repo.getItemById(card.id)!.payload.allowAutofill, isFalse);
 
       await repo.toggleAutofill(card.id);
@@ -524,13 +515,12 @@ void main() {
         targetDirOverride: tempDir,
       );
       final backupContent = await File(backupPath).readAsString();
-      expect(backupContent, contains('SAFECODE_AUTOBACKUP_V1'));
+      expect(backupContent, contains('SAFECODE_AUTOBACKUP_V2'));
       expect(backupContent, isNot(contains('CardSecret#123')));
 
       // 抹除本机全部数据
       await repo.eraseAllLocalData();
       expect(await repo.isInitialized(), isFalse);
-      expect(await repo.hasPinUnlock(), isFalse);
     } finally {
       repo.lock();
       await db.close();
@@ -675,6 +665,26 @@ void main() {
         ),
       );
       expect(bioSyncReport.newVaultRevision, restoreReport.newVaultRevision);
+
+      final id = restoredItems.single.id;
+      await repoA.permanentlyDeleteItem(id);
+      final deleted = await engineA.syncNow(cfg.copyWith(
+        highestSeenRevision: upReport.newVaultRevision,
+        lastSyncAt: upReport.syncedAt,
+      ));
+      expect(deleted.newVaultRevision, greaterThan(upReport.newVaultRevision));
+      expect(repoA.listAllItems(), isEmpty);
+      expect(repoB.listAllItems(), hasLength(1));
+
+      await engineB.syncNow(cfg.copyWith(
+        deviceId: 'device-b',
+        highestSeenRevision: bioSyncReport.newVaultRevision,
+        lastSyncAt: bioSyncReport.syncedAt,
+      ));
+      expect(repoB.listAllItems(), isEmpty);
+      repoB.lock();
+      await repoB.unlockWithUserKey(userKeyB);
+      expect(await repoB.listPurgedItemIds(), {id});
     } finally {
       await server.close(force: true);
       repoA.lock();

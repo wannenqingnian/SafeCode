@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:convert';
 
 import 'package:flutter/services.dart';
 
@@ -123,31 +122,16 @@ class AndroidSecurityService {
     }
   }
 
-  Future<void> enrollBiometric(
-    Uint8List userKey, {
-    String mode = 'system',
-  }) async {
-    await _channel.invokeMethod<bool>(
-      'enrollBiometric',
-      {'userKey': base64Encode(userKey), 'mode': mode},
-    );
-  }
-
-  Future<String> getBiometricMode() async {
-    try {
-      return (await _channel.invokeMethod<String>('getBiometricMode')) ??
-          'system';
-    } on MissingPluginException {
-      return 'system';
-    }
+  Future<void> enrollBiometric(Uint8List userKey) async {
+    await _channel.invokeMethod<bool>('enrollBiometric', {'userKey': userKey});
   }
 
   Future<Uint8List> unlockWithBiometric() async {
-    final b64 = await _channel.invokeMethod<String>('unlockWithBiometric');
-    if (b64 == null || b64.isEmpty) {
-      throw PlatformException(code: 'BIO_EMPTY', message: '未返回解封密钥');
+    final key = await _channel.invokeMethod<Uint8List>('unlockWithBiometric');
+    if (key == null || key.length != 32) {
+      throw PlatformException(code: 'BIO_EMPTY', message: '未返回有效的解封密钥');
     }
-    return Uint8List.fromList(base64Decode(b64));
+    return key;
   }
 
   Future<void> clearBiometric() async {

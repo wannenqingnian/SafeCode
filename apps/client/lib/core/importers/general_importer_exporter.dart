@@ -64,23 +64,11 @@ class GeneralImporterExporter {
       enforceMinParams: enforceMinKdfParams,
     );
 
-    final snapshot = {
-      'format': 'safecode-backup',
-      'version': 2,
-      'exportedAt': DateTime.now().toUtc().toIso8601String(),
-      'items': repo.listAllItems().map((i) => {
-            'id': i.id,
-            'type': i.type.code,
-            'isFavorite': i.isFavorite,
-            'createdAt': i.createdAt.toUtc().toIso8601String(),
-            'updatedAt': i.updatedAt.toUtc().toIso8601String(),
-            'deletedAt': i.deletedAt?.toUtc().toIso8601String(),
-            'payload': i.payload.toJson(),
-          }).toList(),
-    };
-
-    final plainBytes = Uint8List.fromList(utf8.encode(jsonEncode(snapshot)));
+    Uint8List? plainBytes;
     try {
+      plainBytes = Uint8List.fromList(utf8.encode(
+        jsonEncode(await repo.exportBackupSnapshot()),
+      ));
       final box = await crypto.encrypt(
         plaintext: plainBytes,
         key: material.masterEncryptionKey,
@@ -88,18 +76,18 @@ class GeneralImporterExporter {
       );
       final envelope = {
         'magic': 'SAFECODE_BAK',
-        'version': 2,
+        'version': 3,
         'kdf': kdf.toJson(),
         'box': box.toJson(),
       };
       return Uint8List.fromList(utf8.encode(jsonEncode(envelope)));
     } finally {
       material.zeroize();
-      crypto.zeroize(plainBytes);
+      if (plainBytes != null) crypto.zeroize(plainBytes);
     }
   }
 
-  /// 从本地加密备份 (.safecode.bak) 解密并原子恢复到指定保险库
+  /// 原子恢复新备份中的保险库，或向指定保险库导入旧备份的条目。
   Future<int> restoreEncryptedBackup({
     required Uint8List backupBytes,
     required String backupPassword,
@@ -107,44 +95,55 @@ class GeneralImporterExporter {
     bool enforceMinKdfParams = true,
   }) async {
     final decoded = jsonDecode(utf8.decode(backupBytes));
-    if (decoded is! Map<String, dynamic> || decoded['magic'] != 'SAFECODE_BAK') {
-      throw const SafeCodeCryptoException(
-        CryptoErrorCode.invalidFormat,
-        '不是有效的 SafeCode 加密备份文件 (.safecode.bak)',
-      );
+    if (decoded is! Map<String, dynamic>) {
+      throw const FormatException('不是有效的 SafeCode 加密备份文件');
+    }
+    final magic = decoded['magic'];
+    final legacyAuto = magic == 'SAFECODE_AUTOBACKUP_V1';
+    if (magic != 'SAFECODE_BAK' && !legacyAuto && magic != 'SAFECODE_AUTOBACKUP_V2') {
+      throw const FormatException('不是有效的 SafeCode 加密备份文件');
     }
 
-    final kdf = KdfParams.fromJson(decoded['kdf'] as Map<String, dynamic>);
-    final box = EncryptedBox.fromJson(decoded['box'] as Map<String, dynamic>);
-    final material = await crypto.deriveMasterKeyMaterial(
-      masterPassword: backupPassword,
-      params: kdf,
-      enforceMinParams: enforceMinKdfParams,
-    );
-
     Uint8List? plainBytes;
+    MasterKeyMaterial? material;
     try {
-      plainBytes = await crypto.decrypt(
-        box: box,
-        key: material.masterEncryptionKey,
-        aad: Uint8List.fromList(utf8.encode('safecode:v2:encrypted_backup')),
-      );
-      final snapshot =
-          jsonDecode(utf8.decode(plainBytes)) as Map<String, dynamic>;
+      final Map<String, dynamic> snapshot;
+      if (magic == 'SAFECODE_BAK') {
+        material = await crypto.deriveMasterKeyMaterial(
+          masterPassword: backupPassword,
+          params: KdfParams.fromJson(decoded['kdf'] as Map<String, dynamic>),
+          enforceMinParams: enforceMinKdfParams,
+        );
+        plainBytes = await crypto.decrypt(
+          box: EncryptedBox.fromJson(decoded['box'] as Map<String, dynamic>),
+          key: material.masterEncryptionKey,
+          aad: Uint8List.fromList(utf8.encode('safecode:v2:encrypted_backup')),
+        );
+        snapshot = jsonDecode(utf8.decode(plainBytes)) as Map<String, dynamic>;
+      } else {
+        snapshot = await repo.decryptAutoBackup(
+          decoded, backupPassword, enforceMinKdfParams: enforceMinKdfParams,
+        );
+      }
+      if (!legacyAuto && snapshot['version'] == 3) {
+        return await repo.restoreBackupSnapshot(snapshot);
+      }
+      if (snapshot['version'] != (legacyAuto ? 1 : 2)) {
+        throw const FormatException('不支持此备份版本');
+      }
       final rawItems = (snapshot['items'] as List<dynamic>? ?? const [])
           .whereType<Map<String, dynamic>>();
 
-      final entries = <({
-        VaultItem item,
-        List<({String fileName, String mimeType, Uint8List bytes})> rawAttachments,
-      })>[];
+      final entries = <VaultImportEntry>[];
 
       for (final raw in rawItems) {
         final now = DateTime.now().toUtc();
         final item = VaultItem(
           id: _uuid.v4(),
           vaultId: targetVaultId,
-          type: VaultItemType.fromCode(raw['type'] as int? ?? 0),
+          type: legacyAuto
+              ? VaultItemType.values.byName(raw['type'] as String)
+              : VaultItemType.fromCode(raw['type'] as int? ?? 0),
           isFavorite: raw['isFavorite'] as bool? ?? false,
           createdAt: DateTime.tryParse(raw['createdAt'] as String? ?? '') ?? now,
           updatedAt: DateTime.tryParse(raw['updatedAt'] as String? ?? '') ?? now,
@@ -153,7 +152,7 @@ class GeneralImporterExporter {
               : DateTime.tryParse(raw['deletedAt'] as String),
           payload: VaultItemPayload.fromJson(
             raw['payload'] as Map<String, dynamic>? ?? const {},
-          ),
+          ).copyWith(attachments: const []),
         );
         entries.add((item: item, rawAttachments: const []));
       }
@@ -164,14 +163,14 @@ class GeneralImporterExporter {
       );
     } on SafeCodeCryptoException catch (e) {
       if (e.code == CryptoErrorCode.authenticationFailed) {
-        throw const SafeCodeCryptoException(
+        throw SafeCodeCryptoException(
           CryptoErrorCode.invalidPassword,
-          '备份密码错误或备份文件已被篡改',
+          legacyAuto ? '旧自动备份只可在原保险库中恢复' : '备份密码错误或备份文件已被篡改',
         );
       }
       rethrow;
     } finally {
-      material.zeroize();
+      material?.zeroize();
       if (plainBytes != null) crypto.zeroize(plainBytes);
     }
   }

@@ -157,12 +157,14 @@ class CloudSyncSnapshot {
     required this.deviceId,
     required this.updatedAt,
     required this.items,
+    this.purgedItemIds = const {},
   });
 
   final int vaultRevision;
   final String deviceId;
   final DateTime updatedAt;
   final List<CloudSyncItemRecord> items;
+  final Set<String> purgedItemIds;
 
   Map<String, dynamic> toJson() => {
         'version': 1,
@@ -170,6 +172,7 @@ class CloudSyncSnapshot {
         'deviceId': deviceId,
         'updatedAt': updatedAt.toUtc().toIso8601String(),
         'items': items.map((e) => e.toJson()).toList(),
+        'purgedItemIds': purgedItemIds.toList()..sort(),
       };
 
   factory CloudSyncSnapshot.fromJson(Map<String, dynamic> json) =>
@@ -183,6 +186,7 @@ class CloudSyncSnapshot {
             .whereType<Map<String, dynamic>>()
             .map(CloudSyncItemRecord.fromJson)
             .toList(),
+        purgedItemIds: (json['purgedItemIds'] as List<dynamic>? ?? const []).cast<String>().toSet(),
       );
 }
 
@@ -198,6 +202,7 @@ class CloudSyncMergeResult {
     required this.rollbackGuarded,
     required this.nextVaultRevision,
     required this.needsRemoteUpload,
+    required this.purgedItemIds,
   });
 
   final List<CloudSyncItemRecord> mergedItems;
@@ -209,6 +214,7 @@ class CloudSyncMergeResult {
   final bool rollbackGuarded;
   final int nextVaultRevision;
   final bool needsRemoteUpload;
+  final Set<String> purgedItemIds;
 }
 
 /// 多设备防覆盖逐条合并器：
@@ -225,6 +231,7 @@ class CloudSyncMerger {
     required CloudSyncSnapshot? remoteSnapshot,
     required int localHighestRevision,
     required DateTime? lastSyncAt,
+    Set<String> localPurgedItemIds = const {},
   }) {
     final localMap = {for (final i in localItems) i.id: i};
     final remoteMap = {
@@ -233,6 +240,8 @@ class CloudSyncMerger {
     };
 
     final allIds = {...localMap.keys, ...remoteMap.keys};
+    final remotePurgedItemIds = remoteSnapshot?.purgedItemIds ?? const <String>{};
+    final purgedItemIds = {...localPurgedItemIds, ...remotePurgedItemIds};
     final merged = <CloudSyncItemRecord>[];
     final toSaveLocally = <CloudSyncItemRecord>[];
 
@@ -240,7 +249,9 @@ class CloudSyncMerger {
     var pulledUpdated = 0;
     var pushedCount = 0;
     var conflictCopies = 0;
-    var needsUpload = remoteSnapshot == null;
+    var needsUpload = remoteSnapshot == null ||
+        !remotePurgedItemIds.containsAll(localPurgedItemIds) ||
+        remoteMap.keys.any(purgedItemIds.contains);
 
     final remoteRev = remoteSnapshot?.vaultRevision ?? 0;
     final rollbackGuarded =
@@ -250,6 +261,7 @@ class CloudSyncMerger {
     }
 
     for (final id in allIds) {
+      if (purgedItemIds.contains(id)) continue;
       final local = localMap[id];
       final remote = remoteMap[id];
 
@@ -355,6 +367,7 @@ class CloudSyncMerger {
       rollbackGuarded: rollbackGuarded,
       nextVaultRevision: nextRev,
       needsRemoteUpload: needsUpload,
+      purgedItemIds: purgedItemIds,
     );
   }
 
@@ -1025,6 +1038,7 @@ class CloudSyncEngine {
           deviceId: config.deviceId.isEmpty ? 'safecode' : config.deviceId,
           updatedAt: now,
           items: localRecords,
+          purgedItemIds: await repo.listPurgedItemIds(),
         );
         final encryptedBytes = await _encryptEnvelope(
           nextSnapshot,
@@ -1063,11 +1077,13 @@ class CloudSyncEngine {
             .toList();
 
         // 3. 逐条防覆盖三方合并
+        final localPurged = await repo.listPurgedItemIds();
         final merge = CloudSyncMerger.merge(
           localItems: localRecords,
           remoteSnapshot: decodedRemote?.snapshot,
           localHighestRevision: config.highestSeenRevision,
           lastSyncAt: config.lastSyncAt,
+          localPurgedItemIds: localPurged,
         );
 
         // 4. 若有需要上传的变更，或远端仍为旧版 V1 且当前持有主密码，则使用 ETag 乐观锁安全上传/升级为 V2
@@ -1096,6 +1112,7 @@ class CloudSyncEngine {
             deviceId: config.deviceId.isEmpty ? 'safecode' : config.deviceId,
             updatedAt: now,
             items: merge.mergedItems,
+            purgedItemIds: merge.purgedItemIds,
           );
           final encryptedBytes = await _encryptEnvelope(
             nextSnapshot,
@@ -1118,6 +1135,7 @@ class CloudSyncEngine {
 
         // 5. 将云端拉取/合并后的新条目写入本地加密库
         final defaultVaultId = repo.defaultVault?.id ?? '';
+        await repo.applyPurgedItems(merge.purgedItemIds.difference(localPurged));
         for (final rec in merge.itemsToSaveLocally) {
           final targetVaultId = repo.vaults.any((v) => v.id == rec.vaultId)
               ? rec.vaultId

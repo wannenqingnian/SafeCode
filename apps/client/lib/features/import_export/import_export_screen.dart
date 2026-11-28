@@ -32,14 +32,15 @@ class _ImportExportScreenState extends ConsumerState<ImportExportScreen> {
       final bytes = await ref
           .read(generalImporterExporterProvider)
           .createEncryptedBackup(backupPassword: pwd);
-      final dir = await getApplicationDocumentsDirectory();
       final ts = DateTime.now().millisecondsSinceEpoch;
-      final outFile = File(p.join(dir.path, 'safecode_backup_$ts.safecode.bak'));
-      await outFile.writeAsBytes(bytes, flush: true);
+      final saved = await FilePicker.saveFile(
+        fileName: 'safecode_backup_$ts.safecode.bak',
+        bytes: bytes,
+      );
       if (mounted) {
         setState(() {
           _busy = false;
-          _statusMessage = '已生成加密备份：${outFile.path}';
+          if (saved != null) _statusMessage = '已保存加密备份';
         });
       }
     } catch (e) {
@@ -53,40 +54,63 @@ class _ImportExportScreenState extends ConsumerState<ImportExportScreen> {
   }
 
   Future<void> _restoreEncryptedBackup() async {
-    final files = await FilePicker.pickFiles(type: FileType.any);
-    if (files.isEmpty) return;
-    final file = files.first;
-    final bytes = await file.readAsBytes();
-
-    final pwd = await _promptPassword('输入备份解密密码');
-    if (pwd == null || pwd.isEmpty) return;
-
-    final vaults = ref.read(vaultSessionProvider).vaults;
-    if (vaults.isEmpty) return;
-
     setState(() => _busy = true);
     try {
+      final files = await FilePicker.pickFiles(type: FileType.any);
+      if (files.isEmpty || !mounted) return;
+      final bytes = await files.first.readAsBytes();
+      final envelope = jsonDecode(utf8.decode(bytes)) as Map<String, dynamic>;
+      final magic = envelope['magic'];
+      if (!mounted) return;
+      final legacyAuto = magic == 'SAFECODE_AUTOBACKUP_V1';
+      final pwd = legacyAuto ? '' : await _promptPassword(
+        magic == 'SAFECODE_AUTOBACKUP_V2' ? '输入生成自动备份时的主密码' : '输入备份解密密码',
+      );
+      if (pwd == null || (!legacyAuto && pwd.isEmpty) || !mounted) return;
+      final target = ref.read(vaultRepositoryProvider).defaultVault;
+      if (target == null) return;
       final count = await ref
           .read(generalImporterExporterProvider)
           .restoreEncryptedBackup(
             backupBytes: bytes,
             backupPassword: pwd,
-            targetVaultId: vaults.first.id,
+            targetVaultId: target.id,
           );
+      if (!mounted) return;
       ref.read(vaultSessionProvider.notifier).refreshAll();
-      if (mounted) {
-        setState(() {
-          _busy = false;
-          _statusMessage = '已从加密备份成功恢复 $count 条记录';
-        });
-      }
+      final legacy = legacyAuto || (magic == 'SAFECODE_BAK' && envelope['version'] == 2);
+      setState(() {
+        _statusMessage = legacy
+            ? '已恢复 $count 条记录。旧版备份不含附件文件或保险库结构。'
+            : '已恢复 $count 条记录以及备份中的保险库和文件夹';
+      });
     } catch (e) {
       if (mounted) {
         setState(() {
-          _busy = false;
           _statusMessage = '恢复失败: $e';
         });
       }
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _exportLatestAutoBackup() async {
+    setState(() => _busy = true);
+    try {
+      final file = await ref.read(vaultRepositoryProvider).latestAutoBackup();
+      if (file == null) {
+        if (mounted) setState(() => _statusMessage = '还没有自动备份');
+        return;
+      }
+      final bytes = await file.readAsBytes();
+      if (!mounted) return;
+      final saved = await FilePicker.saveFile(fileName: p.basename(file.path), bytes: bytes);
+      if (mounted && saved != null) setState(() => _statusMessage = '已导出最近的自动备份');
+    } catch (e) {
+      if (mounted) setState(() => _statusMessage = '导出失败: $e');
+    } finally {
+      if (mounted) setState(() => _busy = false);
     }
   }
 
@@ -280,7 +304,13 @@ class _ImportExportScreenState extends ConsumerState<ImportExportScreen> {
           ListTile(
             leading: const Icon(Icons.restore_rounded),
             title: const Text('从本地加密备份恢复'),
+            subtitle: const Text('支持手动备份和自动备份（.safecode.bak / .scbak）'),
             onTap: _busy ? null : _restoreEncryptedBackup,
+          ),
+          ListTile(
+            leading: const Icon(Icons.download_rounded),
+            title: const Text('导出最近的自动备份'),
+            onTap: _busy ? null : _exportLatestAutoBackup,
           ),
           const Divider(height: 28),
           Text('从其他密码管理器与浏览器导入', style: theme.textTheme.titleMedium),

@@ -4,12 +4,14 @@ services:
     container_name: safecode-sync-server
     restart: unless-stopped
     ports:
-      - "8443:8443"
+      - "127.0.0.1:8443:8443"
     volumes:
       - safecode_data:/data
     environment:
       - PORT=8443
+      - HOST=0.0.0.0
       - DATA_FILE=/data/vault_sync.json
+      - SAFECODE_ENROLLMENT_KEY=${SAFECODE_ENROLLMENT_KEY:?Set a strong enrollment key}
 
 volumes:
   safecode_data:

@@ -155,19 +155,16 @@ class MainActivity : FlutterFragmentActivity() {
                         result.success(null)
                     }
                     "enrollBiometric" -> {
-                        val userKeyB64 = call.argument<String>("userKey") ?: ""
-                        val mode = call.argument<String>("mode") ?: "system"
+                        val userKey = call.argument<ByteArray>("userKey") ?: byteArrayOf()
                         bioCrypto.enroll(
-                            userKeyBase64 = userKeyB64,
-                            mode = mode,
+                            userKey = userKey,
                             onSuccess = { result.success(true) },
                             onError = { msg -> result.error("BIO_ENROLL_ERR", msg, null) }
                         )
                     }
-                    "getBiometricMode" -> result.success(bioCrypto.getEnrolledMode())
                     "unlockWithBiometric" -> {
                         bioCrypto.unlock(
-                            onSuccess = { keyB64 -> result.success(keyB64) },
+                            onSuccess = { key -> result.success(key) },
                             onError = { msg -> result.error("BIO_UNLOCK_ERR", msg, null) }
                         )
                     }

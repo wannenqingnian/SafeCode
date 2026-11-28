@@ -2,6 +2,7 @@ import http from 'node:http';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 
 /**
  * SafeCode 自托管零知识同步服务端：
@@ -9,12 +10,14 @@ import path from 'node:path';
  * - 支持增量拉取 (/api/v1/sync/pull?since_revision=N) 与乐观锁推送 (/api/v1/sync/push)
  * - 并发冲突返回 HTTP 409 Conflict + 最新密文供客户端本地解密三方合并
  */
-export function createSyncServer({ dataFile = null } = {}) {
+export function createSyncServer({ dataFile = null, enrollmentKey = '' } = {}) {
+  const digest = (value) => crypto.createHash('sha256').update(value).digest('hex');
+  const enrollmentHash = enrollmentKey ? digest(enrollmentKey) : null;
   let state = {
     revision: 0,
     entities: [],
     devices: [],
-    authHash: null,
+    enrollmentHash,
   };
 
   if (dataFile && fs.existsSync(dataFile)) {
@@ -22,6 +25,13 @@ export function createSyncServer({ dataFile = null } = {}) {
       state = JSON.parse(fs.readFileSync(dataFile, 'utf8'));
     } catch {}
   }
+  // The old registration endpoint could issue tokens without proving identity.
+  // Preserve ciphertext and revision, but invalidate tokens from that version.
+  if (state.enrollmentHash !== enrollmentHash || !enrollmentHash) {
+    state.devices = [];
+  }
+  state.enrollmentHash = enrollmentHash;
+  delete state.authHash;
 
   function persist() {
     if (!dataFile) return;
@@ -54,21 +64,27 @@ export function createSyncServer({ dataFile = null } = {}) {
       }
 
       if (req.method === 'POST' && url.pathname === '/api/v1/auth/register') {
+        if (!enrollmentHash) return sendJson(res, 503, { error: 'enrollment_not_configured' });
         const body = await readJson(req);
-        if (!body.authKey) return sendJson(res, 400, { error: 'missing authKey' });
-        state.authHash = crypto
-          .createHash('sha256')
-          .update(String(body.authKey))
-          .digest('hex');
+        if (typeof body?.authKey !== 'string' || !crypto.timingSafeEqual(
+          Buffer.from(digest(body.authKey), 'hex'), Buffer.from(enrollmentHash, 'hex'),
+        )) return sendJson(res, 401, { error: 'unauthorized' });
         const token = crypto.randomBytes(24).toString('base64url');
         state.devices.push({
           id: crypto.randomUUID(),
           name: body.deviceName || 'SafeCode Device',
-          token,
+          tokenHash: digest(token),
           lastSeenAt: new Date().toISOString(),
         });
         persist();
         return sendJson(res, 201, { token, revision: state.revision });
+      }
+
+      if (url.pathname.startsWith('/api/v1/sync/') || url.pathname === '/api/v1/devices') {
+        const token = /^Bearer ([A-Za-z0-9_-]{32})$/i.exec(req.headers.authorization ?? '')?.[1];
+        if (!token || !state.devices.some((device) => device.tokenHash === digest(token))) {
+          return sendJson(res, 401, { error: 'unauthorized' });
+        }
       }
 
       if (req.method === 'GET' && url.pathname === '/api/v1/sync/pull') {
@@ -118,11 +134,12 @@ export function createSyncServer({ dataFile = null } = {}) {
   });
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const port = Number(process.env.PORT || 8443);
+  const host = process.env.HOST || '127.0.0.1';
   const dataFile = process.env.DATA_FILE || './data/vault_sync.json';
-  const server = createSyncServer({ dataFile });
-  server.listen(port, () => {
-    console.log(`SafeCode Zero-Knowledge Sync Server listening on :${port}`);
+  const server = createSyncServer({ dataFile, enrollmentKey: process.env.SAFECODE_ENROLLMENT_KEY });
+  server.listen(port, host, () => {
+    console.log(`SafeCode Zero-Knowledge Sync Server listening on ${host}:${port}`);
   });
 }

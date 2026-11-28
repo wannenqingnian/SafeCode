@@ -230,78 +230,6 @@ class SettingsScreen extends ConsumerWidget {
     }
   }
 
-  Future<void> _showSetupPinDialog(BuildContext context, WidgetRef ref) async {
-    final pinCtrl = TextEditingController();
-    final confirmCtrl = TextEditingController();
-    final ok = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('设置 PIN 码解锁'),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            TextField(
-              controller: pinCtrl,
-              keyboardType: TextInputType.number,
-              obscureText: true,
-              maxLength: 8,
-              decoration: const InputDecoration(
-                labelText: '输入 4~8 位数字 PIN 码',
-                border: OutlineInputBorder(),
-              ),
-            ),
-            const SizedBox(height: 8),
-            TextField(
-              controller: confirmCtrl,
-              keyboardType: TextInputType.number,
-              obscureText: true,
-              maxLength: 8,
-              decoration: const InputDecoration(
-                labelText: '再次输入确认',
-                border: OutlineInputBorder(),
-              ),
-            ),
-          ],
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(ctx).pop(false),
-            child: const Text('取消'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.of(ctx).pop(true),
-            child: const Text('确定'),
-          ),
-        ],
-      ),
-    );
-    if (ok == true && context.mounted) {
-      final p1 = pinCtrl.text.trim();
-      if (p1 != confirmCtrl.text.trim()) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('两次输入的 PIN 码不一致')),
-        );
-      } else {
-        try {
-          await ref.read(vaultSessionProvider.notifier).enablePinUnlock(p1);
-          if (context.mounted) {
-            ScaffoldMessenger.of(context).showSnackBar(
-              const SnackBar(content: Text('PIN 码解锁已启用')),
-            );
-          }
-        } catch (e) {
-          if (context.mounted) {
-            ScaffoldMessenger.of(context).showSnackBar(
-              SnackBar(content: Text('设置失败: $e')),
-            );
-          }
-        }
-      }
-    }
-    pinCtrl.dispose();
-    confirmCtrl.dispose();
-  }
-
   Future<void> _confirmEraseAllData(BuildContext context, WidgetRef ref) async {
     final confirmed = await showDialog<bool>(
       context: context,
@@ -447,15 +375,14 @@ class SettingsScreen extends ConsumerWidget {
             children: [
               SwitchListTile(
                 secondary: const Icon(Icons.fingerprint_rounded),
-                title: const Text('指纹 / 人脸解锁'),
+                title: const Text('强生物识别解锁'),
+                subtitle: const Text('使用符合系统强认证要求的指纹或人脸'),
                 value: session.biometricEnrolled,
                 onChanged: !session.biometricAvailable
                     ? null
                     : (v) async {
                         if (v) {
-                          final ok = await sessionNotifier.enableBiometricUnlock(
-                            mode: 'system',
-                          );
+                          final ok = await sessionNotifier.enableBiometricUnlock();
                           if (!ok && context.mounted) {
                             ScaffoldMessenger.of(context).showSnackBar(
                               const SnackBar(content: Text('生物识别启用取消或失败')),
@@ -465,56 +392,6 @@ class SettingsScreen extends ConsumerWidget {
                           await sessionNotifier.disableBiometricUnlock();
                         }
                       },
-              ),
-              if (session.biometricEnrolled)
-                ListTile(
-                  leading: const Icon(Icons.face_rounded),
-                  title: const Text('生物识别方式'),
-                  trailing: FutureBuilder<String>(
-                    future: ref.read(androidSecurityProvider).getBiometricMode(),
-                    builder: (ctx, snap) {
-                      final mode = snap.data ?? 'system';
-                      return DropdownButton<String>(
-                        value: mode,
-                        underline: const SizedBox.shrink(),
-                        items: const [
-                          DropdownMenuItem(value: 'system', child: Text('指纹 + 人脸')),
-                          DropdownMenuItem(value: 'strong', child: Text('仅强生物识别')),
-                        ],
-                        onChanged: (next) async {
-                          if (next == null || next == mode) return;
-                          final ok = await sessionNotifier.enableBiometricUnlock(
-                            mode: next,
-                          );
-                          if (context.mounted) {
-                            ScaffoldMessenger.of(context).showSnackBar(
-                              SnackBar(
-                                content: Text(
-                                  ok
-                                      ? (next == 'system'
-                                          ? '已切换为指纹 + 人脸识别'
-                                          : '已切换为仅强生物识别')
-                                      : '切换已取消或设备不支持该模式',
-                                ),
-                              ),
-                            );
-                          }
-                        },
-                      );
-                    },
-                  ),
-                ),
-              SwitchListTile(
-                secondary: const Icon(Icons.dialpad_rounded),
-                title: const Text('PIN 码解锁'),
-                value: session.pinEnrolled,
-                onChanged: (v) async {
-                  if (v) {
-                    await _showSetupPinDialog(context, ref);
-                  } else {
-                    await sessionNotifier.disablePinUnlock();
-                  }
-                },
               ),
               SwitchListTile(
                 secondary: const Icon(Icons.exit_to_app_rounded),

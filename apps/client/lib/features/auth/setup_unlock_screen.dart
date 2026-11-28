@@ -20,7 +20,6 @@ class SetupUnlockScreen extends ConsumerStatefulWidget {
 class _SetupUnlockScreenState extends ConsumerState<SetupUnlockScreen> {
   final _passwordController = TextEditingController();
   final _confirmController = TextEditingController();
-  final _pinController = TextEditingController();
   bool _obscure = true;
   bool _submitting = false;
 
@@ -31,7 +30,6 @@ class _SetupUnlockScreenState extends ConsumerState<SetupUnlockScreen> {
   void dispose() {
     _passwordController.dispose();
     _confirmController.dispose();
-    _pinController.dispose();
     super.dispose();
   }
 
@@ -90,20 +88,6 @@ class _SetupUnlockScreenState extends ConsumerState<SetupUnlockScreen> {
         if (ok) {
           _passwordController.clear();
         }
-      }
-    }
-  }
-
-  Future<void> _submitPin() async {
-    _syncSecurityPolicy();
-    final pin = _pinController.text.trim();
-    if (pin.length < 4) return;
-    setState(() => _submitting = true);
-    final ok = await ref.read(vaultSessionProvider.notifier).unlockWithPin(pin);
-    if (mounted) {
-      setState(() => _submitting = false);
-      if (ok) {
-        _pinController.clear();
       }
     }
   }
@@ -212,7 +196,6 @@ class _SetupUnlockScreenState extends ConsumerState<SetupUnlockScreen> {
       if (mounted) {
         _passwordController.clear();
         _confirmController.clear();
-        _pinController.clear();
         setState(() {
           _selectedMode = null;
           _submitting = false;
@@ -616,14 +599,12 @@ class _SetupUnlockScreenState extends ConsumerState<SetupUnlockScreen> {
     final scheme = theme.colorScheme;
     final availableMethods = <String>[
       'password',
-      if (session.pinEnrolled) 'pin',
       if (session.biometricEnrolled) 'biometric',
     ];
     final activeMethod = availableMethods.contains(session.preferredUnlockMethod)
         ? session.preferredUnlockMethod
         : 'password';
     final useBioDefault = activeMethod == 'biometric';
-    final usePinDefault = activeMethod == 'pin';
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -648,12 +629,6 @@ class _SetupUnlockScreenState extends ConsumerState<SetupUnlockScreen> {
                 icon: Icon(Icons.key_rounded, size: 17),
                 label: Text('主密码'),
               ),
-              if (session.pinEnrolled)
-                const ButtonSegment(
-                  value: 'pin',
-                  icon: Icon(Icons.dialpad_rounded, size: 17),
-                  label: Text('PIN 码'),
-                ),
               if (session.biometricEnrolled)
                 const ButtonSegment(
                   value: 'biometric',
@@ -670,20 +645,7 @@ class _SetupUnlockScreenState extends ConsumerState<SetupUnlockScreen> {
           ),
           const SizedBox(height: 18),
         ],
-        if (usePinDefault)
-          TextField(
-            controller: _pinController,
-            keyboardType: TextInputType.number,
-            obscureText: true,
-            maxLength: 8,
-            onSubmitted: (_) => _submitPin(),
-            decoration: const InputDecoration(
-              labelText: '输入 4~8 位 PIN 码',
-              prefixIcon: Icon(Icons.dialpad_rounded),
-              border: OutlineInputBorder(),
-            ),
-          )
-        else if (!useBioDefault)
+        if (!useBioDefault)
           TextField(
             controller: _passwordController,
             obscureText: _obscure,
@@ -718,13 +680,7 @@ class _SetupUnlockScreenState extends ConsumerState<SetupUnlockScreen> {
                   icon: const Icon(Icons.fingerprint_rounded),
                   label: const Text('使用生物识别解锁'),
                 )
-              : usePinDefault
-                  ? FilledButton.icon(
-                      onPressed: _submitting ? null : _submitPin,
-                      icon: const Icon(Icons.dialpad_rounded),
-                      label: const Text('使用 PIN 码解锁'),
-                    )
-                  : FilledButton.icon(
+              : FilledButton.icon(
                       onPressed: _submitting ? null : _submit,
                       icon: _submitting
                           ? const SizedBox(

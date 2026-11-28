@@ -8,7 +8,7 @@ class VaultDatabase {
     this.databaseFactoryOverride,
   });
 
-  static const int schemaVersion = 3;
+  static const int schemaVersion = 4;
   static const String defaultFileName = 'safecode_vault.db';
 
   final String? customPath;
@@ -32,6 +32,7 @@ class VaultDatabase {
         },
         onCreate: (db, version) async {
           await _createSchemaV3(db);
+          await _createPurgedItems(db);
         },
         onUpgrade: (db, oldVersion, newVersion) async {
           if (oldVersion < 2) {
@@ -44,6 +45,13 @@ class VaultDatabase {
             await _createSchemaV3(db);
           } else if (oldVersion == 2) {
             await _createFoldersAndAttachments(db);
+          }
+          if (oldVersion < 4) {
+            await _createPurgedItems(db);
+            await db.execute('PRAGMA secure_delete = ON;');
+            await db.delete('local_meta', where: 'key = ?', whereArgs: ['pin_wrapped_user_key']);
+            await db.update('local_meta', {'value': 'password'},
+                where: 'key = ? AND value = ?', whereArgs: ['preferred_unlock_method', 'pin']);
           }
         },
       ),
@@ -58,6 +66,10 @@ class VaultDatabase {
       await db.close();
     }
   }
+
+  Future<void> _createPurgedItems(Database db) => db.execute('''
+    CREATE TABLE purged_items (id TEXT PRIMARY KEY NOT NULL);
+  ''');
 
   Future<void> _createSchemaV3(Database db) async {
     await db.execute('''

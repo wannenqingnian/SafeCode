@@ -8,6 +8,26 @@ import '../../core/crypto/totp_engine.dart';
 import '../../core/state/vault_providers.dart';
 import '../../core/vault/vault_models.dart';
 
+String? credentialFillOrigin(String rawUrl, Iterable<String> savedUrls) {
+  final page = Uri.tryParse(rawUrl);
+  if (page == null ||
+      page.scheme != 'https' ||
+      page.host.isEmpty ||
+      page.userInfo.isNotEmpty) {
+    return null;
+  }
+  for (final value in savedUrls) {
+    final raw = value.trim();
+    if (raw.isEmpty) continue;
+    final saved = Uri.tryParse(raw.contains('://') ? raw : 'https://$raw');
+    if (saved != null && saved.scheme == 'https' && saved.host.isNotEmpty &&
+        saved.userInfo.isEmpty && saved.origin == page.origin) {
+      return page.origin;
+    }
+  }
+  return null;
+}
+
 /// SafeCode 内置 WebView 浏览器：
 /// 支持网页浏览、地址栏导航，以及一键将当前关联条目（或保险库匹配条目）的账号密码安全填入网页登录框。
 class InAppBrowserScreen extends ConsumerStatefulWidget {
@@ -77,7 +97,20 @@ class _InAppBrowserScreenState extends ConsumerState<InAppBrowserScreen> {
     super.dispose();
   }
 
-  Future<void> _fillCredentialsIntoPage(VaultItem item) async {
+  Future<void> _fillCredentialsIntoPage(VaultItem selection) async {
+    final page = await _controller.currentUrl();
+    if (!mounted) return;
+    final session = ref.read(vaultSessionProvider);
+    final item = ref.read(vaultRepositoryProvider).getItemById(selection.id);
+    final origin = item == null ? null : credentialFillOrigin(page ?? '', item.payload.urls);
+    if (session.status != VaultAuthStatus.unlocked || item == null ||
+        item.isDeleted || item.payload.isArchived || !item.payload.allowAutofill ||
+        origin == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('网页与条目网址不匹配，或该条目不可自动填充')),
+      );
+      return;
+    }
     final username = item.payload.username.isNotEmpty
         ? item.payload.username
         : item.payload.email;
@@ -87,6 +120,7 @@ class _InAppBrowserScreenState extends ConsumerState<InAppBrowserScreen> {
 
     final js = '''
 (function() {
+  if (window.location.origin !== ${jsonEncode(origin)}) return 0;
   function setNativeValue(el, val) {
     if (!el || !val) return false;
     var setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
@@ -120,7 +154,14 @@ class _InAppBrowserScreenState extends ConsumerState<InAppBrowserScreen> {
 ''';
 
     try {
-      await _controller.runJavaScript(js);
+      final filled = await _controller.runJavaScriptReturningResult(js);
+      if (!mounted) return;
+      if (filled.toString() == '0') {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('页面已跳转或没有可填充的输入框')),
+        );
+        return;
+      }
       // 若开启自动复制动态口令且条目含 2FA，同时复制 2FA 验证码
       if (ref.read(appThemeProvider).autofillCopyTotp &&
           item.payload.totpUri.isNotEmpty) {
@@ -149,13 +190,22 @@ class _InAppBrowserScreenState extends ConsumerState<InAppBrowserScreen> {
       await _fillCredentialsIntoPage(widget.linkedItem!);
       return;
     }
+    final page = await _controller.currentUrl();
+    if (!mounted) return;
     final items = ref
         .read(vaultSessionProvider)
         .items
         .where(
-          (i) => !i.isDeleted && !i.payload.isArchived && i.payload.allowAutofill,
+          (i) => !i.isDeleted && !i.payload.isArchived && i.payload.allowAutofill &&
+              credentialFillOrigin(page ?? '', i.payload.urls) != null,
         )
         .toList();
+    if (items.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('当前网站没有可自动填充的条目')),
+      );
+      return;
+    }
     final chosen = await showModalBottomSheet<VaultItem>(
       context: context,
       showDragHandle: true,
