@@ -1,0 +1,505 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:cryptography/cryptography.dart' as crypto;
+import 'package:flutter_test/flutter_test.dart';
+import 'package:path/path.dart' as p;
+import 'package:safecode/core/crypto/crypto_engine.dart';
+import 'package:safecode/core/crypto/crypto_models.dart';
+import 'package:safecode/core/importers/general_importer_exporter.dart';
+import 'package:safecode/core/security/security_center_service.dart';
+import 'package:safecode/core/sync/cloud_oauth_service.dart';
+import 'package:safecode/core/sync/cloud_sync_engine.dart';
+import 'package:safecode/core/sync/sync_client.dart';
+import 'package:safecode/core/vault/vault_database.dart';
+import 'package:safecode/core/vault/vault_models.dart';
+import 'package:safecode/core/vault/vault_repository.dart';
+import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+
+void main() {
+  setUpAll(() {
+    sqfliteFfiInit();
+  });
+
+  test('Multi-vault, folders, tags, password rotation, recovery key, and encrypted .safecode.bak backup/restore',
+      () async {
+    final tempDir = await Directory.systemTemp.createTemp('feat_test_');
+    final db = VaultDatabase(
+      customPath: p.join(tempDir.path, 'vault.db'),
+      databaseFactoryOverride: databaseFactoryFfi,
+    );
+    final crypto = DartCryptoEngine();
+    final repo = VaultRepository(database: db, crypto: crypto);
+    final fastKdf = KdfParams(
+      memoryKiB: 1024,
+      iterations: 1,
+      parallelism: 1,
+      salt: crypto.generateRandomBytes(32),
+    );
+
+    try {
+      final recoveryCode = await repo.initializeNewVault(
+        masterPassword: 'InitialMaster#2026',
+        kdfParamsOverride: fastKdf,
+        enforceMinKdfParams: false,
+      );
+
+      // 多保险库与文件夹
+      final workVault = await repo.createVault('工作保险库');
+      expect(repo.vaults.length, 2);
+      final folder = await repo.createFolder(vaultId: workVault.id, name: '服务器');
+      await repo.createItem(
+        vaultId: workVault.id,
+        folderId: folder.id,
+        type: VaultItemType.sshKey,
+        payload: const VaultItemPayload(
+          title: 'Prod Bastion',
+          username: 'ops',
+          password: 'SshKeyPassphrase#2026!',
+          tags: ['infra', 'prod'],
+        ),
+      );
+      expect(repo.listTagCounts()['infra'], 1);
+      await repo.renameTag('infra', 'devops');
+      expect(repo.listTagCounts()['devops'], 1);
+
+      // 修改主密码
+      await repo.changeMasterPassword(
+        currentPassword: 'InitialMaster#2026',
+        newPassword: 'RotatedMaster#2027',
+        enforceMinKdfParams: false,
+      );
+      repo.lock();
+      await repo.unlock('RotatedMaster#2027', enforceMinKdfParams: false);
+      expect(repo.listItems(query: 'Bastion').length, 1);
+
+      // 256-bit 恢复码重置主密码
+      repo.lock();
+      await repo.recoverWithRecoveryKey(
+        recoveryCode: recoveryCode,
+        newMasterPassword: 'RecoveredMaster#2028',
+        enforceMinKdfParams: false,
+      );
+      expect(repo.isUnlocked, isTrue);
+
+      // 本地加密备份 (.safecode.bak) 与恢复 + Bitwarden/KeePass/CSV 导入
+      final ie = GeneralImporterExporter(repo: repo, crypto: crypto);
+      final bakBytes = await ie.createEncryptedBackup(
+        backupPassword: 'BackupSecret#2026',
+        kdfParamsOverride: fastKdf,
+        enforceMinKdfParams: false,
+      );
+      expect(String.fromCharCodes(bakBytes).contains('SshKeyPassphrase'), isFalse);
+
+      final restoredCount = await ie.restoreEncryptedBackup(
+        backupBytes: bakBytes,
+        backupPassword: 'BackupSecret#2026',
+        targetVaultId: repo.defaultVault!.id,
+        enforceMinKdfParams: false,
+      );
+      expect(restoredCount, 1);
+
+      // Bitwarden JSON 导入
+      final bwItems = ie.parseGeneralImport(
+        source: GeneralImportSource.bitwardenJson,
+        targetVaultId: repo.defaultVault!.id,
+        content: jsonEncode({
+          'items': [
+            {
+              'name': 'GitHub Demo',
+              'type': 1,
+              'login': {
+                'username': 'dev@example.invalid',
+                'password': 'GhDemoPass#123456',
+                'uris': [
+                  {'uri': 'https://github.com'}
+                ],
+              },
+            }
+          ],
+        }),
+      );
+      expect(bwItems.single.payload.title, 'GitHub Demo');
+    } finally {
+      repo.lock();
+      await db.close();
+      if (await tempDir.exists()) {
+        await tempDir.delete(recursive: true);
+      }
+    }
+  });
+
+  test('SecurityCenter detects weak, reused, stale, and k-Anonymity breached passwords without sending full hash',
+      () async {
+    final now = DateTime.utc(2026, 11, 28);
+    final oldDate = now.subtract(const Duration(days: 240));
+
+    final items = [
+      VaultItem(
+        id: '1',
+        vaultId: 'v1',
+        type: VaultItemType.websiteLogin,
+        payload: const VaultItemPayload(title: 'Weak1', password: '123456'),
+        createdAt: oldDate,
+        updatedAt: oldDate,
+      ),
+      VaultItem(
+        id: '2',
+        vaultId: 'v1',
+        type: VaultItemType.websiteLogin,
+        payload: const VaultItemPayload(title: 'Weak2', password: '123456'),
+        createdAt: now,
+        updatedAt: now,
+      ),
+    ];
+
+    final sha1Hash = await crypto.Sha1().hash(utf8.encode('123456'));
+    final sha1Full = sha1Hash.bytes
+        .map((b) => b.toRadixString(16).padLeft(2, '0'))
+        .join()
+        .toUpperCase();
+    final sentPrefixes = <String>[];
+
+    final svc = SecurityCenterService(
+      hibpFetcher: (prefix5) async {
+        sentPrefixes.add(prefix5);
+        expect(prefix5.length, 5); // 严禁发送超过 5 位前缀
+        return '${sha1Full.substring(5)}:99999\r\n';
+      },
+    );
+
+    final breaches = await svc.checkBreachesKAnonymity(items);
+    expect(sentPrefixes.length, 1); // 同前缀缓存命中，只请求 1 次
+    expect(breaches['1'], 99999);
+    expect(breaches['2'], 99999);
+
+    final report = svc.analyzeLocal(items, now: now, breachedCounts: breaches);
+    expect(report.weakItems.length, 2);
+    expect(report.reusedGroups.length, 1);
+    expect(report.staleItems.length, 1);
+    expect(report.securityScore, lessThan(40));
+  });
+
+  test('SyncClient enforces HTTPS on remote hosts and detects server revision rollback',
+      () async {
+    expect(
+      () => SyncClient.validateServerUrl('http://evil.example.com'),
+      throwsA(isA<FormatException>()),
+    );
+
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    server.listen((req) async {
+      req.response
+        ..statusCode = 200
+        ..headers.contentType = ContentType.json
+        ..write(jsonEncode({'revision': 5, 'entities': []}));
+      await req.response.close();
+    });
+
+    try {
+      final client = SyncClient();
+      final cfg = SyncConfig(
+        serverUrl: 'http://127.0.0.1:${server.port}',
+        highestSeenRevision: 10, // 本地高水位高于服务端返回的 5 -> 必须触发防回滚异常
+      );
+      await expectLater(
+        client.pullIncremental(config: cfg, bearerToken: 'demo-token'),
+        throwsA(isA<SyncRollbackDetectedException>()),
+      );
+    } finally {
+      await server.close(force: true);
+    }
+  });
+
+  test('CloudSyncMerger prevents old offline device from overwriting newer cloud item and preserves true concurrent conflicts',
+      () {
+    final t0 = DateTime.utc(2026, 11, 28, 8, 0, 0);
+    final t1 = DateTime.utc(2026, 11, 28, 8, 10, 0);
+    final t2 = DateTime.utc(2026, 11, 28, 8, 20, 0);
+
+    // 场景 1：旧设备 (rev 1, t0) 同步云端较新版本 (rev 2, t1) -> 必须拉取新版，绝不覆盖云端
+    final oldLocal = CloudSyncItemRecord(
+      id: 'item-1',
+      vaultId: 'v1',
+      type: VaultItemType.websiteLogin,
+      payload: const VaultItemPayload(title: 'GitHub', password: 'old-password'),
+      revision: 1,
+      createdAt: t0,
+      updatedAt: t0,
+    );
+    final newerRemote = CloudSyncItemRecord(
+      id: 'item-1',
+      vaultId: 'v1',
+      type: VaultItemType.websiteLogin,
+      payload: const VaultItemPayload(title: 'GitHub', password: 'new-password'),
+      revision: 2,
+      createdAt: t0,
+      updatedAt: t1,
+    );
+
+    final merge1 = CloudSyncMerger.merge(
+      localItems: [oldLocal],
+      remoteSnapshot: CloudSyncSnapshot(
+        vaultRevision: 5,
+        deviceId: 'device-a',
+        updatedAt: t1,
+        items: [newerRemote],
+      ),
+      localHighestRevision: 3,
+      lastSyncAt: t0,
+    );
+    expect(merge1.pulledUpdated, 1);
+    expect(merge1.conflictCopiesCreated, 0);
+    expect(merge1.mergedItems.single.payload.password, 'new-password');
+
+    // 场景 2：双端在 lastSyncAt (t0) 后均离线修改了同一条目 -> 保留较新者并自动留冲突副本 + 合并密码历史
+    final localEdited = CloudSyncItemRecord(
+      id: 'item-2',
+      vaultId: 'v1',
+      type: VaultItemType.websiteLogin,
+      payload: const VaultItemPayload(title: 'Bank', password: 'local-new-pwd'),
+      revision: 2,
+      createdAt: t0,
+      updatedAt: t2,
+    );
+    final remoteEdited = CloudSyncItemRecord(
+      id: 'item-2',
+      vaultId: 'v1',
+      type: VaultItemType.websiteLogin,
+      payload: const VaultItemPayload(title: 'Bank', password: 'remote-new-pwd'),
+      revision: 2,
+      createdAt: t0,
+      updatedAt: t1,
+    );
+
+    final merge2 = CloudSyncMerger.merge(
+      localItems: [localEdited],
+      remoteSnapshot: CloudSyncSnapshot(
+        vaultRevision: 6,
+        deviceId: 'device-b',
+        updatedAt: t1,
+        items: [remoteEdited],
+      ),
+      localHighestRevision: 5,
+      lastSyncAt: t0,
+    );
+    expect(merge2.conflictCopiesCreated, 1);
+    expect(merge2.mergedItems.length, 2);
+    final primary = merge2.mergedItems.firstWhere((e) => e.id == 'item-2');
+    final copy = merge2.mergedItems.firstWhere((e) => e.id != 'item-2');
+    expect(primary.payload.password, 'local-new-pwd');
+    expect(
+      primary.payload.passwordHistory.any((h) => h.password == 'remote-new-pwd'),
+      isTrue,
+    );
+    expect(copy.payload.title, contains('同步冲突副本'));
+    expect(copy.payload.password, 'remote-new-pwd');
+  });
+
+  test('CloudSyncEngine WebDAV end-to-end encrypted sync retries on HTTP 412 and leaks zero plaintext',
+      () async {
+    final tempDir = await Directory.systemTemp.createTemp('webdav_sync_');
+    final db = VaultDatabase(
+      customPath: p.join(tempDir.path, 'vault.db'),
+      databaseFactoryOverride: databaseFactoryFfi,
+    );
+    final cryptoEng = DartCryptoEngine();
+    final repo = VaultRepository(database: db, crypto: cryptoEng);
+    final fastKdf = KdfParams(
+      memoryKiB: 1024,
+      iterations: 1,
+      parallelism: 1,
+      salt: cryptoEng.generateRandomBytes(32),
+    );
+
+    List<int>? storedCipherBytes;
+    var etagCounter = 1;
+    var simulateFirstPut412 = false;
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    server.listen((req) async {
+      if (req.method == 'PROPFIND' || req.method == 'MKCOL') {
+        req.response.statusCode = 207;
+        await req.response.close();
+      } else if (req.method == 'GET') {
+        if (storedCipherBytes == null) {
+          req.response.statusCode = 404;
+        } else {
+          req.response
+            ..statusCode = 200
+            ..headers.set(HttpHeaders.etagHeader, '"v$etagCounter"')
+            ..add(storedCipherBytes!);
+        }
+        await req.response.close();
+      } else if (req.method == 'PUT') {
+        final body = await req.fold<List<int>>([], (a, b) => a..addAll(b));
+        if (simulateFirstPut412) {
+          simulateFirstPut412 = false;
+          req.response.statusCode = 412;
+          await req.response.close();
+          return;
+        }
+        storedCipherBytes = body;
+        etagCounter++;
+        req.response
+          ..statusCode = 201
+          ..headers.set(HttpHeaders.etagHeader, '"v$etagCounter"');
+        await req.response.close();
+      } else {
+        req.response.statusCode = 405;
+        await req.response.close();
+      }
+    });
+
+    try {
+      await repo.initializeNewVault(
+        masterPassword: 'SyncMaster#2026',
+        kdfParamsOverride: fastKdf,
+        enforceMinKdfParams: false,
+      );
+      await repo.createItem(
+        type: VaultItemType.websiteLogin,
+        payload: const VaultItemPayload(
+          title: 'SecretBank',
+          username: 'alice',
+          password: 'UltraSecretBankPassword#99',
+        ),
+      );
+
+      final engine = CloudSyncEngine(repo: repo, cryptoEngine: cryptoEng);
+      final cfg = SyncConfig(
+        provider: CloudSyncProvider.webdav,
+        serverUrl: 'http://127.0.0.1:${server.port}',
+        username: 'u',
+        password: 'p',
+        deviceId: 'dev-1',
+      );
+
+      await engine.testConnection(cfg);
+      final r1 = await engine.syncNow(cfg);
+      expect(r1.pushedCount, 1);
+      expect(storedCipherBytes, isNotNull);
+      expect(
+        utf8.decode(storedCipherBytes!, allowMalformed: true),
+        isNot(contains('UltraSecretBankPassword')),
+      );
+
+      // 模拟并发写入 412 重试
+      await repo.createItem(
+        type: VaultItemType.secureNote,
+        payload: const VaultItemPayload(title: 'Note2', notes: 'hello'),
+      );
+      simulateFirstPut412 = true;
+      final r2 = await engine.syncNow(
+        cfg.copyWith(
+          highestSeenRevision: r1.newVaultRevision,
+          lastSyncAt: r1.syncedAt,
+        ),
+      );
+      expect(r2.newVaultRevision, greaterThan(r1.newVaultRevision));
+    } finally {
+      await server.close(force: true);
+      repo.lock();
+      await db.close();
+      if (await tempDir.exists()) {
+        await tempDir.delete(recursive: true);
+      }
+    }
+  });
+
+  test('PIN unlock, archive, recently viewed history, expiry parsing, auto-backup, and local data erase work end-to-end',
+      () async {
+    final tempDir = await Directory.systemTemp.createTemp('pin_wipe_test_');
+    final db = VaultDatabase(
+      customPath: p.join(tempDir.path, 'vault.db'),
+      databaseFactoryOverride: databaseFactoryFfi,
+    );
+    final cryptoEng = DartCryptoEngine();
+    final repo = VaultRepository(database: db, crypto: cryptoEng);
+    final fastKdf = KdfParams(
+      memoryKiB: 1024,
+      iterations: 1,
+      parallelism: 1,
+      salt: cryptoEng.generateRandomBytes(32),
+    );
+
+    try {
+      await repo.initializeNewVault(
+        masterPassword: 'PinTestMaster#2026',
+        kdfParamsOverride: fastKdf,
+        enforceMinKdfParams: false,
+      );
+
+      // PIN 码设置、锁定后用 PIN 解锁、错误 PIN 拒绝
+      await repo.setPinUnlock('2580');
+      expect(await repo.hasPinUnlock(), isTrue);
+      repo.lock();
+      await expectLater(
+        repo.unlockWithPin('9999'),
+        throwsA(isA<SafeCodeCryptoException>()),
+      );
+      await repo.unlockWithPin('2580');
+      expect(repo.isUnlocked, isTrue);
+
+      // 归档、最近查看历史、有效期解析
+      final card = await repo.createItem(
+        type: VaultItemType.bankCard,
+        payload: const VaultItemPayload(
+          title: 'Visa',
+          password: 'CardSecret#123',
+          customFields: [
+            CustomField(
+              id: 'exp',
+              label: '有效期',
+              value: '12/28',
+              isProtected: false,
+              fieldType: 'expiry',
+            ),
+          ],
+        ),
+      );
+      expect(card.payload.parsedExpiryDate()?.year, 2028);
+      expect(card.payload.parsedExpiryDate()?.month, 12);
+
+      await repo.recordItemViewed(card.id);
+      expect(await repo.getRecentlyViewedIds(), [card.id]);
+
+      await repo.toggleArchive(card.id);
+      expect(repo.getItemById(card.id)!.payload.isArchived, isTrue);
+
+      // 自动加密备份（密文不泄露明文）
+      final backupPath = await repo.createAutoEncryptedBackup(
+        targetDirOverride: tempDir,
+      );
+      final backupContent = await File(backupPath).readAsString();
+      expect(backupContent, contains('SAFECODE_AUTOBACKUP_V1'));
+      expect(backupContent, isNot(contains('CardSecret#123')));
+
+      // 抹除本机全部数据
+      await repo.eraseAllLocalData();
+      expect(await repo.isInitialized(), isFalse);
+      expect(await repo.hasPinUnlock(), isFalse);
+    } finally {
+      repo.lock();
+      await db.close();
+      if (await tempDir.exists()) {
+        await tempDir.delete(recursive: true);
+      }
+    }
+  });
+
+  test('CloudOAuthService generates valid S256 PKCE verifier/challenge and provider endpoints',
+      () async {
+    final pkce = await CloudOAuthService.generatePkce();
+    expect(pkce.verifier.length, greaterThanOrEqualTo(40));
+    expect(pkce.challenge.length, greaterThanOrEqualTo(40));
+    expect(pkce.challenge, isNot(equals(pkce.verifier)));
+    expect(pkce.state.length, greaterThanOrEqualTo(16));
+
+    final g = CloudOAuthService.endpointsFor(CloudSyncProvider.googleDrive);
+    final o = CloudOAuthService.endpointsFor(CloudSyncProvider.oneDrive);
+    final d = CloudOAuthService.endpointsFor(CloudSyncProvider.dropbox);
+    expect(g.authorizeEndpoint, startsWith('https://accounts.google.com/'));
+    expect(o.authorizeEndpoint, startsWith('https://login.microsoftonline.com/'));
+    expect(d.authorizeEndpoint, startsWith('https://www.dropbox.com/'));
+  });
+}

@@ -1,0 +1,1226 @@
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+import '../../core/security/android_security_service.dart';
+import '../../core/state/vault_providers.dart';
+import '../../core/sync/sync_client.dart';
+import '../../core/vault/card_templates.dart';
+import '../../core/vault/vault_models.dart';
+import '../browser/in_app_browser_screen.dart';
+import '../sync/sync_devices_screen.dart';
+import 'item_detail_screen.dart';
+import 'item_editor_screen.dart';
+import 'vault_manage_screen.dart';
+
+enum _VaultViewFilter {
+  all('全部项目'),
+  favorites('收藏'),
+  history('历史记录'),
+  passwords('密码'),
+  cards('信用卡'),
+  notes('笔记'),
+  images('图片'),
+  files('文件'),
+  weakPasswords('弱密码'),
+  reusedPasswords('密码相同'),
+  expiringSoon('即将到期'),
+  expired('已过期'),
+  archived('已归档'),
+  trash('回收站'),
+  folder('分类'),
+  tag('标签');
+
+  const _VaultViewFilter(this.title);
+  final String title;
+}
+
+class VaultListScreen extends ConsumerStatefulWidget {
+  const VaultListScreen({super.key});
+
+  @override
+  ConsumerState<VaultListScreen> createState() => _VaultListScreenState();
+}
+
+class _VaultListScreenState extends ConsumerState<VaultListScreen> {
+  final _searchController = TextEditingController();
+  _VaultViewFilter _viewFilter = _VaultViewFilter.all;
+  String? _selectedTag;
+  String? _selectedFolderId;
+  String? _desktopSelectedItemId;
+  bool _speedDialOpen = false;
+  bool _syncing = false;
+
+  @override
+  void initState() {
+    super.initState();
+    ref.read(androidSecurityProvider).getInstalledApps().then((_) {
+      if (mounted) setState(() {});
+    });
+  }
+
+  @override
+  void dispose() {
+    _searchController.dispose();
+    super.dispose();
+  }
+
+  InstalledAppInfo? _resolveItemApp(VaultItem item) {
+    final security = ref.read(androidSecurityProvider);
+    for (final cf in item.payload.customFields) {
+      if (cf.fieldType == 'app' && cf.value.trim().isNotEmpty) {
+        final matched = security.findCachedApp(cf.value);
+        if (matched != null) return matched;
+      }
+    }
+    return null;
+  }
+
+  bool _isImageAttachment(AttachmentMeta a) {
+    final mime = a.mimeType.toLowerCase();
+    final name = a.fileName.toLowerCase();
+    return mime.startsWith('image/') ||
+        name.endsWith('.png') ||
+        name.endsWith('.jpg') ||
+        name.endsWith('.jpeg') ||
+        name.endsWith('.webp');
+  }
+
+  List<VaultItem> _activeItems(List<VaultItem> all) =>
+      all.where((i) => !i.isDeleted && !i.payload.isArchived).toList();
+
+  Future<void> _openTemplatePickerDialog() async {
+    setState(() => _speedDialOpen = false);
+    final repo = ref.read(vaultRepositoryProvider);
+    var recentIds = await repo.getRecentTemplateIds();
+    if (!mounted) return;
+
+    final chosen = await showDialog<CardTemplate>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDlgState) {
+          final recentSet = recentIds.toSet();
+          final ordered = <CardTemplate>[
+            for (final id in recentIds)
+              ...CardTemplate.builtins.where((t) => t.id == id),
+            ...CardTemplate.builtins.where((t) => !recentSet.contains(t.id)),
+          ];
+
+          return AlertDialog(
+            title: const Text('选择模板'),
+            contentPadding: const EdgeInsets.fromLTRB(0, 12, 0, 0),
+            content: SizedBox(
+              width: 340,
+              height: 440,
+              child: ListView.builder(
+                itemCount: ordered.length,
+                itemBuilder: (context, index) {
+                  final tpl = ordered[index];
+                  final isRecent = recentSet.contains(tpl.id);
+                  return ListTile(
+                    leading: CircleAvatar(
+                      radius: 18,
+                      backgroundColor:
+                          Theme.of(ctx).colorScheme.surfaceContainerHighest,
+                      child: Icon(
+                        tpl.icon,
+                        size: 20,
+                        color: Theme.of(ctx).colorScheme.onSurfaceVariant,
+                      ),
+                    ),
+                    title: Text(
+                      tpl.name,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                    trailing: isRecent
+                        ? Icon(
+                            Icons.access_time_rounded,
+                            size: 18,
+                            color: Theme.of(ctx).colorScheme.outline,
+                          )
+                        : null,
+                    onTap: () => Navigator.of(ctx).pop(tpl),
+                  );
+                },
+              ),
+            ),
+            actionsAlignment: MainAxisAlignment.spaceBetween,
+            actions: [
+              TextButton(
+                onPressed: () async {
+                  await repo.resetRecentTemplates();
+                  recentIds = const [];
+                  setDlgState(() {});
+                },
+                child: const Text('还原'),
+              ),
+              TextButton(
+                onPressed: () => Navigator.of(ctx).pop(),
+                child: const Text('取消'),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+
+    if (chosen != null && mounted) {
+      await repo.recordRecentTemplate(chosen.id);
+      if (!mounted) return;
+      Navigator.of(context).push(
+        MaterialPageRoute<void>(
+          builder: (_) => ItemEditorScreen(template: chosen),
+        ),
+      );
+    }
+  }
+
+  void _openQuickNote() {
+    setState(() => _speedDialOpen = false);
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => const ItemEditorScreen(
+          template: CardTemplate.noteTemplate,
+        ),
+      ),
+    );
+  }
+
+  Future<void> _triggerQuickSync() async {
+    final cfg = ref.read(appThemeProvider).syncConfig;
+    if (cfg.provider == CloudSyncProvider.none || !cfg.isConfigured) {
+      Navigator.of(context).push(
+        MaterialPageRoute<void>(builder: (_) => const SyncDevicesScreen()),
+      );
+      return;
+    }
+    setState(() => _syncing = true);
+    try {
+      final report = await ref.read(cloudSyncEngineProvider).syncNow(cfg);
+      await ref.read(appThemeProvider.notifier).setSyncConfig(
+            cfg.copyWith(
+              highestSeenRevision: report.newVaultRevision,
+              lastSyncAt: report.syncedAt,
+            ),
+          );
+      ref.read(vaultSessionProvider.notifier).refreshAll();
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              '同步完成 (Rev ${report.newVaultRevision})：拉取 ${report.pulledNew + report.pulledUpdated} · 上传 ${report.pushedCount}',
+            ),
+          ),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('同步失败：$e')),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _syncing = false);
+    }
+  }
+
+  Future<void> _showSortDialog() async {
+    final current = ref.read(appThemeProvider).sortMode;
+    final picked = await showDialog<VaultSortMode>(
+      context: context,
+      builder: (ctx) => SimpleDialog(
+        title: const Text('排序方式'),
+        children: [
+          for (final mode in VaultSortMode.values)
+            ListTile(
+              leading: Icon(
+                current == mode
+                    ? Icons.radio_button_checked_rounded
+                    : Icons.radio_button_off_rounded,
+              ),
+              title: Text(mode.label),
+              onTap: () => Navigator.of(ctx).pop(mode),
+            ),
+        ],
+      ),
+    );
+    if (picked != null) {
+      ref.read(appThemeProvider.notifier).setSortMode(picked);
+    }
+  }
+
+  Future<void> _showGlobalPasswordHistory() async {
+    final items = ref
+        .read(vaultSessionProvider)
+        .items
+        .where((i) => !i.isDeleted && i.payload.passwordHistory.isNotEmpty)
+        .toList();
+    final entries = <({String title, String password, DateTime at})>[];
+    for (final item in items) {
+      for (final h in item.payload.passwordHistory) {
+        entries.add((
+          title: item.payload.title.isEmpty ? '未命名条目' : item.payload.title,
+          password: h.password,
+          at: h.changedAt,
+        ));
+      }
+    }
+    entries.sort((a, b) => b.at.compareTo(a.at));
+
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      showDragHandle: true,
+      builder: (ctx) => SafeArea(
+        child: SizedBox(
+          height: 440,
+          child: Column(
+            children: [
+              ListTile(
+                title: Text(
+                  '全局密码历史记录 (${entries.length})',
+                  style: const TextStyle(fontWeight: FontWeight.bold),
+                ),
+              ),
+              Expanded(
+                child: entries.isEmpty
+                    ? const Center(child: Text('暂无密码历史记录'))
+                    : ListView.builder(
+                        itemCount: entries.length,
+                        itemBuilder: (_, i) {
+                          final e = entries[i];
+                          return ListTile(
+                            dense: true,
+                            title: Text(e.title),
+                            subtitle: Text(
+                              '${e.at.toLocal().toString().substring(0, 19)} · ••••••••',
+                            ),
+                            trailing: TextButton(
+                              onPressed: () async {
+                                await ref
+                                    .read(androidSecurityProvider)
+                                    .copySensitive(e.password);
+                                if (ctx.mounted) {
+                                  ScaffoldMessenger.of(ctx).showSnackBar(
+                                    const SnackBar(
+                                      content: Text('历史密码已复制，30 秒后自动清除'),
+                                    ),
+                                  );
+                                }
+                              },
+                              child: const Text('复制'),
+                            ),
+                          );
+                        },
+                      ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final session = ref.watch(vaultSessionProvider);
+    final themeState = ref.watch(appThemeProvider);
+    final securitySvc = ref.watch(securityCenterProvider);
+    final theme = Theme.of(context);
+
+    final allItems = session.items;
+    final active = _activeItems(allItems);
+    final auditReport = securitySvc.analyzeLocal(active);
+    final weakIds = auditReport.weakItems.map((i) => i.id).toSet();
+    final reusedIds =
+        auditReport.reusedGroups.expand((g) => g.map((i) => i.id)).toSet();
+
+    final now = DateTime.now();
+    final warnLimit = now.add(Duration(days: themeState.expiryWarningDays));
+    bool isExpired(VaultItem i) {
+      final d = i.payload.parsedExpiryDate();
+      return d != null && d.isBefore(now);
+    }
+
+    bool isExpiringSoon(VaultItem i) {
+      final d = i.payload.parsedExpiryDate();
+      return d != null && !d.isBefore(now) && !d.isAfter(warnLimit);
+    }
+
+    // 侧边栏统计数量
+    final favCount = active.where((i) => i.isFavorite).length;
+    final historyItems = session.recentlyViewedIds
+        .map((id) => active.where((i) => i.id == id).firstOrNull)
+        .whereType<VaultItem>()
+        .toList();
+    final pwdCount = active
+        .where((i) =>
+            i.type == VaultItemType.websiteLogin ||
+            i.payload.password.isNotEmpty)
+        .length;
+    final cardCount =
+        active.where((i) => i.type == VaultItemType.bankCard).length;
+    final noteCount =
+        active.where((i) => i.type == VaultItemType.secureNote).length;
+    final imgCount = active
+        .where((i) => i.payload.attachments.any(_isImageAttachment))
+        .length;
+    final fileCount = active
+        .where((i) => i.payload.attachments.any((a) => !_isImageAttachment(a)))
+        .length;
+    final expiringCount = active.where(isExpiringSoon).length;
+    final expiredCount = active.where(isExpired).length;
+    final archivedCount =
+        allItems.where((i) => !i.isDeleted && i.payload.isArchived).length;
+    final trashCount = allItems.where((i) => i.isDeleted).length;
+
+    final tagCounts = <String, int>{};
+    for (final item in active) {
+      for (final tag in item.payload.tags) {
+        tagCounts[tag] = (tagCounts[tag] ?? 0) + 1;
+      }
+    }
+    final sortedTags = tagCounts.keys.toList()..sort();
+
+    // 根据当前视图过滤
+    List<VaultItem> filtered = switch (_viewFilter) {
+      _VaultViewFilter.all => List<VaultItem>.from(active),
+      _VaultViewFilter.favorites => active.where((i) => i.isFavorite).toList(),
+      _VaultViewFilter.history => List<VaultItem>.from(historyItems),
+      _VaultViewFilter.passwords => active
+          .where((i) =>
+              i.type == VaultItemType.websiteLogin ||
+              i.payload.password.isNotEmpty)
+          .toList(),
+      _VaultViewFilter.cards =>
+        active.where((i) => i.type == VaultItemType.bankCard).toList(),
+      _VaultViewFilter.notes =>
+        active.where((i) => i.type == VaultItemType.secureNote).toList(),
+      _VaultViewFilter.images => active
+          .where((i) => i.payload.attachments.any(_isImageAttachment))
+          .toList(),
+      _VaultViewFilter.files => active
+          .where((i) => i.payload.attachments.any((a) => !_isImageAttachment(a)))
+          .toList(),
+      _VaultViewFilter.weakPasswords =>
+        active.where((i) => weakIds.contains(i.id)).toList(),
+      _VaultViewFilter.reusedPasswords =>
+        active.where((i) => reusedIds.contains(i.id)).toList(),
+      _VaultViewFilter.expiringSoon => active.where(isExpiringSoon).toList(),
+      _VaultViewFilter.expired => active.where(isExpired).toList(),
+      _VaultViewFilter.archived =>
+        allItems.where((i) => !i.isDeleted && i.payload.isArchived).toList(),
+      _VaultViewFilter.trash => allItems.where((i) => i.isDeleted).toList(),
+      _VaultViewFilter.folder => active
+          .where((i) => _selectedFolderId != null && i.folderId == _selectedFolderId)
+          .toList(),
+      _VaultViewFilter.tag => active
+          .where((i) =>
+              _selectedTag != null && i.payload.tags.contains(_selectedTag))
+          .toList(),
+    };
+
+    // 搜索过滤（支持按偏好开关决定是否搜索密码内容）
+    final q = _searchController.text.trim().toLowerCase();
+    if (q.isNotEmpty) {
+      filtered = filtered.where((item) {
+        final p = item.payload;
+        if (p.title.toLowerCase().contains(q) ||
+            p.username.toLowerCase().contains(q) ||
+            p.email.toLowerCase().contains(q) ||
+            p.notes.toLowerCase().contains(q) ||
+            p.urls.any((u) => u.toLowerCase().contains(q)) ||
+            p.tags.any((t) => t.toLowerCase().contains(q)) ||
+            p.customFields.any((cf) =>
+                cf.label.toLowerCase().contains(q) ||
+                cf.value.toLowerCase().contains(q))) {
+          return true;
+        }
+        if (themeState.searchByPassword &&
+            p.password.toLowerCase().contains(q)) {
+          return true;
+        }
+        return false;
+      }).toList();
+    }
+
+    // 排序（历史记录保持最近查看顺序；其他视图应用收藏置顶 + 所选排序模式）
+    if (_viewFilter != _VaultViewFilter.history) {
+      filtered.sort((a, b) {
+        if (themeState.favoritesOnTop && a.isFavorite != b.isFavorite) {
+          return a.isFavorite ? -1 : 1;
+        }
+        return switch (themeState.sortMode) {
+          VaultSortMode.nameAsc => a.payload.title
+              .toLowerCase()
+              .compareTo(b.payload.title.toLowerCase()),
+          VaultSortMode.updatedDesc => b.updatedAt.compareTo(a.updatedAt),
+          VaultSortMode.createdDesc => b.createdAt.compareTo(a.createdAt),
+        };
+      });
+    }
+
+    final isTrash = _viewFilter == _VaultViewFilter.trash;
+    final selectedFolderName = session.folders
+        .where((f) => f.id == _selectedFolderId)
+        .firstOrNull
+        ?.name;
+    final appBarTitle = switch (_viewFilter) {
+      _VaultViewFilter.tag => '# ${_selectedTag ?? ''}',
+      _VaultViewFilter.folder => selectedFolderName ?? '分类',
+      _ => _viewFilter.title,
+    };
+
+    void selectFilter(_VaultViewFilter f, {String? tag, String? folderId}) {
+      setState(() {
+        _viewFilter = f;
+        _selectedTag = tag;
+        _selectedFolderId = folderId;
+        _speedDialOpen = false;
+      });
+      Navigator.of(context).pop();
+    }
+
+    return Scaffold(
+      appBar: AppBar(
+        title: Text(appBarTitle),
+        actions: [
+          if (_syncing)
+            const Padding(
+              padding: EdgeInsets.symmetric(horizontal: 12),
+              child: SizedBox(
+                width: 18,
+                height: 18,
+                child: CircularProgressIndicator(strokeWidth: 2),
+              ),
+            ),
+          PopupMenuButton<String>(
+            onSelected: (value) {
+              switch (value) {
+                case 'sync':
+                  _triggerQuickSync();
+                case 'browser':
+                  Navigator.of(context).push(
+                    MaterialPageRoute<void>(
+                      builder: (_) => const InAppBrowserScreen(
+                        initialUrl: 'https://www.bing.com',
+                      ),
+                    ),
+                  );
+                case 'sort':
+                  _showSortDialog();
+                case 'tags':
+                  Navigator.of(context).push(
+                    MaterialPageRoute<void>(
+                      builder: (_) => const VaultManageScreen(initialTabIndex: 1),
+                    ),
+                  );
+                case 'history':
+                  _showGlobalPasswordHistory();
+                case 'lock':
+                  WidgetsBinding.instance.addPostFrameCallback((_) {
+                    if (mounted) {
+                      ref.read(vaultSessionProvider.notifier).lock();
+                    }
+                  });
+              }
+            },
+            itemBuilder: (_) => const [
+              PopupMenuItem(
+                value: 'sync',
+                child: ListTile(
+                  dense: true,
+                  contentPadding: EdgeInsets.zero,
+                  leading: Icon(Icons.cloud_sync_outlined, size: 20),
+                  title: Text('同步'),
+                ),
+              ),
+              PopupMenuItem(
+                value: 'browser',
+                child: ListTile(
+                  dense: true,
+                  contentPadding: EdgeInsets.zero,
+                  leading: Icon(Icons.public_rounded, size: 20),
+                  title: Text('内置浏览器'),
+                ),
+              ),
+              PopupMenuItem(
+                value: 'sort',
+                child: ListTile(
+                  dense: true,
+                  contentPadding: EdgeInsets.zero,
+                  leading: Icon(Icons.sort_rounded, size: 20),
+                  title: Text('排序'),
+                ),
+              ),
+              PopupMenuItem(
+                value: 'tags',
+                child: ListTile(
+                  dense: true,
+                  contentPadding: EdgeInsets.zero,
+                  leading: Icon(Icons.folder_outlined, size: 20),
+                  title: Text('管理分类与标签'),
+                ),
+              ),
+              PopupMenuItem(
+                value: 'history',
+                child: ListTile(
+                  dense: true,
+                  contentPadding: EdgeInsets.zero,
+                  leading: Icon(Icons.history_rounded, size: 20),
+                  title: Text('密码历史记录'),
+                ),
+              ),
+              PopupMenuItem(
+                value: 'lock',
+                child: ListTile(
+                  dense: true,
+                  contentPadding: EdgeInsets.zero,
+                  leading: Icon(Icons.lock_rounded, size: 20),
+                  title: Text('锁定'),
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
+      drawer: Drawer(
+        child: ListView(
+          padding: EdgeInsets.zero,
+          children: [
+            SafeArea(
+              bottom: false,
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
+                child: Card(
+                  child: InkWell(
+                    borderRadius: BorderRadius.circular(20),
+                    onTap: () {
+                      Navigator.of(context).pop();
+                      Navigator.of(context).push(
+                        MaterialPageRoute<void>(
+                          builder: (_) => const SyncDevicesScreen(),
+                        ),
+                      );
+                    },
+                    child: Padding(
+                      padding: const EdgeInsets.all(16),
+                      child: Row(
+                        children: [
+                          CircleAvatar(
+                            radius: 24,
+                            backgroundColor:
+                                theme.colorScheme.primaryContainer,
+                            child: Icon(
+                              Icons.shield_rounded,
+                              color: theme.colorScheme.primary,
+                              size: 26,
+                            ),
+                          ),
+                          const SizedBox(width: 14),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  'SafeCode',
+                                  style: theme.textTheme.titleMedium?.copyWith(
+                                    fontWeight: FontWeight.bold,
+                                  ),
+                                ),
+                                const SizedBox(height: 2),
+                                Text(
+                                  '云同步：${themeState.syncConfig.providerLabel}',
+                                  style: theme.textTheme.bodySmall?.copyWith(
+                                    color: theme.colorScheme.onSurfaceVariant,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                          Icon(
+                            Icons.chevron_right_rounded,
+                            color: theme.colorScheme.onSurfaceVariant,
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+            _DrawerItem(
+              icon: Icons.grid_view_rounded,
+              label: '全部项目',
+              count: active.length,
+              selected: _viewFilter == _VaultViewFilter.all,
+              onTap: () => selectFilter(_VaultViewFilter.all),
+            ),
+            _DrawerItem(
+              icon: Icons.star_rounded,
+              iconColor: Colors.amber.shade700,
+              label: '收藏',
+              count: favCount,
+              selected: _viewFilter == _VaultViewFilter.favorites,
+              onTap: () => selectFilter(_VaultViewFilter.favorites),
+            ),
+            _DrawerItem(
+              icon: Icons.history_rounded,
+              label: '历史记录',
+              count: historyItems.length,
+              selected: _viewFilter == _VaultViewFilter.history,
+              onTap: () => selectFilter(_VaultViewFilter.history),
+            ),
+            const Divider(),
+            _DrawerSectionHeader(
+              '分类',
+              onEdit: () {
+                Navigator.of(context).pop();
+                Navigator.of(context).push(
+                  MaterialPageRoute<void>(
+                    builder: (_) => const VaultManageScreen(initialTabIndex: 1),
+                  ),
+                );
+              },
+            ),
+            for (final folder in session.folders)
+              _DrawerItem(
+                icon: Icons.folder_outlined,
+                label: folder.name,
+                count: active.where((i) => i.folderId == folder.id).length,
+                selected: _viewFilter == _VaultViewFilter.folder &&
+                    _selectedFolderId == folder.id,
+                onTap: () =>
+                    selectFilter(_VaultViewFilter.folder, folderId: folder.id),
+              ),
+            _DrawerItem(
+              icon: Icons.key_rounded,
+              label: '密码',
+              count: pwdCount,
+              selected: _viewFilter == _VaultViewFilter.passwords,
+              onTap: () => selectFilter(_VaultViewFilter.passwords),
+            ),
+            _DrawerItem(
+              icon: Icons.credit_card_rounded,
+              label: '信用卡',
+              count: cardCount,
+              selected: _viewFilter == _VaultViewFilter.cards,
+              onTap: () => selectFilter(_VaultViewFilter.cards),
+            ),
+            _DrawerItem(
+              icon: Icons.note_alt_outlined,
+              label: '笔记',
+              count: noteCount,
+              selected: _viewFilter == _VaultViewFilter.notes,
+              onTap: () => selectFilter(_VaultViewFilter.notes),
+            ),
+            _DrawerItem(
+              icon: Icons.image_outlined,
+              label: '图片',
+              count: imgCount,
+              selected: _viewFilter == _VaultViewFilter.images,
+              onTap: () => selectFilter(_VaultViewFilter.images),
+            ),
+            _DrawerItem(
+              icon: Icons.attach_file_rounded,
+              label: '文件',
+              count: fileCount,
+              selected: _viewFilter == _VaultViewFilter.files,
+              onTap: () => selectFilter(_VaultViewFilter.files),
+            ),
+            _DrawerItem(
+              icon: Icons.dashboard_customize_outlined,
+              label: '模板',
+              count: CardTemplate.builtins.length,
+              selected: false,
+              onTap: () {
+                Navigator.of(context).pop();
+                _openTemplatePickerDialog();
+              },
+            ),
+            if (sortedTags.isNotEmpty) ...[
+              const Divider(),
+              _DrawerSectionHeader(
+                '标签',
+                onEdit: () {
+                  Navigator.of(context).pop();
+                  Navigator.of(context).push(
+                    MaterialPageRoute<void>(
+                      builder: (_) =>
+                          const VaultManageScreen(initialTabIndex: 2),
+                    ),
+                  );
+                },
+              ),
+              for (final tag in sortedTags)
+                _DrawerItem(
+                  icon: Icons.label_outline_rounded,
+                  label: tag,
+                  count: tagCounts[tag] ?? 0,
+                  selected:
+                      _viewFilter == _VaultViewFilter.tag && _selectedTag == tag,
+                  onTap: () => selectFilter(_VaultViewFilter.tag, tag: tag),
+                ),
+            ],
+            const Divider(),
+            _DrawerSectionHeader('安全管理', color: theme.colorScheme.error),
+            _DrawerItem(
+              icon: Icons.lock_open_rounded,
+              iconColor: weakIds.isNotEmpty ? theme.colorScheme.error : null,
+              label: '弱密码',
+              count: weakIds.length,
+              selected: _viewFilter == _VaultViewFilter.weakPasswords,
+              onTap: () => selectFilter(_VaultViewFilter.weakPasswords),
+            ),
+            _DrawerItem(
+              icon: Icons.warning_amber_rounded,
+              iconColor: reusedIds.isNotEmpty ? theme.colorScheme.error : null,
+              label: '密码相同',
+              count: reusedIds.length,
+              selected: _viewFilter == _VaultViewFilter.reusedPasswords,
+              onTap: () => selectFilter(_VaultViewFilter.reusedPasswords),
+            ),
+            const Divider(),
+            const _DrawerSectionHeader('特殊'),
+            _DrawerItem(
+              icon: Icons.hourglass_bottom_rounded,
+              label: '即将到期',
+              count: expiringCount,
+              selected: _viewFilter == _VaultViewFilter.expiringSoon,
+              onTap: () => selectFilter(_VaultViewFilter.expiringSoon),
+            ),
+            _DrawerItem(
+              icon: Icons.event_busy_rounded,
+              label: '已过期',
+              count: expiredCount,
+              selected: _viewFilter == _VaultViewFilter.expired,
+              onTap: () => selectFilter(_VaultViewFilter.expired),
+            ),
+            _DrawerItem(
+              icon: Icons.archive_outlined,
+              label: '已归档',
+              count: archivedCount,
+              selected: _viewFilter == _VaultViewFilter.archived,
+              onTap: () => selectFilter(_VaultViewFilter.archived),
+            ),
+            _DrawerItem(
+              icon: Icons.delete_outline_rounded,
+              label: '回收站',
+              count: trashCount,
+              selected: _viewFilter == _VaultViewFilter.trash,
+              onTap: () => selectFilter(_VaultViewFilter.trash),
+            ),
+            const SizedBox(height: 24),
+          ],
+        ),
+      ),
+      body: Builder(
+        builder: (context) {
+          final listColumn = Column(
+            children: [
+              if (session.corruptedItemIds.isNotEmpty)
+                MaterialBanner(
+                  content: Text(
+                    '检测到 ${session.corruptedItemIds.length} 条记录密文异常，已安全跳过以免影响其他数据。',
+                  ),
+                  leading: Icon(
+                    Icons.warning_amber_rounded,
+                    color: theme.colorScheme.error,
+                  ),
+                  actions: const [SizedBox.shrink()],
+                ),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 4, 16, 10),
+                child: Card(
+                  child: TextField(
+                    controller: _searchController,
+                    onChanged: (_) => setState(() {}),
+                    decoration: InputDecoration(
+                      hintText: '搜索密码、账号、标签...',
+                      prefixIcon: const Icon(Icons.search_rounded, size: 20),
+                      suffixIcon: _searchController.text.isNotEmpty
+                          ? IconButton(
+                              icon: const Icon(Icons.clear_rounded, size: 18),
+                              onPressed: () {
+                                _searchController.clear();
+                                setState(() {});
+                              },
+                            )
+                          : null,
+                      border: InputBorder.none,
+                      contentPadding: const EdgeInsets.symmetric(
+                        horizontal: 14,
+                        vertical: 12,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+              Expanded(
+                child: filtered.isEmpty
+                    ? Center(
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(
+                              isTrash
+                                  ? Icons.delete_sweep_outlined
+                                  : Icons.enhanced_encryption_outlined,
+                              size: 56,
+                              color: theme.colorScheme.outline,
+                            ),
+                            const SizedBox(height: 12),
+                            Text(
+                              isTrash ? '回收站为空' : '暂无符合条件的条目',
+                              style: theme.textTheme.bodyLarge?.copyWith(
+                                color: theme.colorScheme.onSurfaceVariant,
+                              ),
+                            ),
+                          ],
+                        ),
+                      )
+                    : ListView.separated(
+                        padding: const EdgeInsets.fromLTRB(16, 2, 16, 116),
+                        itemCount: filtered.length,
+                        separatorBuilder: (_, _) => const SizedBox(height: 10),
+                        itemBuilder: (context, index) {
+                          final item = filtered[index];
+                          final boundApp = _resolveItemApp(item);
+                          return Card(
+                            child: ListTile(
+                              contentPadding: const EdgeInsets.symmetric(
+                                horizontal: 12,
+                                vertical: 4,
+                              ),
+                              leading: (boundApp?.iconBytes != null &&
+                                      boundApp!.iconBytes!.isNotEmpty)
+                                  ? ClipRRect(
+                                      borderRadius: BorderRadius.circular(10),
+                                      child: Image.memory(
+                                        boundApp.iconBytes!,
+                                        width: 42,
+                                        height: 42,
+                                        fit: BoxFit.cover,
+                                        gaplessPlayback: true,
+                                      ),
+                                    )
+                                  : CircleAvatar(
+                                      backgroundColor: VaultCardStyle.parseHex(
+                                            item.payload.colorHex,
+                                          ) ??
+                                          theme.colorScheme.primaryContainer,
+                                      child: Icon(
+                                        VaultCardStyle.iconByName(
+                                              item.payload.iconName,
+                                            ) ??
+                                            item.type.icon,
+                                        color: item.payload.colorHex != null
+                                            ? Colors.white
+                                            : theme.colorScheme
+                                                .onPrimaryContainer,
+                                      ),
+                                    ),
+                              title: Text(
+                                item.payload.title.isEmpty
+                                    ? '未命名条目'
+                                    : item.payload.title,
+                                softWrap: true,
+                                maxLines: 3,
+                                style: const TextStyle(
+                                  fontWeight: FontWeight.w500,
+                                ),
+                              ),
+                              subtitle: Text(
+                                item.payload.username.isNotEmpty
+                                    ? item.payload.username
+                                    : (item.payload.tags.isNotEmpty
+                                        ? item.payload.tags.join(' · ')
+                                        : item.type.labelZh),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                              trailing: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  if (item.payload.password.isNotEmpty && !isTrash)
+                                    IconButton(
+                                      tooltip: '复制密码',
+                                      visualDensity: VisualDensity.compact,
+                                      constraints: const BoxConstraints(
+                                        minWidth: 34,
+                                        minHeight: 34,
+                                      ),
+                                      icon: const Icon(Icons.copy_rounded, size: 19),
+                                      onPressed: () async {
+                                        final sec =
+                                            ref.read(androidSecurityProvider);
+                                        await sec.copySensitive(
+                                            item.payload.password);
+                                        if (context.mounted) {
+                                          ScaffoldMessenger.of(context)
+                                              .showSnackBar(
+                                            SnackBar(
+                                              content: Text(
+                                                  '密码 ${sec.copyFeedbackText}'),
+                                            ),
+                                          );
+                                        }
+                                      },
+                                    ),
+                                  IconButton(
+                                    tooltip: item.isFavorite ? '取消收藏' : '收藏',
+                                    visualDensity: VisualDensity.compact,
+                                    constraints: const BoxConstraints(
+                                      minWidth: 34,
+                                      minHeight: 34,
+                                    ),
+                                    icon: Icon(
+                                      item.isFavorite
+                                          ? Icons.star_rounded
+                                          : Icons.star_outline_rounded,
+                                      size: 19,
+                                      color: item.isFavorite
+                                          ? Colors.amber.shade700
+                                          : theme.colorScheme.outline,
+                                    ),
+                                    onPressed: () => ref
+                                        .read(vaultSessionProvider.notifier)
+                                        .toggleFavorite(item.id),
+                                  ),
+                                ],
+                              ),
+                              onTap: () {
+                                final isSplit =
+                                    MediaQuery.of(context).size.width >= 900;
+                                if (isSplit) {
+                                  setState(
+                                    () => _desktopSelectedItemId = item.id,
+                                  );
+                                } else {
+                                  Navigator.of(context).push(
+                                    MaterialPageRoute<void>(
+                                      builder: (_) =>
+                                          ItemDetailScreen(itemId: item.id),
+                                    ),
+                                  );
+                                }
+                              },
+                            ),
+                          );
+                        },
+                      ),
+              ),
+            ],
+          );
+
+          final isWideSplit = MediaQuery.of(context).size.width >= 900;
+          return Stack(
+            children: [
+              if (isWideSplit)
+                Row(
+                  children: [
+                    SizedBox(width: 380, child: listColumn),
+                    const VerticalDivider(width: 1, thickness: 0.6),
+                    Expanded(
+                      child: _desktopSelectedItemId != null &&
+                              filtered.any(
+                                (i) => i.id == _desktopSelectedItemId,
+                              )
+                          ? ItemDetailScreen(
+                              key: ValueKey(_desktopSelectedItemId),
+                              itemId: _desktopSelectedItemId!,
+                            )
+                          : Center(
+                              child: Text(
+                                '在左侧选择一个条目查看详情',
+                                style: theme.textTheme.bodyLarge?.copyWith(
+                                  color: theme.colorScheme.onSurfaceVariant,
+                                ),
+                              ),
+                            ),
+                    ),
+                  ],
+                )
+              else
+                listColumn,
+              if (_speedDialOpen)
+                Positioned.fill(
+                  child: GestureDetector(
+                    onTap: () => setState(() => _speedDialOpen = false),
+                    child: Container(
+                      color: Colors.black.withValues(alpha: 0.28),
+                    ),
+                  ),
+                ),
+            ],
+          );
+        },
+      ),
+      floatingActionButton: isTrash
+          ? null
+          : Padding(
+              padding: EdgeInsets.only(bottom: themeState.liquidGlass ? 82 : 0),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.end,
+                children: [
+                  if (_speedDialOpen) ...[
+                    _SpeedDialRow(
+                      label: '添加项目',
+                      icon: Icons.add_card_rounded,
+                      color: const Color(0xFF16A34A),
+                      onTap: _openTemplatePickerDialog,
+                    ),
+                    const SizedBox(height: 12),
+                    _SpeedDialRow(
+                      label: '添加备注',
+                      icon: Icons.note_add_rounded,
+                      color: const Color(0xFFCA8A04),
+                      onTap: _openQuickNote,
+                    ),
+                    const SizedBox(height: 14),
+                  ],
+                  FloatingActionButton(
+                    onPressed: () =>
+                        setState(() => _speedDialOpen = !_speedDialOpen),
+                    child: AnimatedRotation(
+                      duration: const Duration(milliseconds: 180),
+                      turns: _speedDialOpen ? 0.125 : 0,
+                      child: const Icon(Icons.add_rounded),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+    );
+  }
+}
+
+class _DrawerSectionHeader extends StatelessWidget {
+  const _DrawerSectionHeader(this.title, {this.color, this.onEdit});
+  final String title;
+  final Color? color;
+  final VoidCallback? onEdit;
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 8, 8, 4),
+      child: Row(
+        children: [
+          Expanded(
+            child: Text(
+              title,
+              style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                    fontWeight: FontWeight.bold,
+                    color:
+                        color ?? Theme.of(context).colorScheme.onSurfaceVariant,
+                  ),
+            ),
+          ),
+          if (onEdit != null)
+            IconButton(
+              tooltip: '编辑$title',
+              visualDensity: VisualDensity.compact,
+              constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
+              icon: const Icon(Icons.edit_outlined, size: 16),
+              onPressed: onEdit,
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+class _DrawerItem extends StatelessWidget {
+  const _DrawerItem({
+    required this.icon,
+    required this.label,
+    required this.count,
+    required this.selected,
+    required this.onTap,
+    this.iconColor,
+  });
+
+  final IconData icon;
+  final String label;
+  final int count;
+  final bool selected;
+  final VoidCallback onTap;
+  final Color? iconColor;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return ListTile(
+      dense: true,
+      selected: selected,
+      leading: Icon(
+        icon,
+        size: 20,
+        color: selected ? theme.colorScheme.primary : iconColor,
+      ),
+      title: Text(label),
+      trailing: Text(
+        '$count',
+        style: theme.textTheme.bodySmall?.copyWith(
+          color: selected
+              ? theme.colorScheme.primary
+              : theme.colorScheme.onSurfaceVariant,
+        ),
+      ),
+      onTap: onTap,
+    );
+  }
+}
+
+class _SpeedDialRow extends StatelessWidget {
+  const _SpeedDialRow({
+    required this.label,
+    required this.icon,
+    required this.color,
+    required this.onTap,
+  });
+
+  final String label;
+  final IconData icon;
+  final Color color;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Material(
+          elevation: 2,
+          borderRadius: BorderRadius.circular(8),
+          color: Theme.of(context).colorScheme.inverseSurface,
+          child: InkWell(
+            borderRadius: BorderRadius.circular(8),
+            onTap: onTap,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+              child: Text(
+                label,
+                style: TextStyle(
+                  color: Theme.of(context).colorScheme.onInverseSurface,
+                  fontSize: 13,
+                  fontWeight: FontWeight.w500,
+                ),
+              ),
+            ),
+          ),
+        ),
+        const SizedBox(width: 10),
+        FloatingActionButton.small(
+          heroTag: 'sd_$label',
+          backgroundColor: color,
+          foregroundColor: Colors.white,
+          onPressed: onTap,
+          child: Icon(icon),
+        ),
+      ],
+    );
+  }
+}

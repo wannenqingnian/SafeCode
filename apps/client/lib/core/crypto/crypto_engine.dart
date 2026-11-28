@@ -1,0 +1,454 @@
+import 'dart:convert';
+import 'dart:isolate';
+import 'dart:math';
+import 'dart:typed_data';
+
+import 'package:cryptography/cryptography.dart' as crypto;
+
+import 'crypto_models.dart';
+import 'rust_argon2_ffi.dart';
+
+/// 用户长期身份密钥对（X25519 用于共享加密，Ed25519 用于签名）。
+/// 注册时生成，为后续共享保险库预留，避免以后迁移密钥结构。
+class IdentityKeyPair {
+  IdentityKeyPair({
+    required this.x25519PrivateKey,
+    required this.x25519PublicKey,
+    required this.ed25519Seed,
+    required this.ed25519PublicKey,
+  });
+
+  final Uint8List x25519PrivateKey;
+  final Uint8List x25519PublicKey;
+  final Uint8List ed25519Seed;
+  final Uint8List ed25519PublicKey;
+
+  void zeroize() {
+    x25519PrivateKey.fillRange(0, x25519PrivateKey.length, 0);
+    ed25519Seed.fillRange(0, ed25519Seed.length, 0);
+  }
+}
+
+/// 核心密码学引擎抽象接口。
+/// 当前由 [DartCryptoEngine] 实现；以后引入 Rust / libsodium 后只需新增实现类，业务层不变。
+abstract class CryptoEngine {
+  Uint8List generateRandomBytes(int length);
+
+  /// 两密钥派生（2SKD）：主密码 + 可选 128-bit Secret Key。
+  /// [secretKey] 为 null 表示未启用 Secret Key（本地阶段默认）。
+  Future<MasterKeyMaterial> deriveMasterKeyMaterial({
+    required String masterPassword,
+    required KdfParams params,
+    Uint8List? secretKey,
+    String accountId = '',
+    bool enforceMinParams = true,
+  });
+
+  Future<Uint8List> deriveRecoveryEncryptionKey(Uint8List recoveryKeyBytes);
+
+  Future<EncryptedBox> encrypt({
+    required Uint8List plaintext,
+    required Uint8List key,
+    Uint8List? aad,
+    AeadAlgorithm algorithm = AeadAlgorithm.xchacha20Poly1305,
+  });
+
+  Future<Uint8List> decrypt({
+    required EncryptedBox box,
+    required Uint8List key,
+    Uint8List? aad,
+  });
+
+  Future<EncryptedBox> wrapKey({
+    required Uint8List targetKey,
+    required Uint8List wrappingKey,
+    Uint8List? aad,
+  });
+
+  Future<Uint8List> unwrapKey({
+    required EncryptedBox wrappedKey,
+    required Uint8List wrappingKey,
+    Uint8List? aad,
+  });
+
+  Future<IdentityKeyPair> generateIdentityKeyPair();
+
+  Future<Uint8List> ed25519Sign({
+    required Uint8List seed,
+    required Uint8List message,
+  });
+
+  Future<bool> ed25519Verify({
+    required Uint8List publicKey,
+    required Uint8List message,
+    required Uint8List signature,
+  });
+
+  Future<Uint8List> sha256(Uint8List data);
+
+  String formatRecoveryKey(Uint8List raw32Bytes);
+  Uint8List parseRecoveryKey(String formatted);
+
+  void zeroize(List<int> bytes);
+}
+
+class DartCryptoEngine implements CryptoEngine {
+  DartCryptoEngine({Random? secureRandom})
+      : _random = secureRandom ?? Random.secure();
+
+  final Random _random;
+
+  static const secretKeyLength = 16;
+  static const _skInfo = 'safecode-v2-sk';
+  static const _masterInfo = 'safecode-v2-master';
+  static const _authInfo = 'safecode-v2-auth';
+  static const _mekInfo = 'safecode-v2-mek';
+  static const _recoveryInfo = 'safecode-v2-recovery';
+
+  static final _xchacha = crypto.Xchacha20.poly1305Aead();
+  static final _aesGcm = crypto.AesGcm.with256bits();
+  static final _hkdf = crypto.Hkdf(
+    hmac: crypto.Hmac.sha256(),
+    outputLength: 32,
+  );
+  static final _ed25519 = crypto.Ed25519();
+
+  @override
+  Uint8List generateRandomBytes(int length) {
+    final out = Uint8List(length);
+    for (var i = 0; i < length; i++) {
+      out[i] = _random.nextInt(256);
+    }
+    return out;
+  }
+
+  @override
+  Future<MasterKeyMaterial> deriveMasterKeyMaterial({
+    required String masterPassword,
+    required KdfParams params,
+    Uint8List? secretKey,
+    String accountId = '',
+    bool enforceMinParams = true,
+  }) async {
+    if (enforceMinParams &&
+        (params.memoryKiB < KdfParams.minProductionMemoryKiB ||
+            params.iterations < KdfParams.minProductionIterations ||
+            params.salt.length < 16)) {
+      throw const SafeCodeCryptoException(
+        CryptoErrorCode.weakKdfParams,
+        'Argon2id 参数低于安全下限',
+      );
+    }
+    if (secretKey != null && secretKey.length != secretKeyLength) {
+      throw const SafeCodeCryptoException(
+        CryptoErrorCode.invalidKeyLength,
+        'Secret Key 必须为 16 字节',
+      );
+    }
+
+    final passwordBytes = Uint8List.fromList(utf8.encode(masterPassword));
+    Uint8List? kPw;
+    Uint8List? kSk;
+    Uint8List? combined;
+    Uint8List? kMaster;
+    try {
+      // Argon2id 在后台 Isolate 中执行，避免阻塞 UI 线程
+      kPw = await _argon2idInBackground(passwordBytes, params);
+      kSk = secretKey == null
+          ? Uint8List(32)
+          : await _hkdfBytes(
+              secretKey,
+              salt: utf8.encode(accountId),
+              info: _skInfo,
+            );
+      combined = Uint8List(32);
+      for (var i = 0; i < 32; i++) {
+        combined[i] = kPw[i] ^ kSk[i];
+      }
+      kMaster = await _hkdfBytes(combined, info: _masterInfo);
+
+      return MasterKeyMaterial(
+        authKey: await _hkdfBytes(kMaster, info: _authInfo),
+        masterEncryptionKey: await _hkdfBytes(kMaster, info: _mekInfo),
+      );
+    } finally {
+      zeroize(passwordBytes);
+      for (final b in [kPw, kSk, combined, kMaster]) {
+        if (b != null) zeroize(b);
+      }
+    }
+  }
+
+  static Future<Uint8List> _argon2idInBackground(
+    Uint8List password,
+    KdfParams params,
+  ) {
+    final pw = Uint8List.fromList(password);
+    final salt = Uint8List.fromList(params.salt);
+    final memory = params.memoryKiB;
+    final iterations = params.iterations;
+    final parallelism = params.parallelism;
+    return Isolate.run(() async {
+      try {
+        final nativeOut = RustArgon2Ffi.tryDerive(
+          passwordBytes: pw,
+          salt: salt,
+          memoryKiB: memory,
+          iterations: iterations,
+          parallelism: parallelism,
+          outLen: 32,
+        );
+        if (nativeOut != null) {
+          return nativeOut;
+        }
+        final argon2id = crypto.Argon2id(
+          memory: memory,
+          iterations: iterations,
+          parallelism: parallelism,
+          hashLength: 32,
+        );
+        final key = await argon2id.deriveKey(
+          secretKey: crypto.SecretKey(pw),
+          nonce: salt,
+        );
+        return Uint8List.fromList(await key.extractBytes());
+      } finally {
+        pw.fillRange(0, pw.length, 0);
+      }
+    });
+  }
+
+  Future<Uint8List> _hkdfBytes(
+    Uint8List ikm, {
+    List<int> salt = const [],
+    required String info,
+  }) async {
+    final derived = await _hkdf.deriveKey(
+      secretKey: crypto.SecretKey(ikm),
+      nonce: salt,
+      info: utf8.encode(info),
+    );
+    return Uint8List.fromList(await derived.extractBytes());
+  }
+
+  @override
+  Future<Uint8List> deriveRecoveryEncryptionKey(
+    Uint8List recoveryKeyBytes,
+  ) async {
+    if (recoveryKeyBytes.length != 32) {
+      throw const SafeCodeCryptoException(
+        CryptoErrorCode.invalidKeyLength,
+        '恢复密钥必须为 32 字节',
+      );
+    }
+    return _hkdfBytes(recoveryKeyBytes, info: _recoveryInfo);
+  }
+
+  @override
+  Future<EncryptedBox> encrypt({
+    required Uint8List plaintext,
+    required Uint8List key,
+    Uint8List? aad,
+    AeadAlgorithm algorithm = AeadAlgorithm.xchacha20Poly1305,
+  }) async {
+    _assertKeyLength(key);
+    final cipher = _cipherFor(algorithm);
+    final nonceLength = algorithm == AeadAlgorithm.xchacha20Poly1305 ? 24 : 12;
+    final nonce = generateRandomBytes(nonceLength);
+
+    final secretBox = await cipher.encrypt(
+      plaintext,
+      secretKey: crypto.SecretKey(key),
+      nonce: nonce,
+      aad: aad ?? const [],
+    );
+
+    return EncryptedBox(
+      algorithm: algorithm,
+      nonce: Uint8List.fromList(secretBox.nonce),
+      ciphertext: Uint8List.fromList(secretBox.cipherText),
+      mac: Uint8List.fromList(secretBox.mac.bytes),
+    );
+  }
+
+  @override
+  Future<Uint8List> decrypt({
+    required EncryptedBox box,
+    required Uint8List key,
+    Uint8List? aad,
+  }) async {
+    _assertKeyLength(key);
+    final cipher = _cipherFor(box.algorithm);
+    final secretBox = crypto.SecretBox(
+      box.ciphertext,
+      nonce: box.nonce,
+      mac: crypto.Mac(box.mac),
+    );
+    try {
+      final plaintext = await cipher.decrypt(
+        secretBox,
+        secretKey: crypto.SecretKey(key),
+        aad: aad ?? const [],
+      );
+      return Uint8List.fromList(plaintext);
+    } on crypto.SecretBoxAuthenticationError {
+      throw const SafeCodeCryptoException(
+        CryptoErrorCode.authenticationFailed,
+        '密文认证失败：密钥错误、AAD 不匹配或数据已被篡改',
+      );
+    }
+  }
+
+  @override
+  Future<EncryptedBox> wrapKey({
+    required Uint8List targetKey,
+    required Uint8List wrappingKey,
+    Uint8List? aad,
+  }) {
+    _assertKeyLength(targetKey);
+    return encrypt(plaintext: targetKey, key: wrappingKey, aad: aad);
+  }
+
+  @override
+  Future<Uint8List> unwrapKey({
+    required EncryptedBox wrappedKey,
+    required Uint8List wrappingKey,
+    Uint8List? aad,
+  }) async {
+    final unwrapped = await decrypt(box: wrappedKey, key: wrappingKey, aad: aad);
+    _assertKeyLength(unwrapped);
+    return unwrapped;
+  }
+
+  @override
+  Future<IdentityKeyPair> generateIdentityKeyPair() async {
+    final xKeyPair = await crypto.X25519().newKeyPair();
+    final edKeyPair = await _ed25519.newKeyPair();
+    return IdentityKeyPair(
+      x25519PrivateKey:
+          Uint8List.fromList(await xKeyPair.extractPrivateKeyBytes()),
+      x25519PublicKey:
+          Uint8List.fromList((await xKeyPair.extractPublicKey()).bytes),
+      ed25519Seed: Uint8List.fromList(await edKeyPair.extractPrivateKeyBytes()),
+      ed25519PublicKey:
+          Uint8List.fromList((await edKeyPair.extractPublicKey()).bytes),
+    );
+  }
+
+  @override
+  Future<Uint8List> ed25519Sign({
+    required Uint8List seed,
+    required Uint8List message,
+  }) async {
+    final keyPair = await _ed25519.newKeyPairFromSeed(seed);
+    final signature = await _ed25519.sign(message, keyPair: keyPair);
+    return Uint8List.fromList(signature.bytes);
+  }
+
+  @override
+  Future<bool> ed25519Verify({
+    required Uint8List publicKey,
+    required Uint8List message,
+    required Uint8List signature,
+  }) {
+    return _ed25519.verify(
+      message,
+      signature: crypto.Signature(
+        signature,
+        publicKey: crypto.SimplePublicKey(
+          publicKey,
+          type: crypto.KeyPairType.ed25519,
+        ),
+      ),
+    );
+  }
+
+  @override
+  Future<Uint8List> sha256(Uint8List data) async {
+    final digest = await crypto.Sha256().hash(data);
+    return Uint8List.fromList(digest.bytes);
+  }
+
+  static const _base32Alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
+
+  @override
+  String formatRecoveryKey(Uint8List raw32Bytes) {
+    _assertKeyLength(raw32Bytes);
+    final sb = StringBuffer();
+    var buffer = 0;
+    var bitsLeft = 0;
+    for (final byte in raw32Bytes) {
+      buffer = ((buffer << 8) | byte) & 0xFFFF;
+      bitsLeft += 8;
+      while (bitsLeft >= 5) {
+        bitsLeft -= 5;
+        sb.write(_base32Alphabet[(buffer >> bitsLeft) & 0x1F]);
+      }
+    }
+    if (bitsLeft > 0) {
+      sb.write(_base32Alphabet[(buffer << (5 - bitsLeft)) & 0x1F]);
+    }
+    final raw = sb.toString();
+    final chunks = <String>[];
+    for (var i = 0; i < raw.length; i += 4) {
+      chunks.add(raw.substring(i, min(i + 4, raw.length)));
+    }
+    return chunks.join('-');
+  }
+
+  @override
+  Uint8List parseRecoveryKey(String formatted) {
+    final cleaned = formatted.toUpperCase().replaceAll(RegExp(r'[\s\-]'), '');
+    final out = <int>[];
+    var buffer = 0;
+    var bitsLeft = 0;
+    for (var i = 0; i < cleaned.length; i++) {
+      final idx = _base32Alphabet.indexOf(cleaned[i]);
+      if (idx < 0) {
+        throw const SafeCodeCryptoException(
+          CryptoErrorCode.invalidFormat,
+          '恢复码包含非法字符',
+        );
+      }
+      buffer = ((buffer << 5) | idx) & 0xFFFF;
+      bitsLeft += 5;
+      if (bitsLeft >= 8) {
+        bitsLeft -= 8;
+        out.add((buffer >> bitsLeft) & 0xFF);
+      }
+    }
+    final result = Uint8List.fromList(out);
+    if (result.length != 32) {
+      throw const SafeCodeCryptoException(
+        CryptoErrorCode.invalidKeyLength,
+        '恢复码长度无效',
+      );
+    }
+    return result;
+  }
+
+  @override
+  void zeroize(List<int> bytes) {
+    for (var i = 0; i < bytes.length; i++) {
+      bytes[i] = 0;
+    }
+  }
+
+  crypto.Cipher _cipherFor(AeadAlgorithm algorithm) {
+    switch (algorithm) {
+      case AeadAlgorithm.xchacha20Poly1305:
+        return _xchacha;
+      case AeadAlgorithm.aes256Gcm:
+        return _aesGcm;
+    }
+  }
+
+  void _assertKeyLength(Uint8List key) {
+    if (key.length != 32) {
+      throw SafeCodeCryptoException(
+        CryptoErrorCode.invalidKeyLength,
+        '密钥长度必须为 32 字节，当前为 ${key.length} 字节',
+      );
+    }
+  }
+}

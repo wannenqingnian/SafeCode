@@ -1,0 +1,259 @@
+import 'dart:async';
+import 'dart:convert';
+
+import 'package:flutter/services.dart';
+
+class AutofillRequestInfo {
+  const AutofillRequestInfo({
+    required this.packageName,
+    required this.webDomain,
+  });
+
+  final String packageName;
+  final String webDomain;
+
+  bool get isValid => packageName.isNotEmpty || webDomain.isNotEmpty;
+}
+
+class InstalledAppInfo {
+  const InstalledAppInfo({
+    required this.label,
+    required this.packageName,
+    this.iconBytes,
+  });
+
+  final String label;
+  final String packageName;
+  final Uint8List? iconBytes;
+
+  String get displayValue => '$label ($packageName)';
+
+  /// 从 "微信 (com.tencent.mm)" 或 "com.tencent.mm" 中提取包名
+  static String extractPackageName(String raw) {
+    final trimmed = raw.trim();
+    final match = RegExp(r'\(([a-zA-Z0-9_]+(?:\.[a-zA-Z0-9_]+)+)\)\s*$')
+        .firstMatch(trimmed);
+    if (match != null) return match.group(1)!;
+    if (RegExp(r'^[a-zA-Z0-9_]+(?:\.[a-zA-Z0-9_]+)+$').hasMatch(trimmed)) {
+      return trimmed;
+    }
+    return '';
+  }
+
+  /// 从 "微信 (com.tencent.mm)" 中提取应用名称
+  static String extractLabel(String raw) {
+    final trimmed = raw.trim();
+    final match =
+        RegExp(r'^(.*?)\s*\([a-zA-Z0-9_]+(?:\.[a-zA-Z0-9_]+)+\)\s*$')
+            .firstMatch(trimmed);
+    if (match != null) return match.group(1)!.trim();
+    return trimmed;
+  }
+}
+
+/// Android 原生安全能力封装（防截屏、敏感剪贴板自动清除、Keystore 绑定生物识别、系统自动填充设置、已安装应用列表）
+class AndroidSecurityService {
+  static const _channel = MethodChannel('com.safecode.safecode/security');
+
+  Timer? _clipboardClearTimer;
+  List<InstalledAppInfo>? _cachedApps;
+  bool autoClearClipboard = true;
+  Duration defaultClearAfter = const Duration(seconds: 30);
+
+  String get copyFeedbackText => autoClearClipboard
+      ? '已复制，${defaultClearAfter.inSeconds} 秒后自动清除'
+      : '已复制';
+
+  Future<void> setScreenSecure(bool enabled) async {
+    try {
+      await _channel.invokeMethod<void>('setScreenSecure', {'enabled': enabled});
+    } on MissingPluginException {
+      // 非 Android 测试环境忽略
+    }
+  }
+
+  /// 复制敏感内容至剪贴板（Android 13+ 自动标记 EXTRA_IS_SENSITIVE，按开关决定是否定时清除）
+  Future<void> copySensitive(
+    String value, {
+    Duration? clearAfter,
+  }) async {
+    _clipboardClearTimer?.cancel();
+    try {
+      await _channel.invokeMethod<void>('copySensitive', {'text': value});
+    } on MissingPluginException {
+      await Clipboard.setData(ClipboardData(text: value));
+    }
+
+    if (autoClearClipboard) {
+      _clipboardClearTimer = Timer(clearAfter ?? defaultClearAfter, () async {
+        await clearClipboard();
+      });
+    }
+  }
+
+  Future<void> clearClipboard() async {
+    _clipboardClearTimer?.cancel();
+    try {
+      await _channel.invokeMethod<void>('clearClipboard');
+    } on MissingPluginException {
+      await Clipboard.setData(const ClipboardData(text: ''));
+    }
+  }
+
+  void cancelClipboardClearTimer() {
+    _clipboardClearTimer?.cancel();
+    _clipboardClearTimer = null;
+  }
+
+  Future<bool> isBiometricAvailable() async {
+    try {
+      return (await _channel.invokeMethod<bool>('isBiometricAvailable')) ?? false;
+    } on MissingPluginException {
+      return false;
+    }
+  }
+
+  Future<bool> isBiometricEnrolled() async {
+    try {
+      return (await _channel.invokeMethod<bool>('isBiometricEnrolled')) ?? false;
+    } on MissingPluginException {
+      return false;
+    }
+  }
+
+  Future<void> enrollBiometric(
+    Uint8List userKey, {
+    String mode = 'system',
+  }) async {
+    await _channel.invokeMethod<bool>(
+      'enrollBiometric',
+      {'userKey': base64Encode(userKey), 'mode': mode},
+    );
+  }
+
+  Future<String> getBiometricMode() async {
+    try {
+      return (await _channel.invokeMethod<String>('getBiometricMode')) ??
+          'system';
+    } on MissingPluginException {
+      return 'system';
+    }
+  }
+
+  Future<Uint8List> unlockWithBiometric() async {
+    final b64 = await _channel.invokeMethod<String>('unlockWithBiometric');
+    if (b64 == null || b64.isEmpty) {
+      throw PlatformException(code: 'BIO_EMPTY', message: '未返回解封密钥');
+    }
+    return Uint8List.fromList(base64Decode(b64));
+  }
+
+  Future<void> clearBiometric() async {
+    try {
+      await _channel.invokeMethod<void>('clearBiometric');
+    } on MissingPluginException {
+      // ignore
+    }
+  }
+
+  Future<void> openAutofillSettings() async {
+    try {
+      await _channel.invokeMethod<void>('openAutofillSettings');
+    } on MissingPluginException {
+      // ignore
+    }
+  }
+
+  Future<bool> openExternalUrl(String url) async {
+    try {
+      return (await _channel.invokeMethod<bool>('openExternalUrl', {'url': url})) ??
+          false;
+    } on MissingPluginException {
+      return false;
+    }
+  }
+
+  Future<List<InstalledAppInfo>> getInstalledApps({
+    bool forceRefresh = false,
+  }) async {
+    if (!forceRefresh && _cachedApps != null && _cachedApps!.isNotEmpty) {
+      return _cachedApps!;
+    }
+    try {
+      final raw = await _channel.invokeMethod<List<dynamic>>('getInstalledApps');
+      if (raw == null) return const [];
+      final apps = raw
+          .whereType<Map<dynamic, dynamic>>()
+          .map(
+            (m) => InstalledAppInfo(
+              label: (m['label'] ?? '').toString(),
+              packageName: (m['packageName'] ?? '').toString(),
+              iconBytes: m['icon'] is Uint8List ? m['icon'] as Uint8List : null,
+            ),
+          )
+          .where((a) => a.label.isNotEmpty && a.packageName.isNotEmpty)
+          .toList();
+      _cachedApps = apps;
+      return apps;
+    } on MissingPluginException {
+      return const [];
+    }
+  }
+
+  /// 按包名或展示字符串在已缓存应用列表中查找应用（含图标）
+  InstalledAppInfo? findCachedApp(String rawValue) {
+    final apps = _cachedApps;
+    if (apps == null || apps.isEmpty) return null;
+    final pkg = InstalledAppInfo.extractPackageName(rawValue);
+    if (pkg.isEmpty) return null;
+    for (final a in apps) {
+      if (a.packageName == pkg) return a;
+    }
+    return null;
+  }
+
+  Future<AutofillRequestInfo?> getPendingAutofillRequest() async {
+    try {
+      final raw = await _channel.invokeMethod<Map<dynamic, dynamic>>(
+        'getPendingAutofillRequest',
+      );
+      if (raw == null) return null;
+      final info = AutofillRequestInfo(
+        packageName: (raw['packageName'] ?? '').toString().trim(),
+        webDomain: (raw['webDomain'] ?? '').toString().trim(),
+      );
+      return info.isValid ? info : null;
+    } on MissingPluginException {
+      return null;
+    }
+  }
+
+  Future<bool> completeAutofill({
+    required String username,
+    required String password,
+    required String title,
+  }) async {
+    try {
+      return (await _channel.invokeMethod<bool>('completeAutofill', {
+            'username': username,
+            'password': password,
+            'title': title,
+          })) ??
+          false;
+    } on MissingPluginException {
+      return false;
+    }
+  }
+
+  Future<void> cancelAutofill() async {
+    try {
+      await _channel.invokeMethod<void>('cancelAutofill');
+    } on MissingPluginException {
+      // ignore
+    }
+  }
+
+  void dispose() {
+    _clipboardClearTimer?.cancel();
+  }
+}

@@ -1,0 +1,306 @@
+package com.safecode.safecode
+
+import android.app.Activity
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.drawable.Drawable
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.os.PersistableBundle
+import android.provider.Settings
+import android.service.autofill.Dataset
+import android.view.SurfaceView
+import android.view.View
+import android.view.ViewGroup
+import android.view.WindowManager
+import android.view.autofill.AutofillId
+import android.view.autofill.AutofillManager
+import android.view.autofill.AutofillValue
+import android.widget.RemoteViews
+import io.flutter.embedding.android.FlutterFragmentActivity
+import io.flutter.embedding.engine.FlutterEngine
+import io.flutter.plugin.common.MethodChannel
+import java.io.ByteArrayOutputStream
+
+class MainActivity : FlutterFragmentActivity() {
+    companion object {
+        private const val SECURITY_CHANNEL = "com.safecode.safecode/security"
+        private const val ACTION_AUTOFILL = "com.safecode.safecode.ACTION_AUTOFILL"
+        private const val WINDOW_PREFS = "safecode_window_prefs"
+        private const val PREF_SCREEN_SECURE = "screen_secure"
+    }
+
+    private lateinit var bioCrypto: BiometricCryptoManager
+    private var cachedInstalledApps: List<Map<String, Any?>>? = null
+    private var pendingAutofillPackage: String? = null
+    private var pendingAutofillDomain: String? = null
+    private var pendingUsernameId: AutofillId? = null
+    private var pendingPasswordId: AutofillId? = null
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        bioCrypto = BiometricCryptoManager(this)
+        captureAutofillIntent(intent)
+        val secure = getSharedPreferences(WINDOW_PREFS, Context.MODE_PRIVATE)
+            .getBoolean(PREF_SCREEN_SECURE, true)
+        applyScreenSecureFlag(secure)
+    }
+
+    private fun applyScreenSecureFlag(enabled: Boolean) {
+        getSharedPreferences(WINDOW_PREFS, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(PREF_SCREEN_SECURE, enabled)
+            .apply()
+        runOnUiThread {
+            if (enabled) {
+                window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+            } else {
+                window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+            }
+            updateSurfaceViewsSecure(window.decorView, enabled)
+            try {
+                if (window.decorView.isAttachedToWindow) {
+                    windowManager.updateViewLayout(window.decorView, window.attributes)
+                }
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    private fun updateSurfaceViewsSecure(view: View?, enabled: Boolean) {
+        if (view == null) return
+        if (view is SurfaceView) {
+            try {
+                view.setSecure(enabled)
+            } catch (_: Exception) {
+            }
+        }
+        if (view is ViewGroup) {
+            for (i in 0 until view.childCount) {
+                updateSurfaceViewsSecure(view.getChildAt(i), enabled)
+            }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        captureAutofillIntent(intent)
+    }
+
+    @Suppress("DEPRECATION")
+    private fun captureAutofillIntent(intent: Intent?) {
+        if (intent?.action != ACTION_AUTOFILL) return
+        pendingAutofillPackage = intent.getStringExtra("autofill_package_name")
+        pendingAutofillDomain = intent.getStringExtra("autofill_web_domain")
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            pendingUsernameId = intent.getParcelableExtra("autofill_username_id", AutofillId::class.java)
+            pendingPasswordId = intent.getParcelableExtra("autofill_password_id", AutofillId::class.java)
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            pendingUsernameId = intent.getParcelableExtra("autofill_username_id")
+            pendingPasswordId = intent.getParcelableExtra("autofill_password_id")
+        }
+    }
+
+    private fun clearPendingAutofill() {
+        pendingAutofillPackage = null
+        pendingAutofillDomain = null
+        pendingUsernameId = null
+        pendingPasswordId = null
+    }
+
+    override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
+        super.configureFlutterEngine(flutterEngine)
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, SECURITY_CHANNEL)
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "setScreenSecure" -> {
+                        val enabled = call.argument<Boolean>("enabled") ?: true
+                        applyScreenSecureFlag(enabled)
+                        result.success(null)
+                    }
+                    "copySensitive" -> {
+                        val text = call.argument<String>("text") ?: ""
+                        val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                        val clip = ClipData.newPlainText("SafeCode", text)
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                            clip.description.extras = PersistableBundle().apply {
+                                putBoolean("android.content.extra.IS_SENSITIVE", true)
+                            }
+                        }
+                        clipboard.setPrimaryClip(clip)
+                        result.success(null)
+                    }
+                    "clearClipboard" -> {
+                        val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                            clipboard.clearPrimaryClip()
+                        } else {
+                            clipboard.setPrimaryClip(ClipData.newPlainText("", ""))
+                        }
+                        result.success(null)
+                    }
+                    "isBiometricAvailable" -> result.success(bioCrypto.isAvailable())
+                    "isBiometricEnrolled" -> result.success(bioCrypto.isEnrolled())
+                    "clearBiometric" -> {
+                        bioCrypto.clear()
+                        result.success(null)
+                    }
+                    "enrollBiometric" -> {
+                        val userKeyB64 = call.argument<String>("userKey") ?: ""
+                        val mode = call.argument<String>("mode") ?: "system"
+                        bioCrypto.enroll(
+                            userKeyBase64 = userKeyB64,
+                            mode = mode,
+                            onSuccess = { result.success(true) },
+                            onError = { msg -> result.error("BIO_ENROLL_ERR", msg, null) }
+                        )
+                    }
+                    "getBiometricMode" -> result.success(bioCrypto.getEnrolledMode())
+                    "unlockWithBiometric" -> {
+                        bioCrypto.unlock(
+                            onSuccess = { keyB64 -> result.success(keyB64) },
+                            onError = { msg -> result.error("BIO_UNLOCK_ERR", msg, null) }
+                        )
+                    }
+                    "openAutofillSettings" -> {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                            val intent = Intent(Settings.ACTION_REQUEST_SET_AUTOFILL_SERVICE).apply {
+                                data = Uri.parse("package:$packageName")
+                            }
+                            startActivity(intent)
+                        }
+                        result.success(null)
+                    }
+                    "openExternalUrl" -> {
+                        val url = call.argument<String>("url") ?: ""
+                        if (url.isNotEmpty()) {
+                            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            }
+                            startActivity(intent)
+                        }
+                        result.success(true)
+                    }
+                    "getInstalledApps" -> {
+                        val force = call.argument<Boolean>("forceRefresh") ?: false
+                        val existing = cachedInstalledApps
+                        if (!force && existing != null) {
+                            result.success(existing)
+                            return@setMethodCallHandler
+                        }
+                        Thread {
+                            try {
+                                val pm = packageManager
+                                val mainIntent = Intent(Intent.ACTION_MAIN, null).apply {
+                                    addCategory(Intent.CATEGORY_LAUNCHER)
+                                }
+                                val resolved = pm.queryIntentActivities(mainIntent, 0)
+                                val seen = HashSet<String>()
+                                val apps = ArrayList<Map<String, Any?>>()
+                                for (ri in resolved) {
+                                    val pkg = ri.activityInfo?.packageName ?: continue
+                                    if (pkg == packageName || !seen.add(pkg)) continue
+                                    val label = ri.loadLabel(pm)?.toString()?.trim()
+                                    if (!label.isNullOrEmpty()) {
+                                        val iconBytes = try {
+                                            drawableToPngBytes(ri.loadIcon(pm), 72)
+                                        } catch (_: Exception) {
+                                            null
+                                        }
+                                        apps.add(
+                                            mapOf(
+                                                "label" to label,
+                                                "packageName" to pkg,
+                                                "icon" to iconBytes
+                                            )
+                                        )
+                                    }
+                                }
+                                apps.sortBy { (it["label"] as? String)?.lowercase() ?: "" }
+                                cachedInstalledApps = apps
+                                runOnUiThread { result.success(apps) }
+                            } catch (e: Exception) {
+                                runOnUiThread {
+                                    result.error("APP_LIST_ERR", e.message, null)
+                                }
+                            }
+                        }.start()
+                    }
+                    "getPendingAutofillRequest" -> {
+                        if (pendingUsernameId != null || pendingPasswordId != null) {
+                            result.success(
+                                mapOf(
+                                    "packageName" to (pendingAutofillPackage ?: ""),
+                                    "webDomain" to (pendingAutofillDomain ?: "")
+                                )
+                            )
+                        } else {
+                            result.success(null)
+                        }
+                    }
+                    "completeAutofill" -> {
+                        val username = call.argument<String>("username") ?: ""
+                        val password = call.argument<String>("password") ?: ""
+                        val title = call.argument<String>("title") ?: "SafeCode"
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+                            (pendingUsernameId != null || pendingPasswordId != null)
+                        ) {
+                            val presentation = RemoteViews(
+                                packageName,
+                                android.R.layout.simple_list_item_1
+                            ).apply {
+                                setTextViewText(android.R.id.text1, title)
+                            }
+                            val datasetBuilder = Dataset.Builder(presentation)
+                            pendingUsernameId?.let { id ->
+                                if (username.isNotEmpty()) {
+                                    datasetBuilder.setValue(id, AutofillValue.forText(username))
+                                }
+                            }
+                            pendingPasswordId?.let { id ->
+                                if (password.isNotEmpty()) {
+                                    datasetBuilder.setValue(id, AutofillValue.forText(password))
+                                }
+                            }
+                            val replyIntent = Intent().apply {
+                                putExtra(
+                                    AutofillManager.EXTRA_AUTHENTICATION_RESULT,
+                                    datasetBuilder.build()
+                                )
+                            }
+                            clearPendingAutofill()
+                            setResult(Activity.RESULT_OK, replyIntent)
+                            result.success(true)
+                            finish()
+                        } else {
+                            result.success(false)
+                        }
+                    }
+                    "cancelAutofill" -> {
+                        clearPendingAutofill()
+                        setResult(Activity.RESULT_CANCELED)
+                        result.success(null)
+                        finish()
+                    }
+                    else -> result.notImplemented()
+                }
+            }
+    }
+
+    private fun drawableToPngBytes(drawable: Drawable, sizePx: Int): ByteArray? {
+        val bitmap = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bitmap)
+        drawable.setBounds(0, 0, canvas.width, canvas.height)
+        drawable.draw(canvas)
+        val out = ByteArrayOutputStream()
+        bitmap.compress(Bitmap.CompressFormat.PNG, 80, out)
+        bitmap.recycle()
+        return out.toByteArray()
+    }
+}

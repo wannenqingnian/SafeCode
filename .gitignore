@@ -1,0 +1,38 @@
+# Flutter / Dart
+.dart_tool/
+.packages
+build/
+.flutter-plugins
+.flutter-plugins-dependencies
+*.iml
+*.ipr
+*.iws
+.idea/
+.vscode/
+
+# Android / Gradle
+**/.gradle/
+**/local.properties
+**/android/app/debug/
+**/android/app/profile/
+**/android/app/release/
+*.keystore
+*.jks
+*.apk
+*.aab
+
+# Rust (future cross-platform core)
+target/
+**/*.rs.bk
+
+# Environment & Secrets
+.env
+.env.*
+*.db
+*.db-wal
+*.db-shm
+*.bak
+
+# OS
+.DS_Store
+Thumbs.db

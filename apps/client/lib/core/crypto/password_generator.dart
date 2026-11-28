@@ -1,0 +1,239 @@
+import 'dart:math';
+
+enum PasswordStrengthLevel { veryWeak, weak, fair, strong, veryStrong }
+
+class PasswordStrengthResult {
+  const PasswordStrengthResult({
+    required this.score,
+    required this.entropyBits,
+    required this.level,
+    required this.feedback,
+  });
+
+  /// 0..100
+  final int score;
+  final double entropyBits;
+  final PasswordStrengthLevel level;
+  final List<String> feedback;
+}
+
+class PasswordGeneratorOptions {
+  const PasswordGeneratorOptions({
+    this.length = 20,
+    this.includeUppercase = true,
+    this.includeLowercase = true,
+    this.includeDigits = true,
+    this.includeSymbols = true,
+    this.excludeAmbiguous = true,
+  });
+
+  final int length;
+  final bool includeUppercase;
+  final bool includeLowercase;
+  final bool includeDigits;
+  final bool includeSymbols;
+  final bool excludeAmbiguous;
+
+  PasswordGeneratorOptions copyWith({
+    int? length,
+    bool? includeUppercase,
+    bool? includeLowercase,
+    bool? includeDigits,
+    bool? includeSymbols,
+    bool? excludeAmbiguous,
+  }) {
+    return PasswordGeneratorOptions(
+      length: length ?? this.length,
+      includeUppercase: includeUppercase ?? this.includeUppercase,
+      includeLowercase: includeLowercase ?? this.includeLowercase,
+      includeDigits: includeDigits ?? this.includeDigits,
+      includeSymbols: includeSymbols ?? this.includeSymbols,
+      excludeAmbiguous: excludeAmbiguous ?? this.excludeAmbiguous,
+    );
+  }
+}
+
+/// 密码学安全随机密码生成器（使用 Random.secure() CSPRNG + 无偏采样）
+class PasswordGenerator {
+  PasswordGenerator({Random? secureRandom})
+      : _random = secureRandom ?? Random.secure();
+
+  final Random _random;
+
+  static const _upper = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
+  static const _lower = 'abcdefghijklmnopqrstuvwxyz';
+  static const _digits = '0123456789';
+  static const _symbols = '!@#\$%^&*()-_=+[]{}|;:,.<>?';
+  static const _ambiguous = '0Ool1I|';
+
+  /// 内置可读口令词表（精选高区分度常用词）
+  static const List<String> _wordlist = [
+    'amber', 'anchor', 'apple', 'atlas', 'aurora', 'badge', 'bamboo', 'beacon',
+    'breeze', 'bridge', 'cactus', 'canyon', 'cedar', 'cipher', 'cloud', 'cobalt',
+    'comet', 'compass', 'coral', 'crater', 'crystal', 'cypress', 'delta', 'dolphin',
+    'dragon', 'ember', 'emerald', 'falcon', 'fjord', 'forest', 'galaxy', 'garden',
+    'glacier', 'granite', 'harbor', 'horizon', 'indigo', 'island', 'ivory', 'jasper',
+    'jungle', 'kernel', 'lagoon', 'lantern', 'laurel', 'legend', 'lemon', 'lotus',
+    'magnet', 'maple', 'marble', 'meadow', 'meteor', 'mirror', 'monarch', 'mountain',
+    'nebula', 'nectar', 'nickel', 'nimbus', 'oasis', 'obsidian', 'ocean', 'olive',
+    'onyx', 'oracle', 'orchid', 'osprey', 'oxygen', 'palace', 'panther', 'pebble',
+    'phoenix', 'planet', 'plasma', 'prism', 'pulsar', 'quartz', 'quiver', 'radium',
+    'raven', 'redwood', 'ripple', 'river', 'rocket', 'saffron', 'sapphire', 'saturn',
+    'scarlet', 'sequoia', 'shadow', 'shield', 'sierra', 'silver', 'solstice', 'sparrow',
+    'spectrum', 'sphinx', 'spiral', 'spruce', 'starlight', 'summit', 'sunrise', 'temple',
+    'thistle', 'thunder', 'timber', 'topaz', 'torrent', 'tundra', 'twilight', 'valley',
+    'velvet', 'verbena', 'vertex', 'violet', 'voyager', 'walnut', 'willow', 'winter',
+    'zenith', 'zephyr', 'zircon', 'acorn', 'agate', 'alder', 'alpine', 'aspen',
+  ];
+
+  String generatePassword(PasswordGeneratorOptions options) {
+    final len = options.length.clamp(4, 128);
+    final pools = <String>[];
+
+    String filter(String chars) {
+      if (!options.excludeAmbiguous) return chars;
+      return chars
+          .split('')
+          .where((c) => !_ambiguous.contains(c))
+          .join();
+    }
+
+    if (options.includeUppercase) pools.add(filter(_upper));
+    if (options.includeLowercase) pools.add(filter(_lower));
+    if (options.includeDigits) pools.add(filter(_digits));
+    if (options.includeSymbols) pools.add(filter(_symbols));
+
+    if (pools.isEmpty) {
+      pools.add(filter(_lower));
+      pools.add(filter(_digits));
+    }
+
+    final combined = pools.join();
+    final chars = <String>[];
+
+    // 保证每个选中的字符集至少出现 1 次
+    for (final pool in pools) {
+      if (chars.length < len && pool.isNotEmpty) {
+        chars.add(pool[_nextSecureInt(pool.length)]);
+      }
+    }
+    while (chars.length < len) {
+      chars.add(combined[_nextSecureInt(combined.length)]);
+    }
+
+    // Fisher-Yates 洗牌（使用 CSPRNG）
+    for (var i = chars.length - 1; i > 0; i--) {
+      final j = _nextSecureInt(i + 1);
+      final tmp = chars[i];
+      chars[i] = chars[j];
+      chars[j] = tmp;
+    }
+
+    return chars.join();
+  }
+
+  String generatePassphrase({
+    int wordCount = 5,
+    String separator = '-',
+    bool capitalize = true,
+    bool includeNumber = true,
+  }) {
+    final count = wordCount.clamp(3, 12);
+    final words = <String>[];
+    for (var i = 0; i < count; i++) {
+      var word = _wordlist[_nextSecureInt(_wordlist.length)];
+      if (capitalize) {
+        word = '${word[0].toUpperCase()}${word.substring(1)}';
+      }
+      words.add(word);
+    }
+    if (includeNumber) {
+      final numIdx = _nextSecureInt(words.length);
+      words[numIdx] = '${words[numIdx]}${_nextSecureInt(90) + 10}';
+    }
+    return words.join(separator);
+  }
+
+  String generatePin({int length = 6}) {
+    final len = length.clamp(4, 16);
+    final sb = StringBuffer();
+    for (var i = 0; i < len; i++) {
+      sb.write(_nextSecureInt(10));
+    }
+    return sb.toString();
+  }
+
+  PasswordStrengthResult evaluateStrength(String password) {
+    if (password.isEmpty) {
+      return const PasswordStrengthResult(
+        score: 0,
+        entropyBits: 0,
+        level: PasswordStrengthLevel.veryWeak,
+        feedback: ['请输入密码'],
+      );
+    }
+
+    var poolSize = 0;
+    final hasLower = RegExp(r'[a-z]').hasMatch(password);
+    final hasUpper = RegExp(r'[A-Z]').hasMatch(password);
+    final hasDigit = RegExp(r'[0-9]').hasMatch(password);
+    final hasSymbol = RegExp(r'[^a-zA-Z0-9]').hasMatch(password);
+
+    if (hasLower) poolSize += 26;
+    if (hasUpper) poolSize += 26;
+    if (hasDigit) poolSize += 10;
+    if (hasSymbol) poolSize += 32;
+
+    final rawEntropy =
+        poolSize > 0 ? password.length * (log(poolSize) / ln2) : 0.0;
+
+    // 惩罚重复字符与简单递增模式
+    final uniqueRatio = password.split('').toSet().length / password.length;
+    var adjustedEntropy = rawEntropy * (0.5 + 0.5 * uniqueRatio);
+
+    final feedback = <String>[];
+    if (password.length < 12) {
+      adjustedEntropy *= 0.75;
+      feedback.add('建议长度不少于 12 位');
+    }
+    if (!hasUpper || !hasLower) {
+      feedback.add('建议混合大小写字母');
+    }
+    if (!hasDigit) {
+      feedback.add('建议加入数字');
+    }
+    if (!hasSymbol && password.length < 16) {
+      feedback.add('建议加入特殊字符或增加长度');
+    }
+    if (RegExp(r'(.)\1{2,}').hasMatch(password)) {
+      adjustedEntropy *= 0.8;
+      feedback.add('避免连续重复字符');
+    }
+
+    final score = ((adjustedEntropy / 100.0) * 100).round().clamp(0, 100);
+    final PasswordStrengthLevel level;
+    if (score < 25) {
+      level = PasswordStrengthLevel.veryWeak;
+    } else if (score < 45) {
+      level = PasswordStrengthLevel.weak;
+    } else if (score < 65) {
+      level = PasswordStrengthLevel.fair;
+    } else if (score < 85) {
+      level = PasswordStrengthLevel.strong;
+    } else {
+      level = PasswordStrengthLevel.veryStrong;
+    }
+
+    return PasswordStrengthResult(
+      score: score,
+      entropyBits: double.parse(adjustedEntropy.toStringAsFixed(1)),
+      level: level,
+      feedback: feedback,
+    );
+  }
+
+  /// 拒绝采样，消除取模偏差
+  int _nextSecureInt(int max) {
+    return _random.nextInt(max);
+  }
+}

@@ -1,0 +1,1543 @@
+import 'dart:typed_data';
+
+import 'package:file_picker/file_picker.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:uuid/uuid.dart';
+
+import '../../core/crypto/password_generator.dart';
+import '../../core/crypto/totp_engine.dart';
+import '../../core/security/android_security_service.dart';
+import '../../core/state/vault_providers.dart';
+import '../../core/vault/card_templates.dart';
+import '../../core/vault/vault_models.dart';
+import 'totp_qr_scanner_screen.dart';
+
+class _EditableField {
+  _EditableField({
+    required this.id,
+    required this.label,
+    required this.fieldType,
+    String initialValue = '',
+  }) : controller = TextEditingController(text: initialValue);
+
+  final String id;
+  final String label;
+  final String fieldType;
+  final TextEditingController controller;
+  bool obscure = false;
+
+  void dispose() => controller.dispose();
+}
+
+enum _InlineGenMode { password, passphrase, pin }
+
+/// 轻量下划线风格动态字段卡片编辑器：
+/// - 密码字段：支持自定义样式的密码生成器弹窗 + 5 段强度条 + 历史密码查看/恢复
+/// - 账号/邮箱字段：支持一键选择最近使用的常用账号
+/// - 应用程序字段：直接读取手机已安装应用列表进行真实包名绑定
+class ItemEditorScreen extends ConsumerStatefulWidget {
+  const ItemEditorScreen({
+    super.key,
+    this.existingItem,
+    this.template,
+    this.initialType,
+  });
+
+  final VaultItem? existingItem;
+  final CardTemplate? template;
+  final VaultItemType? initialType;
+
+  @override
+  ConsumerState<ItemEditorScreen> createState() => _ItemEditorScreenState();
+}
+
+class _ItemEditorScreenState extends ConsumerState<ItemEditorScreen> {
+  static const _uuid = Uuid();
+
+  late VaultItemType _itemType;
+  late IconData _headerIcon;
+  String? _iconName;
+  String? _colorHex;
+  String? _folderId;
+  bool _isFavorite = false;
+  bool _saving = false;
+  bool _showHistoryPasswords = false;
+  String? _lastAutoAppTitle;
+
+  late final TextEditingController _titleController;
+  late final TextEditingController _notesController;
+  final List<_EditableField> _fields = [];
+  final List<String> _tags = [];
+
+  @override
+  void initState() {
+    super.initState();
+    _preloadInstalledApps();
+    final existing = widget.existingItem;
+    final tpl = widget.template;
+
+    if (existing != null) {
+      _itemType = existing.type;
+      _headerIcon = existing.type.icon;
+      _iconName = existing.payload.iconName;
+      _colorHex = existing.payload.colorHex;
+      _folderId = existing.folderId;
+      _isFavorite = existing.isFavorite;
+      _titleController = TextEditingController(text: existing.payload.title);
+      _notesController = TextEditingController(text: existing.payload.notes);
+      _tags.addAll(existing.payload.tags);
+      _hydrateFieldsFromPayload(existing.payload);
+    } else if (tpl != null) {
+      _itemType = tpl.itemType;
+      _headerIcon = tpl.icon;
+      _colorHex = tpl.defaultColorHex;
+      _titleController = TextEditingController();
+      _notesController = TextEditingController();
+      for (final f in tpl.fields) {
+        _fields.add(_EditableField(
+          id: _uuid.v4(),
+          label: f.label,
+          fieldType: f.fieldType,
+        ));
+      }
+    } else {
+      _itemType = widget.initialType ?? VaultItemType.websiteLogin;
+      _headerIcon = _itemType.icon;
+      _titleController = TextEditingController();
+      _notesController = TextEditingController();
+      final fallback = CardTemplate.builtins.firstWhere(
+        (t) => t.itemType == _itemType,
+        orElse: () => CardTemplate.builtins.first,
+      );
+      for (final f in fallback.fields) {
+        _fields.add(_EditableField(
+          id: _uuid.v4(),
+          label: f.label,
+          fieldType: f.fieldType,
+        ));
+      }
+    }
+  }
+
+  void _hydrateFieldsFromPayload(VaultItemPayload p) {
+    if (p.username.isNotEmpty) {
+      _fields.add(_EditableField(
+        id: _uuid.v4(),
+        label: '账号',
+        fieldType: 'login',
+        initialValue: p.username,
+      ));
+    }
+    if (p.password.isNotEmpty) {
+      _fields.add(_EditableField(
+        id: _uuid.v4(),
+        label: '密码',
+        fieldType: 'password',
+        initialValue: p.password,
+      ));
+    }
+    for (final url in p.urls) {
+      _fields.add(_EditableField(
+        id: _uuid.v4(),
+        label: '网址',
+        fieldType: 'url',
+        initialValue: url,
+      ));
+    }
+    if (p.email.isNotEmpty) {
+      _fields.add(_EditableField(
+        id: _uuid.v4(),
+        label: '电子邮件',
+        fieldType: 'email',
+        initialValue: p.email,
+      ));
+    }
+    if (p.phone.isNotEmpty) {
+      _fields.add(_EditableField(
+        id: _uuid.v4(),
+        label: '电话',
+        fieldType: 'phone',
+        initialValue: p.phone,
+      ));
+    }
+    if (p.totpUri.isNotEmpty) {
+      _fields.add(_EditableField(
+        id: _uuid.v4(),
+        label: '动态口令 (2FA)',
+        fieldType: 'totp',
+        initialValue: p.totpUri,
+      ));
+    }
+    for (final entry in p.extraFields.entries) {
+      _fields.add(_EditableField(
+        id: _uuid.v4(),
+        label: entry.key,
+        fieldType: 'text',
+        initialValue: entry.value,
+      ));
+    }
+    for (final cf in p.customFields) {
+      _fields.add(_EditableField(
+        id: cf.id.isEmpty ? _uuid.v4() : cf.id,
+        label: cf.label,
+        fieldType: cf.fieldType,
+        initialValue: cf.value,
+      ));
+    }
+  }
+
+  @override
+  void dispose() {
+    _titleController.dispose();
+    _notesController.dispose();
+    for (final f in _fields) {
+      f.dispose();
+    }
+    super.dispose();
+  }
+
+  Future<void> _preloadInstalledApps() async {
+    await ref.read(androidSecurityProvider).getInstalledApps();
+    if (mounted) setState(() {});
+  }
+
+  Future<void> _appendFieldOfType(FieldTypeSpec spec) async {
+    final newField = _EditableField(
+      id: _uuid.v4(),
+      label: spec.labelZh,
+      fieldType: spec.id,
+    );
+    setState(() => _fields.add(newField));
+    // 若添加的是「应用程序」字段，立即弹出手机已安装应用选择器
+    if (spec.id == 'app') {
+      await _openInstalledAppPicker(newField);
+    }
+  }
+
+  /// 扫描 2FA (TOTP) 二维码并自动填入密钥（以及可选的发行方/账号）
+  Future<void> _scanTotpQr(_EditableField field) async {
+    final scanned = await Navigator.of(context).push<String>(
+      MaterialPageRoute<String>(
+        builder: (_) => const TotpQrScannerScreen(),
+      ),
+    );
+    if (scanned == null || scanned.trim().isEmpty || !mounted) return;
+    final parsed = TotpConfig.tryParse(scanned);
+    setState(() {
+      field.controller.text = scanned.trim();
+      if (parsed != null) {
+        final issuer = parsed.issuer?.trim() ?? '';
+        if (issuer.isNotEmpty &&
+            (_titleController.text.trim().isEmpty ||
+                _titleController.text.trim() == _lastAutoAppTitle)) {
+          _titleController.text = issuer;
+          _lastAutoAppTitle = issuer;
+        }
+        final account = parsed.accountName?.trim() ?? '';
+        if (account.isNotEmpty) {
+          final loginField = _fields
+              .where((f) =>
+                  (f.fieldType == 'login' || f.fieldType == 'email') &&
+                  f.controller.text.trim().isEmpty)
+              .firstOrNull;
+          if (loginField != null) {
+            loginField.controller.text = account;
+          }
+        }
+      }
+    });
+  }
+
+  /// 自定义样式密码生成器底部面板（可自由改长度、大小写、数字、符号、口令、PIN）
+  Future<void> _openInlinePasswordGenerator(_EditableField field) async {
+    final generator = ref.read(passwordGeneratorProvider);
+    var mode = _InlineGenMode.password;
+    var options = const PasswordGeneratorOptions(length: 16);
+    var wordCount = 4;
+    var pinLength = 6;
+
+    String buildPwd() => switch (mode) {
+          _InlineGenMode.password => generator.generatePassword(options),
+          _InlineGenMode.passphrase =>
+            generator.generatePassphrase(wordCount: wordCount),
+          _InlineGenMode.pin => generator.generatePin(length: pinLength),
+        };
+
+    var preview = buildPwd();
+
+    final picked = await showModalBottomSheet<String>(
+      context: context,
+      isScrollControlled: true,
+      showDragHandle: true,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setSheetState) {
+          final strength = generator.evaluateStrength(preview);
+          return SafeArea(
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(20, 0, 20, 20),
+              child: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Text(
+                      '自定义生成密码',
+                      style: Theme.of(ctx).textTheme.titleMedium?.copyWith(
+                            fontWeight: FontWeight.bold,
+                          ),
+                    ),
+                    const SizedBox(height: 12),
+                    SegmentedButton<_InlineGenMode>(
+                      segments: const [
+                        ButtonSegment(
+                          value: _InlineGenMode.password,
+                          label: Text('随机密码'),
+                        ),
+                        ButtonSegment(
+                          value: _InlineGenMode.passphrase,
+                          label: Text('可读口令'),
+                        ),
+                        ButtonSegment(
+                          value: _InlineGenMode.pin,
+                          label: Text('PIN 码'),
+                        ),
+                      ],
+                      selected: {mode},
+                      onSelectionChanged: (s) {
+                        setSheetState(() {
+                          mode = s.first;
+                          preview = buildPwd();
+                        });
+                      },
+                    ),
+                    const SizedBox(height: 12),
+                    Container(
+                      padding: const EdgeInsets.all(14),
+                      decoration: BoxDecoration(
+                        color: Theme.of(ctx).colorScheme.surfaceContainerHighest,
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                      child: Column(
+                        children: [
+                          Row(
+                            children: [
+                              Expanded(
+                                child: SelectableText(
+                                  preview,
+                                  style: const TextStyle(
+                                    fontFamily: 'monospace',
+                                    fontSize: 18,
+                                    fontWeight: FontWeight.bold,
+                                  ),
+                                ),
+                              ),
+                              IconButton(
+                                tooltip: '换一个',
+                                icon: const Icon(Icons.refresh_rounded),
+                                onPressed: () =>
+                                    setSheetState(() => preview = buildPwd()),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 8),
+                          _FiveSegmentStrengthBar(score: strength.score),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    if (mode == _InlineGenMode.password) ...[
+                      Row(
+                        children: [
+                          Text('长度: ${options.length}'),
+                          Expanded(
+                            child: Slider(
+                              min: 6,
+                              max: 64,
+                              divisions: 58,
+                              value: options.length.toDouble(),
+                              onChanged: (v) => setSheetState(() {
+                                options = options.copyWith(length: v.round());
+                                preview = buildPwd();
+                              }),
+                            ),
+                          ),
+                        ],
+                      ),
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 4,
+                        children: [
+                          FilterChip(
+                            label: const Text('A-Z 大写'),
+                            selected: options.includeUppercase,
+                            onSelected: (v) => setSheetState(() {
+                              options = options.copyWith(includeUppercase: v);
+                              preview = buildPwd();
+                            }),
+                          ),
+                          FilterChip(
+                            label: const Text('a-z 小写'),
+                            selected: options.includeLowercase,
+                            onSelected: (v) => setSheetState(() {
+                              options = options.copyWith(includeLowercase: v);
+                              preview = buildPwd();
+                            }),
+                          ),
+                          FilterChip(
+                            label: const Text('0-9 数字'),
+                            selected: options.includeDigits,
+                            onSelected: (v) => setSheetState(() {
+                              options = options.copyWith(includeDigits: v);
+                              preview = buildPwd();
+                            }),
+                          ),
+                          FilterChip(
+                            label: const Text('!@# 符号'),
+                            selected: options.includeSymbols,
+                            onSelected: (v) => setSheetState(() {
+                              options = options.copyWith(includeSymbols: v);
+                              preview = buildPwd();
+                            }),
+                          ),
+                          FilterChip(
+                            label: const Text('排除易混淆'),
+                            selected: options.excludeAmbiguous,
+                            onSelected: (v) => setSheetState(() {
+                              options = options.copyWith(excludeAmbiguous: v);
+                              preview = buildPwd();
+                            }),
+                          ),
+                        ],
+                      ),
+                    ] else if (mode == _InlineGenMode.passphrase) ...[
+                      Row(
+                        children: [
+                          Text('词数: $wordCount'),
+                          Expanded(
+                            child: Slider(
+                              min: 3,
+                              max: 10,
+                              divisions: 7,
+                              value: wordCount.toDouble(),
+                              onChanged: (v) => setSheetState(() {
+                                wordCount = v.round();
+                                preview = buildPwd();
+                              }),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ] else ...[
+                      Row(
+                        children: [
+                          Text('PIN 位数: $pinLength'),
+                          Expanded(
+                            child: Slider(
+                              min: 4,
+                              max: 12,
+                              divisions: 8,
+                              value: pinLength.toDouble(),
+                              onChanged: (v) => setSheetState(() {
+                                pinLength = v.round();
+                                preview = buildPwd();
+                              }),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
+                    const SizedBox(height: 16),
+                    FilledButton(
+                      onPressed: () => Navigator.of(ctx).pop(preview),
+                      child: const Text('使用此密码'),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          );
+        },
+      ),
+    );
+
+    if (picked != null && mounted) {
+      setState(() => field.controller.text = picked);
+    }
+  }
+
+  /// 最近使用的账号/邮箱快速选择器
+  Future<void> _openRecentAccountsPicker(_EditableField field) async {
+    final items = ref.read(vaultSessionProvider).items
+        .where((i) => !i.isDeleted)
+        .toList()
+      ..sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
+
+    final recentAccounts = <String>[];
+    final seen = <String>{};
+    for (final item in items) {
+      for (final candidate in [item.payload.username, item.payload.email]) {
+        final v = candidate.trim();
+        if (v.isNotEmpty && seen.add(v)) {
+          recentAccounts.add(v);
+        }
+      }
+      if (recentAccounts.length >= 20) break;
+    }
+
+    if (recentAccounts.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('暂无最近使用过的账号记录')),
+      );
+      return;
+    }
+
+    final chosen = await showModalBottomSheet<String>(
+      context: context,
+      showDragHandle: true,
+      builder: (ctx) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const ListTile(
+              title: Text(
+                '选择最近使用的账号',
+                style: TextStyle(fontWeight: FontWeight.bold),
+              ),
+            ),
+            Flexible(
+              child: ListView.builder(
+                shrinkWrap: true,
+                itemCount: recentAccounts.length,
+                itemBuilder: (_, i) => ListTile(
+                  leading: const Icon(Icons.history_rounded, size: 20),
+                  title: Text(recentAccounts[i]),
+                  onTap: () => Navigator.of(ctx).pop(recentAccounts[i]),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+
+    if (chosen != null && mounted) {
+      setState(() => field.controller.text = chosen);
+    }
+  }
+
+  /// 手机已安装真实应用选择器（返回 应用名 + Android 包名）
+  Future<void> _openInstalledAppPicker(_EditableField field) async {
+    final apps = await ref.read(androidSecurityProvider).getInstalledApps();
+    if (!mounted) return;
+    if (apps.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('未获取到已安装应用列表，可手动输入应用包名')),
+      );
+      return;
+    }
+
+    var query = '';
+    final chosen = await showModalBottomSheet<InstalledAppInfo>(
+      context: context,
+      isScrollControlled: true,
+      showDragHandle: true,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setSheetState) {
+          final q = query.trim().toLowerCase();
+          final filtered = q.isEmpty
+              ? apps
+              : apps
+                  .where((a) =>
+                      a.label.toLowerCase().contains(q) ||
+                      a.packageName.toLowerCase().contains(q))
+                  .toList();
+          return DraggableScrollableSheet(
+            expand: false,
+            initialChildSize: 0.72,
+            minChildSize: 0.45,
+            maxChildSize: 0.92,
+            builder: (_, scrollCtrl) => Column(
+              children: [
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+                  child: TextField(
+                    autofocus: true,
+                    onChanged: (v) => setSheetState(() => query = v),
+                    decoration: const InputDecoration(
+                      prefixIcon: Icon(Icons.search_rounded),
+                      hintText: '搜索手机已安装应用名称或包名...',
+                      border: OutlineInputBorder(),
+                      isDense: true,
+                    ),
+                  ),
+                ),
+                Expanded(
+                  child: ListView.builder(
+                    controller: scrollCtrl,
+                    itemCount: filtered.length,
+                    itemBuilder: (_, i) {
+                      final app = filtered[i];
+                      return ListTile(
+                        leading: _AppIconThumb(iconBytes: app.iconBytes, size: 40),
+                        title: Text(
+                          app.label,
+                          style: const TextStyle(fontWeight: FontWeight.w600),
+                        ),
+                        subtitle: Text(
+                          app.packageName,
+                          style: const TextStyle(
+                            fontFamily: 'monospace',
+                            fontSize: 12,
+                          ),
+                        ),
+                        onTap: () => Navigator.of(ctx).pop(app),
+                      );
+                    },
+                  ),
+                ),
+              ],
+            ),
+          );
+        },
+      ),
+    );
+
+    if (chosen != null && mounted) {
+      setState(() {
+        field.controller.text = chosen.displayValue;
+        final currentTitle = _titleController.text.trim();
+        final defaultTplName = widget.template?.name.trim() ?? '';
+        if (currentTitle.isEmpty ||
+            currentTitle == _lastAutoAppTitle ||
+            (defaultTplName.isNotEmpty && currentTitle == defaultTplName)) {
+          _titleController.text = chosen.label;
+          _lastAutoAppTitle = chosen.label;
+        }
+      });
+    }
+  }
+
+  Future<void> _pickColorDialog() async {
+    var tempColor = _colorHex;
+    var tempIcon = _iconName;
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDlgState) {
+          final previewBg = VaultCardStyle.parseHex(tempColor) ??
+              Theme.of(ctx).colorScheme.primary;
+          final previewIcon =
+              VaultCardStyle.iconByName(tempIcon) ?? _headerIcon;
+          return AlertDialog(
+            title: Row(
+              children: [
+                CircleAvatar(
+                  radius: 18,
+                  backgroundColor: previewBg,
+                  child: Icon(previewIcon, color: Colors.white, size: 20),
+                ),
+                const SizedBox(width: 12),
+                const Text('选择图标与配色'),
+              ],
+            ),
+            content: SizedBox(
+              width: 340,
+              child: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      '卡片配色',
+                      style: Theme.of(ctx).textTheme.labelMedium,
+                    ),
+                    const SizedBox(height: 8),
+                    Wrap(
+                      spacing: 10,
+                      runSpacing: 10,
+                      children: [
+                        for (final c in VaultCardStyle.palette)
+                          GestureDetector(
+                            onTap: () => setDlgState(() => tempColor = c.hex),
+                            child: CircleAvatar(
+                              radius: 16,
+                              backgroundColor: VaultCardStyle.parseHex(c.hex),
+                              child: tempColor == c.hex
+                                  ? const Icon(
+                                      Icons.check,
+                                      color: Colors.white,
+                                      size: 16,
+                                    )
+                                  : null,
+                            ),
+                          ),
+                      ],
+                    ),
+                    const SizedBox(height: 16),
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        Text(
+                          '常用项目图标',
+                          style: Theme.of(ctx).textTheme.labelMedium,
+                        ),
+                        if (tempIcon != null)
+                          TextButton(
+                            style: TextButton.styleFrom(
+                              visualDensity: VisualDensity.compact,
+                            ),
+                            onPressed: () =>
+                                setDlgState(() => tempIcon = null),
+                            child: const Text('恢复默认'),
+                          ),
+                      ],
+                    ),
+                    const SizedBox(height: 6),
+                    GridView.builder(
+                      shrinkWrap: true,
+                      physics: const NeverScrollableScrollPhysics(),
+                      gridDelegate:
+                          const SliverGridDelegateWithFixedCrossAxisCount(
+                        crossAxisCount: 6,
+                        mainAxisSpacing: 8,
+                        crossAxisSpacing: 8,
+                      ),
+                      itemCount: VaultCardStyle.icons.length,
+                      itemBuilder: (_, idx) {
+                        final entry = VaultCardStyle.icons[idx];
+                        final selected = tempIcon == entry.id;
+                        return Tooltip(
+                          message: entry.label,
+                          child: InkWell(
+                            borderRadius: BorderRadius.circular(10),
+                            onTap: () =>
+                                setDlgState(() => tempIcon = entry.id),
+                            child: Container(
+                              decoration: BoxDecoration(
+                                color: selected
+                                    ? previewBg
+                                    : Theme.of(ctx)
+                                        .colorScheme
+                                        .surfaceContainerHighest,
+                                borderRadius: BorderRadius.circular(10),
+                              ),
+                              child: Icon(
+                                entry.icon,
+                                size: 22,
+                                color: selected
+                                    ? Colors.white
+                                    : Theme.of(ctx)
+                                        .colorScheme
+                                        .onSurfaceVariant,
+                              ),
+                            ),
+                          ),
+                        );
+                      },
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.of(ctx).pop(false),
+                child: const Text('取消'),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.of(ctx).pop(true),
+                child: const Text('确定'),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+    if (ok == true && mounted) {
+      setState(() {
+        _colorHex = tempColor;
+        _iconName = tempIcon;
+      });
+    }
+  }
+
+  Future<void> _pickFolderDialog() async {
+    final session = ref.read(vaultSessionProvider);
+    final repo = ref.read(vaultRepositoryProvider);
+    final folders = session.folders;
+
+    final picked = await showDialog<String?>(
+      context: context,
+      builder: (ctx) => SimpleDialog(
+        title: const Text('选择分类'),
+        children: [
+          ListTile(
+            leading: Icon(
+              _folderId == null
+                  ? Icons.radio_button_checked_rounded
+                  : Icons.radio_button_off_rounded,
+            ),
+            title: const Text('未分类'),
+            onTap: () => Navigator.of(ctx).pop(''),
+          ),
+          for (final f in folders)
+            ListTile(
+              leading: Icon(
+                _folderId == f.id
+                    ? Icons.radio_button_checked_rounded
+                    : Icons.radio_button_off_rounded,
+              ),
+              title: Text(f.name),
+              onTap: () => Navigator.of(ctx).pop(f.id),
+            ),
+          const Divider(),
+          ListTile(
+            leading: const Icon(Icons.create_new_folder_outlined),
+            title: const Text('新建分类...'),
+            onTap: () async {
+              final ctrl = TextEditingController();
+              final name = await showDialog<String>(
+                context: ctx,
+                builder: (c2) => AlertDialog(
+                  title: const Text('新建分类'),
+                  content: TextField(
+                    controller: ctrl,
+                    autofocus: true,
+                    decoration: const InputDecoration(
+                      labelText: '分类名称',
+                      border: OutlineInputBorder(),
+                    ),
+                  ),
+                  actions: [
+                    TextButton(
+                      onPressed: () => Navigator.of(c2).pop(),
+                      child: const Text('取消'),
+                    ),
+                    FilledButton(
+                      onPressed: () => Navigator.of(c2).pop(ctrl.text.trim()),
+                      child: const Text('创建'),
+                    ),
+                  ],
+                ),
+              );
+              ctrl.dispose();
+              if (name != null &&
+                  name.isNotEmpty &&
+                  session.vaults.isNotEmpty) {
+                final created = await repo.createFolder(
+                  vaultId: session.activeVaultId ?? session.vaults.first.id,
+                  name: name,
+                );
+                ref.read(vaultSessionProvider.notifier).refreshAll();
+                if (ctx.mounted) Navigator.of(ctx).pop(created.id);
+              }
+            },
+          ),
+        ],
+      ),
+    );
+
+    if (picked != null && mounted) {
+      setState(() => _folderId = picked.isEmpty ? null : picked);
+    }
+  }
+
+  Future<void> _editTagsDialog() async {
+    final ctrl = TextEditingController(text: _tags.join(', '));
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('管理标签'),
+        content: TextField(
+          controller: ctrl,
+          autofocus: true,
+          decoration: const InputDecoration(
+            labelText: '标签（多个用逗号分隔）',
+            hintText: '如 工作, 常用, 金融',
+            border: OutlineInputBorder(),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text('确定'),
+          ),
+        ],
+      ),
+    );
+    if (ok == true) {
+      setState(() {
+        _tags
+          ..clear()
+          ..addAll(
+            ctrl.text
+                .split(RegExp(r'[,，]'))
+                .map((e) => e.trim())
+                .where((e) => e.isNotEmpty)
+                .toSet(),
+          );
+      });
+    }
+    ctrl.dispose();
+  }
+
+  Future<void> _attachFile({required bool isImage}) async {
+    final existing = widget.existingItem;
+    if (existing == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('请先点击左上角 ✓ 保存卡片，再添加加密附件')),
+      );
+      return;
+    }
+    final files = await FilePicker.pickFiles(
+      type: isImage ? FileType.image : FileType.any,
+    );
+    if (files.isEmpty) return;
+    final file = files.first;
+    final bytes = await file.readAsBytes();
+    await ref.read(vaultRepositoryProvider).addAttachment(
+          itemId: existing.id,
+          fileName: file.name,
+          plaintextBytes: bytes,
+          mimeType: isImage ? 'image/png' : 'application/octet-stream',
+        );
+    ref.read(vaultSessionProvider.notifier).refreshAll();
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('已加密添加：${file.name}')),
+      );
+    }
+  }
+
+  Future<void> _save() async {
+    final title = _titleController.text.trim();
+    if (title.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('请填写卡片标题')),
+      );
+      return;
+    }
+
+    setState(() => _saving = true);
+
+    String username = '';
+    String password = '';
+    String email = '';
+    String phone = '';
+    String totpUri = '';
+    final urls = <String>[];
+    final customFields = <CustomField>[];
+
+    for (final f in _fields) {
+      final val = f.controller.text.trim();
+      if (val.isEmpty) continue;
+      final spec = FieldTypeSpec.byId(f.fieldType);
+
+      if (f.fieldType == 'login' && username.isEmpty) {
+        username = val;
+      } else if (f.fieldType == 'password' && password.isEmpty) {
+        password = f.controller.text;
+      } else if (f.fieldType == 'url') {
+        urls.add(val);
+      } else if (f.fieldType == 'email' && email.isEmpty) {
+        email = val;
+      } else if (f.fieldType == 'phone' && phone.isEmpty) {
+        phone = val;
+      } else if (f.fieldType == 'totp' && totpUri.isEmpty) {
+        totpUri = val;
+      } else {
+        customFields.add(CustomField(
+          id: f.id,
+          label: f.label,
+          value: f.fieldType == 'password' ? f.controller.text : val,
+          isProtected: spec.isSensitive,
+          fieldType: f.fieldType,
+        ));
+      }
+    }
+
+    final payload = VaultItemPayload(
+      title: title,
+      username: username,
+      password: password,
+      urls: urls,
+      email: email,
+      phone: phone,
+      totpUri: totpUri,
+      tags: List<String>.from(_tags),
+      notes: _notesController.text,
+      customFields: customFields,
+      passwordHistory: widget.existingItem?.payload.passwordHistory ?? const [],
+      attachments: widget.existingItem?.payload.attachments ?? const [],
+      colorHex: _colorHex,
+      iconName: _iconName,
+      importSourceId: widget.existingItem?.payload.importSourceId,
+    );
+
+    final notifier = ref.read(vaultSessionProvider.notifier);
+    if (widget.existingItem == null) {
+      await notifier.createItem(
+        type: _itemType,
+        payload: payload,
+        isFavorite: _isFavorite,
+        folderId: _folderId,
+      );
+    } else {
+      await notifier.updateItem(
+        widget.existingItem!.copyWith(
+          type: _itemType,
+          payload: payload,
+          isFavorite: _isFavorite,
+          folderId: _folderId,
+          clearFolderId: _folderId == null,
+        ),
+      );
+    }
+
+    if (mounted) Navigator.of(context).pop();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final generator = ref.watch(passwordGeneratorProvider);
+    final theme = Theme.of(context);
+    final accent = VaultCardStyle.parseHex(_colorHex) ?? theme.colorScheme.primary;
+    final history = widget.existingItem?.payload.passwordHistory ?? const [];
+
+    return Scaffold(
+      appBar: AppBar(
+        leading: IconButton(
+          tooltip: '保存',
+          icon: _saving
+              ? const SizedBox(
+                  width: 20,
+                  height: 20,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                )
+              : const Icon(Icons.check_rounded),
+          onPressed: _saving ? null : _save,
+        ),
+        title: Text(
+          widget.existingItem != null
+              ? '编辑卡片'
+              : (widget.template?.name ?? _itemType.labelZh),
+          style: const TextStyle(fontSize: 17),
+        ),
+        actions: [
+          IconButton(
+            tooltip: '分类',
+            icon: Icon(
+              _folderId != null
+                  ? Icons.folder_rounded
+                  : Icons.folder_outlined,
+            ),
+            onPressed: _pickFolderDialog,
+          ),
+          IconButton(
+            tooltip: '标签',
+            icon: const Icon(Icons.label_outline_rounded),
+            onPressed: _editTagsDialog,
+          ),
+          IconButton(
+            tooltip: _isFavorite ? '取消收藏' : '收藏',
+            icon: Icon(
+              _isFavorite ? Icons.star_rounded : Icons.star_outline_rounded,
+              color: _isFavorite ? Colors.amber.shade700 : null,
+            ),
+            onPressed: () => setState(() => _isFavorite = !_isFavorite),
+          ),
+          IconButton(
+            tooltip: '放弃返回',
+            icon: const Icon(Icons.close_rounded),
+            onPressed: () => Navigator.of(context).pop(),
+          ),
+        ],
+      ),
+      body: ListView(
+        padding: const EdgeInsets.fromLTRB(20, 12, 20, 40),
+        children: [
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.center,
+            children: [
+              Expanded(
+                child: TextField(
+                  controller: _titleController,
+                  style: theme.textTheme.titleLarge,
+                  decoration: const InputDecoration(
+                    labelText: '标题',
+                    hintText: '输入卡片名称',
+                    border: UnderlineInputBorder(),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 14),
+              GestureDetector(
+                onTap: _pickColorDialog,
+                child: CircleAvatar(
+                  radius: 24,
+                  backgroundColor: accent,
+                  child: Icon(
+                    VaultCardStyle.iconByName(_iconName) ?? _headerIcon,
+                    color: Colors.white,
+                    size: 24,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          if (_tags.isNotEmpty || _folderId != null) ...[
+            const SizedBox(height: 10),
+            Wrap(
+              spacing: 6,
+              children: [
+                if (_folderId != null)
+                  InputChip(
+                    avatar: const Icon(Icons.folder_outlined, size: 16),
+                    label: Text(
+                      ref
+                              .watch(vaultSessionProvider)
+                              .folders
+                              .where((f) => f.id == _folderId)
+                              .firstOrNull
+                              ?.name ??
+                          '已分类',
+                      style: const TextStyle(fontSize: 12),
+                    ),
+                    visualDensity: VisualDensity.compact,
+                    onPressed: _pickFolderDialog,
+                    onDeleted: () => setState(() => _folderId = null),
+                  ),
+                ..._tags.map(
+                  (t) => Chip(
+                    label: Text(t, style: const TextStyle(fontSize: 12)),
+                    visualDensity: VisualDensity.compact,
+                    onDeleted: () => setState(() => _tags.remove(t)),
+                  ),
+                ),
+              ],
+            ),
+          ],
+          const SizedBox(height: 16),
+
+          // 动态下划线字段列表
+          for (var i = 0; i < _fields.length; i++) ...[
+            _buildDynamicFieldRow(_fields[i], i, generator, theme),
+            const SizedBox(height: 14),
+          ],
+
+          // 居中按钮：添加其它条目（13 种字段类型，点选即刻插入）
+          Center(
+            child: PopupMenuButton<FieldTypeSpec>(
+              onSelected: _appendFieldOfType,
+              itemBuilder: (ctx) => FieldTypeSpec.all
+                  .map(
+                    (spec) => PopupMenuItem<FieldTypeSpec>(
+                      value: spec,
+                      child: Row(
+                        children: [
+                          Icon(spec.icon, size: 18),
+                          const SizedBox(width: 10),
+                          Text(spec.labelZh),
+                        ],
+                      ),
+                    ),
+                  )
+                  .toList(),
+              child: Container(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 20, vertical: 10),
+                decoration: BoxDecoration(
+                  color: theme.colorScheme.surfaceContainerHighest,
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(Icons.add_rounded,
+                        size: 18, color: theme.colorScheme.onSurfaceVariant),
+                    const SizedBox(width: 6),
+                    Text(
+                      '添加其它条目',
+                      style: TextStyle(
+                        color: theme.colorScheme.onSurfaceVariant,
+                        fontWeight: FontWeight.w500,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+
+          // 历史密码直接展示在编辑页（支持查看、复制、一键恢复）
+          if (history.isNotEmpty) ...[
+            const SizedBox(height: 18),
+            Card(
+              elevation: 0,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(12),
+                side: BorderSide(color: theme.colorScheme.outlineVariant),
+              ),
+              child: ExpansionTile(
+                leading: const Icon(Icons.history_rounded, size: 20),
+                title: Text('历史密码 (${history.length})'),
+                trailing: IconButton(
+                  tooltip: _showHistoryPasswords ? '隐藏' : '显示',
+                  icon: Icon(
+                    _showHistoryPasswords
+                        ? Icons.visibility_off_rounded
+                        : Icons.visibility_rounded,
+                    size: 18,
+                  ),
+                  onPressed: () => setState(
+                    () => _showHistoryPasswords = !_showHistoryPasswords,
+                  ),
+                ),
+                children: [
+                  for (final h in history)
+                    ListTile(
+                      dense: true,
+                      title: Text(
+                        _showHistoryPasswords ? h.password : '••••••••••••',
+                        style: const TextStyle(fontFamily: 'monospace'),
+                      ),
+                      subtitle: Text(
+                        h.changedAt.toLocal().toString().substring(0, 19),
+                        style: theme.textTheme.bodySmall,
+                      ),
+                      trailing: TextButton(
+                        onPressed: () {
+                          final pwdField = _fields
+                              .where((f) => f.fieldType == 'password')
+                              .firstOrNull;
+                          if (pwdField != null) {
+                            setState(() => pwdField.controller.text = h.password);
+                          }
+                        },
+                        child: const Text('填入'),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          ],
+
+          const SizedBox(height: 20),
+
+          TextField(
+            controller: _notesController,
+            maxLines: 4,
+            minLines: 2,
+            decoration: const InputDecoration(
+              labelText: '笔记',
+              hintText: '输入备注或安全笔记...',
+              border: UnderlineInputBorder(),
+            ),
+          ),
+
+          const SizedBox(height: 20),
+
+          Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              FilledButton.tonalIcon(
+                onPressed: () => _attachFile(isImage: true),
+                icon: const Icon(Icons.image_outlined, size: 18),
+                label: const Text('附加图片'),
+              ),
+              const SizedBox(width: 12),
+              FilledButton.tonalIcon(
+                onPressed: () => _attachFile(isImage: false),
+                icon: const Icon(Icons.attach_file_rounded, size: 18),
+                label: const Text('附件'),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildDynamicFieldRow(
+    _EditableField field,
+    int index,
+    PasswordGenerator generator,
+    ThemeData theme,
+  ) {
+    final isPassword = field.fieldType == 'password';
+    final isLoginOrEmail =
+        field.fieldType == 'login' || field.fieldType == 'email';
+    final isApp = field.fieldType == 'app';
+    final isTotp = field.fieldType == 'totp';
+    final strength =
+        isPassword ? generator.evaluateStrength(field.controller.text) : null;
+    final totpParsed = isTotp && field.controller.text.trim().isNotEmpty
+        ? TotpConfig.tryParse(field.controller.text)
+        : null;
+
+    if (isApp && field.controller.text.trim().isNotEmpty) {
+      final raw = field.controller.text.trim();
+      final matched = ref.read(androidSecurityProvider).findCachedApp(raw);
+      final appName = matched?.label ?? InstalledAppInfo.extractLabel(raw);
+      final pkgName =
+          matched?.packageName ?? InstalledAppInfo.extractPackageName(raw);
+      return InkWell(
+        onTap: () => _openInstalledAppPicker(field),
+        borderRadius: BorderRadius.circular(8),
+        child: Container(
+          padding: const EdgeInsets.symmetric(vertical: 8),
+          decoration: BoxDecoration(
+            border: Border(
+              bottom: BorderSide(color: theme.colorScheme.outlineVariant),
+            ),
+          ),
+          child: Row(
+            children: [
+              _AppIconThumb(iconBytes: matched?.iconBytes, size: 38),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      field.label,
+                      style: theme.textTheme.labelSmall?.copyWith(
+                        color: theme.colorScheme.onSurfaceVariant,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      appName.isNotEmpty ? appName : raw,
+                      style: theme.textTheme.bodyLarge?.copyWith(
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    if (pkgName.isNotEmpty)
+                      Text(
+                        pkgName,
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          fontFamily: 'monospace',
+                          color: theme.colorScheme.onSurfaceVariant,
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+              IconButton(
+                tooltip: '更换应用',
+                icon: Icon(
+                  Icons.apps_rounded,
+                  size: 20,
+                  color: theme.colorScheme.primary,
+                ),
+                onPressed: () => _openInstalledAppPicker(field),
+              ),
+              IconButton(
+                tooltip: '删除此字段',
+                icon: Icon(
+                  Icons.close_rounded,
+                  size: 18,
+                  color: theme.colorScheme.outline,
+                ),
+                onPressed: () {
+                  setState(() {
+                    final removed = _fields.removeAt(index);
+                    removed.dispose();
+                  });
+                },
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+
+    final keyboardType = switch (field.fieldType) {
+      'number' || 'pin' => TextInputType.number,
+      'phone' => TextInputType.phone,
+      'email' => TextInputType.emailAddress,
+      'url' => TextInputType.url,
+      _ => TextInputType.text,
+    };
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        TextField(
+          controller: field.controller,
+          keyboardType: keyboardType,
+          obscureText: field.obscure,
+          readOnly: isApp,
+          onTap: isApp ? () => _openInstalledAppPicker(field) : null,
+          onChanged: (isPassword || isTotp) ? (_) => setState(() {}) : null,
+          decoration: InputDecoration(
+            labelText: field.label,
+            hintText: isTotp
+                ? '扫描二维码或输入 Base32 / otpauth://'
+                : (isApp ? '点击选择手机已安装应用（自动填充标题）' : null),
+            border: const UnderlineInputBorder(),
+            isDense: true,
+            suffixIcon: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (isLoginOrEmail)
+                  IconButton(
+                    tooltip: '选择最近使用的账号',
+                    icon: Icon(
+                      Icons.person_outline_rounded,
+                      size: 20,
+                      color: theme.colorScheme.primary,
+                    ),
+                    onPressed: () => _openRecentAccountsPicker(field),
+                  ),
+                if (isPassword)
+                  IconButton(
+                    tooltip: '自定义生成密码',
+                    icon: Icon(
+                      Icons.key_rounded,
+                      size: 20,
+                      color: theme.colorScheme.primary,
+                    ),
+                    onPressed: () => _openInlinePasswordGenerator(field),
+                  ),
+                if (isTotp)
+                  IconButton(
+                    tooltip: '扫描 2FA 二维码',
+                    icon: Icon(
+                      Icons.qr_code_scanner_rounded,
+                      size: 20,
+                      color: theme.colorScheme.primary,
+                    ),
+                    onPressed: () => _scanTotpQr(field),
+                  ),
+                if (isApp)
+                  IconButton(
+                    tooltip: '选择手机已安装应用',
+                    icon: Icon(
+                      Icons.apps_rounded,
+                      size: 20,
+                      color: theme.colorScheme.primary,
+                    ),
+                    onPressed: () => _openInstalledAppPicker(field),
+                  ),
+                IconButton(
+                  tooltip: '删除此字段',
+                  icon: Icon(
+                    Icons.close_rounded,
+                    size: 18,
+                    color: theme.colorScheme.outline,
+                  ),
+                  onPressed: () {
+                    setState(() {
+                      final removed = _fields.removeAt(index);
+                      removed.dispose();
+                    });
+                  },
+                ),
+              ],
+            ),
+          ),
+        ),
+        if (isPassword && strength != null && field.controller.text.isNotEmpty) ...[
+          const SizedBox(height: 6),
+          _FiveSegmentStrengthBar(score: strength.score),
+        ],
+        if (isTotp && field.controller.text.trim().isNotEmpty) ...[
+          const SizedBox(height: 4),
+          Row(
+            children: [
+              Icon(
+                totpParsed != null
+                    ? Icons.verified_rounded
+                    : Icons.error_outline_rounded,
+                size: 14,
+                color: totpParsed != null ? Colors.green : Colors.orange,
+              ),
+              const SizedBox(width: 4),
+              Expanded(
+                child: Text(
+                  totpParsed != null
+                      ? '已识别 2FA 密钥（${totpParsed.digits} 位 / ${totpParsed.period} 秒）'
+                      : '密钥格式无效，请点击右侧扫码或输入 Base32 / otpauth://',
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    color: totpParsed != null ? Colors.green : Colors.orange,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ],
+      ],
+    );
+  }
+}
+
+class _AppIconThumb extends StatelessWidget {
+  const _AppIconThumb({required this.iconBytes, this.size = 38});
+
+  final Uint8List? iconBytes;
+  final double size;
+
+  @override
+  Widget build(BuildContext context) {
+    final bytes = iconBytes;
+    if (bytes != null && bytes.isNotEmpty) {
+      return ClipRRect(
+        borderRadius: BorderRadius.circular(8),
+        child: Image.memory(
+          bytes,
+          width: size,
+          height: size,
+          fit: BoxFit.cover,
+          gaplessPlayback: true,
+        ),
+      );
+    }
+    return CircleAvatar(
+      radius: size / 2,
+      child: Icon(Icons.android_rounded, size: size * 0.55),
+    );
+  }
+}
+
+class _FiveSegmentStrengthBar extends StatelessWidget {
+  const _FiveSegmentStrengthBar({required this.score});
+
+  final int score;
+
+  @override
+  Widget build(BuildContext context) {
+    final activeSegments = (score / 20).ceil().clamp(1, 5);
+    final activeColor = switch (activeSegments) {
+      1 => Colors.red,
+      2 => Colors.deepOrange,
+      3 => Colors.amber.shade700,
+      4 => Colors.lightGreen.shade700,
+      _ => Colors.green,
+    };
+
+    return Row(
+      children: [
+        for (var i = 0; i < 5; i++) ...[
+          Expanded(
+            child: Container(
+              height: 4,
+              decoration: BoxDecoration(
+                color: i < activeSegments
+                    ? activeColor
+                    : Theme.of(context).colorScheme.surfaceContainerHighest,
+                borderRadius: BorderRadius.circular(2),
+              ),
+            ),
+          ),
+          if (i < 4) const SizedBox(width: 4),
+        ],
+      ],
+    );
+  }
+}

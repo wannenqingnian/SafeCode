@@ -1,0 +1,615 @@
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+import '../../core/state/vault_providers.dart';
+import '../../core/theme/liquid_glass.dart';
+import '../import_export/import_export_screen.dart';
+import '../sync/sync_devices_screen.dart';
+import '../vault/vault_manage_screen.dart';
+
+class SettingsScreen extends ConsumerWidget {
+  const SettingsScreen({super.key});
+
+  static const _seedColors = [
+    Color(0xFF2563EB),
+    Color(0xFF0D9488),
+    Color(0xFF7C3AED),
+    Color(0xFFDB2777),
+    Color(0xFFEA580C),
+    Color(0xFF16A34A),
+    Color(0xFFDC2626),
+  ];
+
+  Future<void> _showChangePasswordDialog(
+    BuildContext context,
+    WidgetRef ref,
+  ) async {
+    final oldCtrl = TextEditingController();
+    final newCtrl = TextEditingController();
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('修改主密码'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            TextField(
+              controller: oldCtrl,
+              obscureText: true,
+              decoration: const InputDecoration(
+                labelText: '当前主密码',
+                border: OutlineInputBorder(),
+              ),
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: newCtrl,
+              obscureText: true,
+              decoration: const InputDecoration(
+                labelText: '新主密码（至少 8 位）',
+                border: OutlineInputBorder(),
+              ),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text('确认修改'),
+          ),
+        ],
+      ),
+    );
+    if (ok == true && context.mounted) {
+      try {
+        await ref.read(vaultRepositoryProvider).changeMasterPassword(
+              currentPassword: oldCtrl.text,
+              newPassword: newCtrl.text,
+            );
+        if (context.mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('主密码已更新')),
+          );
+        }
+      } catch (e) {
+        if (context.mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text('修改失败: $e')),
+          );
+        }
+      }
+    }
+    oldCtrl.dispose();
+    newCtrl.dispose();
+  }
+
+  Future<void> _showSetupPinDialog(BuildContext context, WidgetRef ref) async {
+    final pinCtrl = TextEditingController();
+    final confirmCtrl = TextEditingController();
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('设置 PIN 码解锁'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            TextField(
+              controller: pinCtrl,
+              keyboardType: TextInputType.number,
+              obscureText: true,
+              maxLength: 8,
+              decoration: const InputDecoration(
+                labelText: '输入 4~8 位数字 PIN 码',
+                border: OutlineInputBorder(),
+              ),
+            ),
+            const SizedBox(height: 8),
+            TextField(
+              controller: confirmCtrl,
+              keyboardType: TextInputType.number,
+              obscureText: true,
+              maxLength: 8,
+              decoration: const InputDecoration(
+                labelText: '再次输入确认',
+                border: OutlineInputBorder(),
+              ),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text('确定'),
+          ),
+        ],
+      ),
+    );
+    if (ok == true && context.mounted) {
+      final p1 = pinCtrl.text.trim();
+      if (p1 != confirmCtrl.text.trim()) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('两次输入的 PIN 码不一致')),
+        );
+      } else {
+        try {
+          await ref.read(vaultSessionProvider.notifier).enablePinUnlock(p1);
+          if (context.mounted) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              const SnackBar(content: Text('PIN 码解锁已启用')),
+            );
+          }
+        } catch (e) {
+          if (context.mounted) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(content: Text('设置失败: $e')),
+            );
+          }
+        }
+      }
+    }
+    pinCtrl.dispose();
+    confirmCtrl.dispose();
+  }
+
+  Future<void> _confirmEraseAllData(BuildContext context, WidgetRef ref) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('抹除本机数据'),
+        content: const Text(
+          '这将删除本机所有保险库条目、附件与设置，但不会删除云端网盘上的同步文件。确定继续吗？',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(
+              backgroundColor: Theme.of(ctx).colorScheme.error,
+            ),
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text('确认抹除'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed == true) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        ref.read(vaultSessionProvider.notifier).eraseAllLocalData();
+      });
+    }
+  }
+
+  Future<void> _runAutoBackupNow(BuildContext context, WidgetRef ref) async {
+    try {
+      final path =
+          await ref.read(vaultRepositoryProvider).createAutoEncryptedBackup();
+      ref
+          .read(appThemeProvider.notifier)
+          .recordAutoBackupCompleted(DateTime.now().toUtc());
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('已加密备份至：$path')),
+        );
+      }
+    } catch (e) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('备份失败: $e')),
+        );
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final themeState = ref.watch(appThemeProvider);
+    final themeNotifier = ref.read(appThemeProvider.notifier);
+    final session = ref.watch(vaultSessionProvider);
+    final sessionNotifier = ref.read(vaultSessionProvider.notifier);
+
+    return Scaffold(
+      appBar: AppBar(title: const Text('设置')),
+      body: ListView(
+        padding: const EdgeInsets.fromLTRB(16, 4, 16, 112),
+        children: [
+          AppGroupedSection(
+            title: '数据与同步',
+            children: [
+              ListTile(
+                leading: const Icon(Icons.cloud_sync_outlined),
+                title: const Text('云端同步'),
+                trailing: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      themeState.syncConfig.providerLabel,
+                      style: Theme.of(context).textTheme.bodySmall,
+                    ),
+                    const SizedBox(width: 4),
+                    const Icon(Icons.chevron_right_rounded),
+                  ],
+                ),
+                onTap: () => Navigator.of(context).push(
+                  MaterialPageRoute<void>(
+                    builder: (_) => const SyncDevicesScreen(),
+                  ),
+                ),
+              ),
+              ListTile(
+                leading: const Icon(Icons.import_export_rounded),
+                title: const Text('导入、导出与备份'),
+                trailing: const Icon(Icons.chevron_right_rounded),
+                onTap: () => Navigator.of(context).push(
+                  MaterialPageRoute<void>(
+                    builder: (_) => const ImportExportScreen(),
+                  ),
+                ),
+              ),
+              ListTile(
+                leading: const Icon(Icons.backup_table_rounded),
+                title: const Text('自动备份'),
+                trailing: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    DropdownButton<AutoBackupFrequency>(
+                      value: themeState.autoBackupFrequency,
+                      underline: const SizedBox.shrink(),
+                      items: AutoBackupFrequency.values
+                          .map((f) =>
+                              DropdownMenuItem(value: f, child: Text(f.label)))
+                          .toList(),
+                      onChanged: (v) {
+                        if (v != null) themeNotifier.setAutoBackupFrequency(v);
+                      },
+                    ),
+                    IconButton(
+                      tooltip: '立即备份',
+                      icon: const Icon(Icons.save_alt_rounded, size: 20),
+                      onPressed: () => _runAutoBackupNow(context, ref),
+                    ),
+                  ],
+                ),
+              ),
+              ListTile(
+                leading: const Icon(Icons.folder_copy_outlined),
+                title: const Text('保险库与分类管理'),
+                trailing: const Icon(Icons.chevron_right_rounded),
+                onTap: () => Navigator.of(context).push(
+                  MaterialPageRoute<void>(
+                    builder: (_) => const VaultManageScreen(),
+                  ),
+                ),
+              ),
+            ],
+          ),
+          AppGroupedSection(
+            title: '安全管理',
+            children: [
+              SwitchListTile(
+                secondary: const Icon(Icons.fingerprint_rounded),
+                title: const Text('指纹 / 人脸解锁'),
+                value: session.biometricEnrolled,
+                onChanged: !session.biometricAvailable
+                    ? null
+                    : (v) async {
+                        if (v) {
+                          final ok = await sessionNotifier.enableBiometricUnlock(
+                            mode: 'system',
+                          );
+                          if (!ok && context.mounted) {
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              const SnackBar(content: Text('生物识别启用取消或失败')),
+                            );
+                          }
+                        } else {
+                          await sessionNotifier.disableBiometricUnlock();
+                        }
+                      },
+              ),
+              if (session.biometricEnrolled)
+                ListTile(
+                  leading: const Icon(Icons.face_rounded),
+                  title: const Text('生物识别方式'),
+                  trailing: FutureBuilder<String>(
+                    future: ref.read(androidSecurityProvider).getBiometricMode(),
+                    builder: (ctx, snap) {
+                      final mode = snap.data ?? 'system';
+                      return DropdownButton<String>(
+                        value: mode,
+                        underline: const SizedBox.shrink(),
+                        items: const [
+                          DropdownMenuItem(value: 'system', child: Text('指纹 + 人脸')),
+                          DropdownMenuItem(value: 'strong', child: Text('仅强生物识别')),
+                        ],
+                        onChanged: (next) async {
+                          if (next == null || next == mode) return;
+                          final ok = await sessionNotifier.enableBiometricUnlock(
+                            mode: next,
+                          );
+                          if (context.mounted) {
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              SnackBar(
+                                content: Text(
+                                  ok
+                                      ? (next == 'system'
+                                          ? '已切换为指纹 + 人脸识别'
+                                          : '已切换为仅强生物识别')
+                                      : '切换已取消或设备不支持该模式',
+                                ),
+                              ),
+                            );
+                          }
+                        },
+                      );
+                    },
+                  ),
+                ),
+              SwitchListTile(
+                secondary: const Icon(Icons.dialpad_rounded),
+                title: const Text('PIN 码解锁'),
+                value: session.pinEnrolled,
+                onChanged: (v) async {
+                  if (v) {
+                    await _showSetupPinDialog(context, ref);
+                  } else {
+                    await sessionNotifier.disablePinUnlock();
+                  }
+                },
+              ),
+              SwitchListTile(
+                secondary: const Icon(Icons.exit_to_app_rounded),
+                title: const Text('切后台立即锁定'),
+                value: themeState.lockOnExit,
+                onChanged: (v) {
+                  themeNotifier.setLockOnExit(v);
+                  sessionNotifier.lockOnExit = v;
+                },
+              ),
+              ListTile(
+                leading: const Icon(Icons.timer_outlined),
+                title: const Text('自动锁定时间'),
+                trailing: DropdownButton<int>(
+                  value: themeState.idleLockMinutes,
+                  underline: const SizedBox.shrink(),
+                  items: const [1, 3, 5, 10, 15, 30]
+                      .map((m) => DropdownMenuItem(value: m, child: Text('$m 分钟')))
+                      .toList(),
+                  onChanged: (v) {
+                    if (v != null) {
+                      themeNotifier.setIdleLockMinutes(v);
+                      sessionNotifier.updateIdleLockMinutes(v);
+                    }
+                  },
+                ),
+              ),
+              ListTile(
+                leading: const Icon(Icons.local_fire_department_outlined),
+                title: const Text('数据自毁（错误次数上限）'),
+                trailing: DropdownButton<int>(
+                  value: themeState.maxFailedAttemptsBeforeWipe,
+                  underline: const SizedBox.shrink(),
+                  items: const [
+                    DropdownMenuItem(value: 0, child: Text('无限制')),
+                    DropdownMenuItem(value: 3, child: Text('3 次')),
+                    DropdownMenuItem(value: 5, child: Text('5 次')),
+                    DropdownMenuItem(value: 10, child: Text('10 次')),
+                  ],
+                  onChanged: (v) {
+                    if (v != null) {
+                      themeNotifier.setMaxFailedAttemptsBeforeWipe(v);
+                      sessionNotifier.maxFailedAttemptsBeforeWipe = v;
+                    }
+                  },
+                ),
+              ),
+              SwitchListTile(
+                secondary: const Icon(Icons.screenshot_monitor_rounded),
+                title: const Text('防截屏保护'),
+                value: themeState.screenSecure,
+                onChanged: (v) => themeNotifier.setScreenSecure(v),
+              ),
+              ListTile(
+                leading: const Icon(Icons.content_paste_off_rounded),
+                title: const Text('自动清除剪贴板'),
+                trailing: DropdownButton<int>(
+                  value: themeState.autoClearClipboard
+                      ? themeState.clipboardClearSeconds
+                      : 0,
+                  underline: const SizedBox.shrink(),
+                  items: const [
+                    DropdownMenuItem(value: 0, child: Text('关闭')),
+                    DropdownMenuItem(value: 15, child: Text('15 秒')),
+                    DropdownMenuItem(value: 30, child: Text('30 秒')),
+                    DropdownMenuItem(value: 60, child: Text('60 秒')),
+                    DropdownMenuItem(value: 120, child: Text('120 秒')),
+                  ],
+                  onChanged: (v) {
+                    if (v != null) themeNotifier.setClipboardClearSeconds(v);
+                  },
+                ),
+              ),
+              ListTile(
+                leading: const Icon(Icons.key_rounded),
+                title: const Text('修改主密码'),
+                trailing: const Icon(Icons.chevron_right_rounded),
+                onTap: () => _showChangePasswordDialog(context, ref),
+              ),
+              ListTile(
+                leading: const Icon(Icons.lock_rounded),
+                title: const Text('立即锁定'),
+                onTap: () => WidgetsBinding.instance.addPostFrameCallback((_) {
+                  sessionNotifier.lock();
+                }),
+              ),
+              ListTile(
+                leading: Icon(
+                  Icons.delete_forever_outlined,
+                  color: Theme.of(context).colorScheme.error,
+                ),
+                title: Text(
+                  '抹除本机数据',
+                  style: TextStyle(color: Theme.of(context).colorScheme.error),
+                ),
+                onTap: () => _confirmEraseAllData(context, ref),
+              ),
+            ],
+          ),
+          AppGroupedSection(
+            title: '自动填充与偏好',
+            children: [
+              ListTile(
+                leading: const Icon(Icons.auto_fix_high_rounded),
+                title: const Text('系统自动填充'),
+                trailing: const Icon(Icons.open_in_new_rounded, size: 20),
+                onTap: () =>
+                    ref.read(androidSecurityProvider).openAutofillSettings(),
+              ),
+              SwitchListTile(
+                secondary: const Icon(Icons.pin_outlined),
+                title: const Text('填充后自动复制动态口令'),
+                value: themeState.autofillCopyTotp,
+                onChanged: (v) => themeNotifier.setAutofillCopyTotp(v),
+              ),
+              SwitchListTile(
+                secondary: const Icon(Icons.public_rounded),
+                title: const Text('使用内置浏览器'),
+                value: themeState.useBuiltInBrowser,
+                onChanged: (v) => themeNotifier.setUseBuiltInBrowser(v),
+              ),
+              SwitchListTile(
+                secondary: const Icon(Icons.star_outline_rounded),
+                title: const Text('收藏置顶'),
+                value: themeState.favoritesOnTop,
+                onChanged: (v) => themeNotifier.setFavoritesOnTop(v),
+              ),
+              SwitchListTile(
+                secondary: const Icon(Icons.search_rounded),
+                title: const Text('允许按密码搜索'),
+                value: themeState.searchByPassword,
+                onChanged: (v) => themeNotifier.setSearchByPassword(v),
+              ),
+              ListTile(
+                leading: const Icon(Icons.hourglass_bottom_rounded),
+                title: const Text('项目到期预警'),
+                trailing: DropdownButton<int>(
+                  value: themeState.expiryWarningDays,
+                  underline: const SizedBox.shrink(),
+                  items: const [7, 15, 30, 60, 90]
+                      .map((d) => DropdownMenuItem(value: d, child: Text('$d 天')))
+                      .toList(),
+                  onChanged: (v) {
+                    if (v != null) themeNotifier.setExpiryWarningDays(v);
+                  },
+                ),
+              ),
+            ],
+          ),
+          AppGroupedSection(
+            title: '外观与语言',
+            children: [
+              SwitchListTile(
+                secondary: const Icon(Icons.auto_awesome_rounded),
+                title: const Text('液态玻璃主题'),
+                value: themeState.liquidGlass,
+                onChanged: (v) => themeNotifier.setLiquidGlass(v),
+              ),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    SegmentedButton<ThemeMode>(
+                      showSelectedIcon: false,
+                      segments: const [
+                        ButtonSegment(value: ThemeMode.system, label: Text('跟随系统')),
+                        ButtonSegment(value: ThemeMode.light, label: Text('浅色')),
+                        ButtonSegment(value: ThemeMode.dark, label: Text('深色')),
+                      ],
+                      selected: {themeState.mode},
+                      onSelectionChanged: (s) =>
+                          themeNotifier.setThemeMode(s.first),
+                    ),
+                    const SizedBox(height: 14),
+                    Wrap(
+                      spacing: 12,
+                      runSpacing: 10,
+                      children: _seedColors.map((c) {
+                        final selected =
+                            c.toARGB32() == themeState.seedColor.toARGB32();
+                        return GestureDetector(
+                          onTap: () => themeNotifier.setSeedColor(c),
+                          child: CircleAvatar(
+                            radius: 17,
+                            backgroundColor: c,
+                            child: selected
+                                ? const Icon(
+                                    Icons.check_rounded,
+                                    color: Colors.white,
+                                    size: 18,
+                                  )
+                                : null,
+                          ),
+                        );
+                      }).toList(),
+                    ),
+                  ],
+                ),
+              ),
+              ListTile(
+                leading: const Icon(Icons.translate_rounded),
+                title: const Text('语言'),
+                trailing: DropdownButton<String>(
+                  value:
+                      '${themeState.locale.languageCode}_${themeState.locale.countryCode}',
+                  underline: const SizedBox.shrink(),
+                  items: const [
+                    DropdownMenuItem(value: 'zh_CN', child: Text('简体中文')),
+                    DropdownMenuItem(value: 'zh_TW', child: Text('繁體中文')),
+                    DropdownMenuItem(value: 'en_US', child: Text('English')),
+                  ],
+                  onChanged: (v) {
+                    if (v == 'zh_CN') {
+                      themeNotifier.setLocale(const Locale('zh', 'CN'));
+                    } else if (v == 'zh_TW') {
+                      themeNotifier.setLocale(const Locale('zh', 'TW'));
+                    } else if (v == 'en_US') {
+                      themeNotifier.setLocale(const Locale('en', 'US'));
+                    }
+                  },
+                ),
+              ),
+            ],
+          ),
+          AppGroupedSection(
+            title: '关于',
+            children: [
+              ListTile(
+                leading: const Icon(Icons.info_outline_rounded),
+                title: const Text('关于 SafeCode'),
+                trailing: Text(
+                  'v0.1.0',
+                  style: Theme.of(context).textTheme.bodySmall,
+                ),
+                onTap: () => showAboutDialog(
+                  context: context,
+                  applicationName: 'SafeCode',
+                  applicationVersion: 'v0.1.0 (Android)',
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+}

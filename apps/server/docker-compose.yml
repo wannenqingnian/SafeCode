@@ -1,0 +1,15 @@
+services:
+  safecode-server:
+    build: .
+    container_name: safecode-sync-server
+    restart: unless-stopped
+    ports:
+      - "8443:8443"
+    volumes:
+      - safecode_data:/data
+    environment:
+      - PORT=8443
+      - DATA_FILE=/data/vault_sync.json
+
+volumes:
+  safecode_data:

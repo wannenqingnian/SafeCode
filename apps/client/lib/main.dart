@@ -1,0 +1,104 @@
+import 'dart:io' show Platform;
+
+import 'package:flutter/foundation.dart' show kIsWeb;
+import 'package:flutter/material.dart';
+import 'package:flutter_localizations/flutter_localizations.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+
+import 'core/state/vault_providers.dart';
+import 'core/theme/liquid_glass.dart';
+import 'features/auth/setup_unlock_screen.dart';
+import 'features/home/home_shell.dart';
+
+void main() {
+  WidgetsFlutterBinding.ensureInitialized();
+  if (!kIsWeb && (Platform.isWindows || Platform.isLinux || Platform.isMacOS)) {
+    sqfliteFfiInit();
+    databaseFactory = databaseFactoryFfi;
+  }
+  runApp(const ProviderScope(child: SafeCodeApp()));
+}
+
+class SafeCodeApp extends ConsumerStatefulWidget {
+  const SafeCodeApp({super.key});
+
+  @override
+  ConsumerState<SafeCodeApp> createState() => _SafeCodeAppState();
+}
+
+class _SafeCodeAppState extends ConsumerState<SafeCodeApp> {
+  final GlobalKey<NavigatorState> _navigatorKey = GlobalKey<NavigatorState>();
+
+  @override
+  Widget build(BuildContext context) {
+    final themeState = ref.watch(appThemeProvider);
+
+    ref.listen<VaultSessionState>(vaultSessionProvider, (prev, next) {
+      if (prev?.status != next.status &&
+          next.status != VaultAuthStatus.unlocked) {
+        _navigatorKey.currentState?.popUntil((route) => route.isFirst);
+      }
+    });
+
+    return MaterialApp(
+      navigatorKey: _navigatorKey,
+      title: 'SafeCode',
+      debugShowCheckedModeBanner: false,
+      themeMode: themeState.mode,
+      locale: themeState.locale,
+      localizationsDelegates: const [
+        GlobalMaterialLocalizations.delegate,
+        GlobalWidgetsLocalizations.delegate,
+        GlobalCupertinoLocalizations.delegate,
+      ],
+      supportedLocales: const [
+        Locale('zh', 'CN'),
+        Locale('zh', 'TW'),
+        Locale('en', 'US'),
+      ],
+      theme: LiquidGlassTheme.buildTheme(
+        seedColor: themeState.seedColor,
+        brightness: Brightness.light,
+        liquidGlass: themeState.liquidGlass,
+      ),
+      darkTheme: LiquidGlassTheme.buildTheme(
+        seedColor: themeState.seedColor,
+        brightness: Brightness.dark,
+        liquidGlass: themeState.liquidGlass,
+      ),
+      builder: (context, child) => LiquidGlassBackdrop(
+        enabled: themeState.liquidGlass,
+        seedColor: themeState.seedColor,
+        child: child ?? const SizedBox.shrink(),
+      ),
+      home: const _RootGate(),
+    );
+  }
+}
+
+class _RootGate extends ConsumerWidget {
+  const _RootGate();
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final status = ref.watch(vaultSessionProvider.select((s) => s.status));
+    return switch (status) {
+      VaultAuthStatus.loading => const Scaffold(
+          key: ValueKey('loading'),
+          body: Center(child: CircularProgressIndicator()),
+        ),
+      VaultAuthStatus.uninitialized => const SetupUnlockScreen(
+          key: ValueKey('setup'),
+          isSetupMode: true,
+        ),
+      VaultAuthStatus.locked => const SetupUnlockScreen(
+          key: ValueKey('unlock'),
+          isSetupMode: false,
+        ),
+      VaultAuthStatus.unlocked => const HomeShell(
+          key: ValueKey('home'),
+        ),
+    };
+  }
+}

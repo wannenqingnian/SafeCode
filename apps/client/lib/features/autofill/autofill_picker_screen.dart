@@ -1,0 +1,287 @@
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:uuid/uuid.dart';
+
+import '../../core/crypto/totp_engine.dart';
+import '../../core/security/android_security_service.dart';
+import '../../core/state/vault_providers.dart';
+import '../../core/vault/vault_models.dart';
+
+/// Android 系统自动填充凭据选择页：
+/// 优先匹配已绑定该应用包名（app 字段）或网站域名（urls）的密码条目，点击即回填。
+class AutofillPickerScreen extends ConsumerStatefulWidget {
+  const AutofillPickerScreen({super.key, required this.request});
+
+  final AutofillRequestInfo request;
+
+  @override
+  ConsumerState<AutofillPickerScreen> createState() =>
+      _AutofillPickerScreenState();
+}
+
+class _AutofillPickerScreenState extends ConsumerState<AutofillPickerScreen> {
+  static const _uuid = Uuid();
+  String _query = '';
+  bool _bindAppOnFill = true;
+
+  @override
+  void initState() {
+    super.initState();
+    ref.read(androidSecurityProvider).getInstalledApps().then((_) {
+      if (mounted) setState(() {});
+    });
+  }
+
+  bool _matchesRequest(VaultItem item) {
+    final pkg = widget.request.packageName.toLowerCase();
+    final domain = widget.request.webDomain.toLowerCase();
+
+    if (pkg.isNotEmpty) {
+      for (final cf in item.payload.customFields) {
+        if (cf.fieldType == 'app') {
+          final boundPkg =
+              InstalledAppInfo.extractPackageName(cf.value).toLowerCase();
+          if (boundPkg == pkg || cf.value.toLowerCase().contains(pkg)) {
+            return true;
+          }
+        }
+      }
+    }
+
+    if (domain.isNotEmpty) {
+      for (final url in item.payload.urls) {
+        final host = (Uri.tryParse(url)?.host ?? url).toLowerCase();
+        if (host == domain || host.endsWith('.$domain') || domain.endsWith('.$host')) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  Future<void> _fillItem(VaultItem item, {required bool alreadyMatched}) async {
+    final security = ref.read(androidSecurityProvider);
+    final pkg = widget.request.packageName;
+
+    // 若用户从“全部条目”中选择了未绑定的条目，且开启自动绑定，则自动追加应用包名字段便于下次直接匹配
+    if (!alreadyMatched && _bindAppOnFill && pkg.isNotEmpty) {
+      final appInfo = security.findCachedApp(pkg);
+      final display = appInfo?.displayValue ?? pkg;
+      final hasApp = item.payload.customFields.any(
+        (cf) =>
+            cf.fieldType == 'app' &&
+            InstalledAppInfo.extractPackageName(cf.value) == pkg,
+      );
+      if (!hasApp) {
+        final updatedFields = [
+          ...item.payload.customFields,
+          CustomField(
+            id: _uuid.v4(),
+            label: '应用程序',
+            value: display,
+            isProtected: false,
+            fieldType: 'app',
+          ),
+        ];
+        await ref.read(vaultSessionProvider.notifier).updateItem(
+              item.copyWith(
+                payload: item.payload.copyWith(customFields: updatedFields),
+              ),
+            );
+      }
+    }
+
+    // 若开启「自动填充后复制动态口令」，且条目含有效 2FA，则自动计算并复制到剪贴板
+    if (ref.read(appThemeProvider).autofillCopyTotp &&
+        item.payload.totpUri.isNotEmpty) {
+      final cfg = TotpConfig.tryParse(item.payload.totpUri);
+      if (cfg != null) {
+        final code = await TotpEngine.generateCode(cfg);
+        await security.copySensitive(code);
+      }
+    }
+
+    final username = item.payload.username.isNotEmpty
+        ? item.payload.username
+        : item.payload.email;
+    await security.completeAutofill(
+      username: username,
+      password: item.payload.password,
+      title: item.payload.title,
+    );
+    if (mounted) {
+      Navigator.of(context).pop();
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final security = ref.watch(androidSecurityProvider);
+    final items = ref
+        .watch(vaultSessionProvider)
+        .items
+        .where((i) => !i.isDeleted)
+        .toList();
+
+    final targetApp = widget.request.packageName.isNotEmpty
+        ? security.findCachedApp(widget.request.packageName)
+        : null;
+    final targetLabel = targetApp?.label ??
+        (widget.request.webDomain.isNotEmpty
+            ? widget.request.webDomain
+            : widget.request.packageName);
+
+    final q = _query.trim().toLowerCase();
+    final filtered = q.isEmpty
+        ? items
+        : items
+            .where((i) =>
+                i.payload.title.toLowerCase().contains(q) ||
+                i.payload.username.toLowerCase().contains(q) ||
+                i.payload.email.toLowerCase().contains(q))
+            .toList();
+
+    final matched = filtered.where(_matchesRequest).toList();
+    final others = filtered.where((i) => !_matchesRequest(i)).toList();
+
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text('自动填充'),
+        leading: IconButton(
+          icon: const Icon(Icons.close_rounded),
+          onPressed: () async {
+            await security.cancelAutofill();
+            if (context.mounted) Navigator.of(context).pop();
+          },
+        ),
+      ),
+      body: Column(
+        children: [
+          Container(
+            margin: const EdgeInsets.fromLTRB(16, 8, 16, 8),
+            padding: const EdgeInsets.all(12),
+            decoration: BoxDecoration(
+              color: theme.colorScheme.surfaceContainerHighest,
+              borderRadius: BorderRadius.circular(12),
+            ),
+            child: Row(
+              children: [
+                if (targetApp?.iconBytes != null &&
+                    targetApp!.iconBytes!.isNotEmpty)
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(8),
+                    child: Image.memory(
+                      targetApp.iconBytes!,
+                      width: 36,
+                      height: 36,
+                      fit: BoxFit.cover,
+                    ),
+                  )
+                else
+                  const CircleAvatar(
+                    radius: 18,
+                    child: Icon(Icons.apps_rounded, size: 20),
+                  ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        targetLabel,
+                        style: theme.textTheme.titleSmall?.copyWith(
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                      if (widget.request.packageName.isNotEmpty)
+                        Text(
+                          widget.request.packageName,
+                          style: theme.textTheme.bodySmall?.copyWith(
+                            fontFamily: 'monospace',
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+            child: TextField(
+              onChanged: (v) => setState(() => _query = v),
+              decoration: const InputDecoration(
+                prefixIcon: Icon(Icons.search_rounded),
+                hintText: '搜索条目...',
+                border: OutlineInputBorder(),
+                isDense: true,
+              ),
+            ),
+          ),
+          if (widget.request.packageName.isNotEmpty && matched.isEmpty)
+            CheckboxListTile(
+              dense: true,
+              value: _bindAppOnFill,
+              onChanged: (v) => setState(() => _bindAppOnFill = v ?? true),
+              title: const Text('填充后自动将此应用关联到所选条目'),
+            ),
+          Expanded(
+            child: ListView(
+              children: [
+                if (matched.isNotEmpty) ...[
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
+                    child: Text(
+                      '匹配此应用的账号 (${matched.length})',
+                      style: theme.textTheme.labelLarge?.copyWith(
+                        color: theme.colorScheme.primary,
+                      ),
+                    ),
+                  ),
+                  for (final item in matched)
+                    ListTile(
+                      leading: CircleAvatar(
+                        backgroundColor: theme.colorScheme.primaryContainer,
+                        child: Icon(item.type.icon, size: 20),
+                      ),
+                      title: Text(item.payload.title),
+                      subtitle: Text(
+                        item.payload.username.isNotEmpty
+                            ? item.payload.username
+                            : item.payload.email,
+                      ),
+                      trailing: const Icon(Icons.bolt_rounded),
+                      onTap: () => _fillItem(item, alreadyMatched: true),
+                    ),
+                ],
+                if (others.isNotEmpty) ...[
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
+                    child: Text(
+                      '其他条目 (${others.length})',
+                      style: theme.textTheme.labelLarge,
+                    ),
+                  ),
+                  for (final item in others)
+                    ListTile(
+                      leading: CircleAvatar(
+                        child: Icon(item.type.icon, size: 20),
+                      ),
+                      title: Text(item.payload.title),
+                      subtitle: Text(
+                        item.payload.username.isNotEmpty
+                            ? item.payload.username
+                            : item.payload.email,
+                      ),
+                      onTap: () => _fillItem(item, alreadyMatched: false),
+                    ),
+                ],
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
