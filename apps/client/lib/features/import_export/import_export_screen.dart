@@ -136,7 +136,7 @@ class _ImportExportScreenState extends ConsumerState<ImportExportScreen> {
     }
   }
 
-  Future<void> _exportPlaintext({required bool asCsv}) async {
+  Future<void> _exportPlaintext(GeneralImportSource format) async {
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -147,7 +147,8 @@ class _ImportExportScreenState extends ConsumerState<ImportExportScreen> {
             const Text('高风险：明文导出警告'),
           ],
         ),
-        content: const Text(
+        content: Text(
+          '即将以「${format.label}」格式明文导出全部条目。\n\n'
           '明文导出会将所有账号和密码以未加密形式写入文件，任何能读取该文件的应用或人员均可直接查看您的全部凭据。'
           '强烈建议优先使用加密备份 (.safecode.bak)。\n\n确认继续需要重新验证主密码。',
         ),
@@ -176,17 +177,21 @@ class _ImportExportScreenState extends ConsumerState<ImportExportScreen> {
     try {
       await ref.read(vaultRepositoryProvider).unlock(masterPwd);
       final svc = ref.read(generalImporterExporterProvider);
-      final text = asCsv ? svc.exportPlaintextCsv() : svc.exportPlaintextJson();
+      final text = svc.exportByFormat(format: format);
       final dir = await getApplicationDocumentsDirectory();
-      final ext = asCsv ? 'csv' : 'json';
+      final ts = DateTime.now().millisecondsSinceEpoch;
       final outFile = File(
-        p.join(dir.path, 'safecode_plaintext_${DateTime.now().millisecondsSinceEpoch}.$ext'),
+        p.join(
+          dir.path,
+          'safecode_${format.exportSlug}_$ts.${format.fileExtension}',
+        ),
       );
       await outFile.writeAsString(text, flush: true);
       if (mounted) {
         setState(() {
           _busy = false;
-          _statusMessage = '明文文件已导出（请使用后立即彻底删除）：${outFile.path}';
+          _statusMessage =
+              '已按「${format.label}」导出明文文件（请使用后立即彻底删除）：${outFile.path}';
         });
       }
     } catch (e) {
@@ -288,21 +293,19 @@ class _ImportExportScreenState extends ConsumerState<ImportExportScreen> {
               onTap: _busy ? null : () => _runGeneralImport(src),
             ),
           const Divider(height: 28),
-          Text('明文导出（高风险，需二次认证）',
+          Text('明文导出（与导入格式一致 · 高风险，需二次认证）',
               style: theme.textTheme.titleMedium
                   ?.copyWith(color: theme.colorScheme.error)),
-          ListTile(
-            leading: Icon(Icons.warning_amber_rounded,
-                color: theme.colorScheme.error),
-            title: const Text('导出明文 JSON'),
-            onTap: _busy ? null : () => _exportPlaintext(asCsv: false),
-          ),
-          ListTile(
-            leading: Icon(Icons.warning_amber_rounded,
-                color: theme.colorScheme.error),
-            title: const Text('导出明文 CSV'),
-            onTap: _busy ? null : () => _exportPlaintext(asCsv: true),
-          ),
+          const SizedBox(height: 8),
+          for (final fmt in GeneralImportSource.values)
+            ListTile(
+              dense: true,
+              leading: Icon(Icons.file_download_outlined,
+                  color: theme.colorScheme.error),
+              title: Text('导出 ${fmt.label}'),
+              subtitle: Text('.${fmt.fileExtension}'),
+              onTap: _busy ? null : () => _exportPlaintext(fmt),
+            ),
         ],
       ),
     );

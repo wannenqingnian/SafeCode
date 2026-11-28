@@ -11,17 +11,20 @@ import '../vault/vault_repository.dart';
 import 'safeincloud/sic_xml_csv_parser.dart';
 
 enum GeneralImportSource {
-  bitwardenJson('Bitwarden (JSON)'),
-  bitwardenCsv('Bitwarden (CSV)'),
-  onePasswordCsv('1Password (CSV)'),
-  keepassXml('KeePass (XML)'),
-  lastPassCsv('LastPass (CSV)'),
-  browserCsv('Chrome / Edge / Firefox (CSV)'),
-  genericJson('SafeCode / 通用 JSON'),
-  genericCsv('通用 CSV');
+  bitwardenJson('Bitwarden (JSON)', 'json', 'bitwarden'),
+  bitwardenCsv('Bitwarden (CSV)', 'csv', 'bitwarden'),
+  onePasswordCsv('1Password (CSV)', 'csv', '1password'),
+  keepassXml('KeePass (XML)', 'xml', 'keepass'),
+  lastPassCsv('LastPass (CSV)', 'csv', 'lastpass'),
+  browserCsv('Chrome / Edge / Firefox (CSV)', 'csv', 'browser'),
+  safeInCloudXml('SafeInCloud (XML)', 'xml', 'safeincloud'),
+  genericJson('SafeCode / 通用 JSON', 'json', 'safecode'),
+  genericCsv('通用 CSV', 'csv', 'safecode');
 
-  const GeneralImportSource(this.label);
+  const GeneralImportSource(this.label, this.fileExtension, this.exportSlug);
   final String label;
+  final String fileExtension;
+  final String exportSlug;
 }
 
 /// 通用导入导出与本地加密备份服务 (.safecode.bak)
@@ -173,6 +176,27 @@ class GeneralImporterExporter {
     }
   }
 
+  /// 按指定格式明文导出（与导入格式 1:1 保持一致，需在 UI 完成主密码二次认证与风险确认后调用）
+  String exportByFormat({
+    required GeneralImportSource format,
+    String? vaultId,
+  }) {
+    return switch (format) {
+      GeneralImportSource.bitwardenJson =>
+        _exportBitwardenJson(vaultId: vaultId),
+      GeneralImportSource.bitwardenCsv => _exportBitwardenCsv(vaultId: vaultId),
+      GeneralImportSource.onePasswordCsv =>
+        _exportOnePasswordCsv(vaultId: vaultId),
+      GeneralImportSource.keepassXml => _exportKeePassXml(vaultId: vaultId),
+      GeneralImportSource.lastPassCsv => _exportLastPassCsv(vaultId: vaultId),
+      GeneralImportSource.browserCsv => _exportBrowserCsv(vaultId: vaultId),
+      GeneralImportSource.safeInCloudXml =>
+        _exportSafeInCloudXml(vaultId: vaultId),
+      GeneralImportSource.genericJson => exportPlaintextJson(vaultId: vaultId),
+      GeneralImportSource.genericCsv => exportPlaintextCsv(vaultId: vaultId),
+    };
+  }
+
   /// 明文导出 JSON（仅在 UI 完成主密码二次认证与安全风险确认后调用）
   String exportPlaintextJson({String? vaultId}) {
     final items = repo.listItems(vaultId: vaultId);
@@ -209,6 +233,255 @@ class GeneralImporterExporter {
     return sb.toString();
   }
 
+  String _exportBitwardenJson({String? vaultId}) {
+    final items = repo.listItems(vaultId: vaultId);
+    return const JsonEncoder.withIndent('  ').convert({
+      'encrypted': false,
+      'folders': const <Object>[],
+      'items': items.map((item) {
+        final p = item.payload;
+        final bwType = switch (item.type) {
+          VaultItemType.secureNote => 2,
+          VaultItemType.bankCard => 3,
+          VaultItemType.identity => 4,
+          _ => 1,
+        };
+        final fields = <Map<String, dynamic>>[
+          for (final cf in p.customFields)
+            {
+              'name': cf.label,
+              'value': cf.value,
+              'type': cf.isProtected ? 1 : 0,
+            },
+          for (final entry in p.extraFields.entries)
+            {
+              'name': entry.key,
+              'value': entry.value,
+              'type': 0,
+            },
+        ];
+        return {
+          'id': item.id,
+          'type': bwType,
+          'name': p.title,
+          'notes': p.notes.isEmpty ? null : p.notes,
+          'favorite': item.isFavorite,
+          'fields': fields,
+          if (bwType == 1)
+            'login': {
+              'uris': [
+                for (final u in p.urls) {'match': null, 'uri': u},
+              ],
+              'username': p.username.isEmpty ? null : p.username,
+              'password': p.password.isEmpty ? null : p.password,
+              'totp': p.totpUri.isEmpty ? null : p.totpUri,
+            },
+        };
+      }).toList(),
+    });
+  }
+
+  String _exportBitwardenCsv({String? vaultId}) {
+    final items = repo.listItems(vaultId: vaultId);
+    final sb = StringBuffer()
+      ..writeln(
+        'folder,favorite,type,name,notes,fields,reprompt,login_uri,login_username,login_password,login_totp',
+      );
+    for (final item in items) {
+      final p = item.payload;
+      final bwType = item.type == VaultItemType.secureNote ? 'note' : 'login';
+      final fieldsStr = p.customFields
+          .map((cf) => '${cf.label}: ${cf.value}')
+          .join('\n');
+      sb.writeln([
+        p.tags.isEmpty ? '' : p.tags.first,
+        item.isFavorite ? '1' : '',
+        bwType,
+        p.title,
+        p.notes,
+        fieldsStr,
+        '0',
+        p.urls.isEmpty ? '' : p.urls.first,
+        p.username,
+        p.password,
+        p.totpUri,
+      ].map(_csvEscape).join(','));
+    }
+    return sb.toString();
+  }
+
+  String _exportOnePasswordCsv({String? vaultId}) {
+    final items = repo.listItems(vaultId: vaultId);
+    final sb = StringBuffer()
+      ..writeln('Title,Url,Username,Password,OTPAuth,Favorite,Tags,Notes');
+    for (final item in items) {
+      final p = item.payload;
+      sb.writeln([
+        p.title,
+        p.urls.isEmpty ? '' : p.urls.first,
+        p.username,
+        p.password,
+        p.totpUri,
+        item.isFavorite ? 'true' : 'false',
+        p.tags.join(';'),
+        p.notes,
+      ].map(_csvEscape).join(','));
+    }
+    return sb.toString();
+  }
+
+  String _exportLastPassCsv({String? vaultId}) {
+    final items = repo.listItems(vaultId: vaultId);
+    final sb = StringBuffer()
+      ..writeln('url,username,password,totp,extra,name,grouping,fav');
+    for (final item in items) {
+      final p = item.payload;
+      sb.writeln([
+        p.urls.isEmpty ? '' : p.urls.first,
+        p.username,
+        p.password,
+        p.totpUri,
+        p.notes,
+        p.title,
+        p.tags.join(';'),
+        item.isFavorite ? '1' : '0',
+      ].map(_csvEscape).join(','));
+    }
+    return sb.toString();
+  }
+
+  String _exportBrowserCsv({String? vaultId}) {
+    final items = repo.listItems(vaultId: vaultId);
+    final sb = StringBuffer()..writeln('name,url,username,password,note');
+    for (final item in items) {
+      final p = item.payload;
+      sb.writeln([
+        p.title,
+        p.urls.isEmpty ? '' : p.urls.first,
+        p.username,
+        p.password,
+        p.notes,
+      ].map(_csvEscape).join(','));
+    }
+    return sb.toString();
+  }
+
+  String _exportKeePassXml({String? vaultId}) {
+    final items = repo.listItems(vaultId: vaultId);
+    final builder = XmlBuilder();
+    builder.processing('xml', 'version="1.0" encoding="utf-8"');
+    builder.element('KeePassFile', nest: () {
+      builder.element('Root', nest: () {
+        builder.element('Group', nest: () {
+          builder.element('Name', nest: 'SafeCode');
+          for (final item in items) {
+            final p = item.payload;
+            builder.element('Entry', nest: () {
+              void addStr(String key, String value, {bool protect = false}) {
+                if (value.isEmpty) return;
+                builder.element('String', nest: () {
+                  builder.element('Key', nest: key);
+                  builder.element(
+                    'Value',
+                    attributes: protect ? {'ProtectInMemory': 'True'} : const {},
+                    nest: value,
+                  );
+                });
+              }
+
+              addStr('Title', p.title);
+              addStr('UserName', p.username);
+              addStr('Password', p.password, protect: true);
+              if (p.urls.isNotEmpty) addStr('URL', p.urls.first);
+              addStr('Notes', p.notes);
+              addStr('otp', p.totpUri, protect: true);
+              if (p.email.isNotEmpty) addStr('Email', p.email);
+              for (final cf in p.customFields) {
+                addStr(cf.label, cf.value, protect: cf.isProtected);
+              }
+              for (final entry in p.extraFields.entries) {
+                addStr(entry.key, entry.value);
+              }
+            });
+          }
+        });
+      });
+    });
+    return builder.buildDocument().toXmlString(pretty: true);
+  }
+
+  String _exportSafeInCloudXml({String? vaultId}) {
+    final items = repo.listItems(vaultId: vaultId);
+    final labelIds = <String, String>{};
+    var nextLabelId = 1;
+    for (final item in items) {
+      for (final tag in item.payload.tags) {
+        if (tag.isNotEmpty && !labelIds.containsKey(tag)) {
+          labelIds[tag] = '${nextLabelId++}';
+        }
+      }
+    }
+
+    final builder = XmlBuilder();
+    builder.processing('xml', 'version="1.0" encoding="utf-8"');
+    builder.element('database', nest: () {
+      for (final entry in labelIds.entries) {
+        builder.element(
+          'label',
+          attributes: {'id': entry.value, 'name': entry.key},
+        );
+      }
+      for (final item in items) {
+        final p = item.payload;
+        final attrs = <String, String>{
+          'title': p.title,
+          'uuid': item.id,
+          'time_stamp': item.updatedAt.millisecondsSinceEpoch.toString(),
+          if (item.isFavorite) 'star': 'true',
+        };
+        builder.element('card', attributes: attrs, nest: () {
+          void addField(String name, String type, String value) {
+            if (value.isEmpty) return;
+            builder.element(
+              'field',
+              attributes: {'name': name, 'type': type},
+              nest: value,
+            );
+          }
+
+          addField('Login', 'login', p.username);
+          addField('Password', 'password', p.password);
+          for (final u in p.urls) {
+            addField('Website', 'website', u);
+          }
+          addField('Email', 'email', p.email);
+          addField('Phone', 'phone', p.phone);
+          addField('One-time password', 'one_time_password', p.totpUri);
+          for (final cf in p.customFields) {
+            addField(
+              cf.label,
+              cf.isProtected ? 'secret' : 'text',
+              cf.value,
+            );
+          }
+          for (final entry in p.extraFields.entries) {
+            addField(entry.key, 'text', entry.value);
+          }
+          if (p.notes.isNotEmpty) {
+            builder.element('notes', nest: p.notes);
+          }
+          for (final tag in p.tags) {
+            final lid = labelIds[tag];
+            if (lid != null) {
+              builder.element('label_id', nest: lid);
+            }
+          }
+        });
+      }
+    });
+    return builder.buildDocument().toXmlString(pretty: true);
+  }
+
   /// 从主流密码管理器及浏览器格式解析条目
   List<VaultItem> parseGeneralImport({
     required GeneralImportSource source,
@@ -219,6 +492,8 @@ class GeneralImporterExporter {
       GeneralImportSource.bitwardenJson =>
         _parseBitwardenJson(content, targetVaultId),
       GeneralImportSource.keepassXml => _parseKeePassXml(content, targetVaultId),
+      GeneralImportSource.safeInCloudXml =>
+        _parseSafeInCloudXml(content, targetVaultId),
       GeneralImportSource.genericJson =>
         _parseGenericJson(content, targetVaultId),
       GeneralImportSource.bitwardenCsv ||
@@ -228,6 +503,25 @@ class GeneralImporterExporter {
       GeneralImportSource.genericCsv =>
         _parseStandardCsv(content, targetVaultId),
     };
+  }
+
+  List<VaultItem> _parseSafeInCloudXml(String content, String vaultId) {
+    final parsed = SicXmlCsvParser.parseXml(content);
+    return parsed.cards
+        .where((c) => !c.isTemplate)
+        .map(
+          (c) => VaultItem(
+            id: _uuid.v4(),
+            vaultId: vaultId,
+            type: c.itemType,
+            isFavorite: c.isFavorite,
+            createdAt: c.createdAt,
+            updatedAt: c.updatedAt,
+            deletedAt: c.isDeleted ? c.updatedAt : null,
+            payload: c.payload,
+          ),
+        )
+        .toList();
   }
 
   List<VaultItem> _parseBitwardenJson(String content, String vaultId) {
@@ -364,10 +658,15 @@ class GeneralImporterExporter {
     for (final raw in list.whereType<Map<String, dynamic>>()) {
       final payloadMap =
           raw['payload'] is Map<String, dynamic> ? raw['payload'] as Map<String, dynamic> : raw;
+      final rawTypeName = raw['type'] as String?;
+      final parsedType = VaultItemType.values.firstWhere(
+        (t) => t.name == rawTypeName,
+        orElse: () => VaultItemType.websiteLogin,
+      );
       out.add(VaultItem(
         id: _uuid.v4(),
         vaultId: vaultId,
-        type: VaultItemType.websiteLogin,
+        type: parsedType,
         isFavorite: raw['isFavorite'] as bool? ?? false,
         createdAt: now,
         updatedAt: now,
@@ -392,8 +691,10 @@ class GeneralImporterExporter {
       String username = '';
       String password = '';
       String url = '';
+      String email = '';
       String notes = '';
       String totp = '';
+      bool isFavorite = false;
       final tags = <String>[];
 
       for (var c = 0; c < headers.length && c < row.length; c++) {
@@ -408,10 +709,14 @@ class GeneralImporterExporter {
           password = v;
         } else if (h == 'url' || h == 'login_uri' || h == 'website' || h == '网址') {
           url = v;
+        } else if (h == 'email' || h == 'e-mail' || h == '邮箱') {
+          email = v;
         } else if (h == 'note' || h == 'notes' || h == 'extra' || h == '备注') {
           notes = v;
-        } else if (h == 'totp' || h == 'login_totp' || h == 'otp') {
+        } else if (h == 'totp' || h == 'login_totp' || h == 'otp' || h == 'otpauth') {
           totp = v;
+        } else if (h == 'favorite' || h == 'fav' || h == '收藏') {
+          isFavorite = v == '1' || v.toLowerCase() == 'true';
         } else if (h == 'grouping' || h == 'folder' || h == 'tags' || h == '标签') {
           tags.addAll(v.split(RegExp(r'[,;]')).map((e) => e.trim()).where((e) => e.isNotEmpty));
         }
@@ -424,12 +729,14 @@ class GeneralImporterExporter {
         id: _uuid.v4(),
         vaultId: vaultId,
         type: VaultItemType.websiteLogin,
+        isFavorite: isFavorite,
         createdAt: now,
         updatedAt: now,
         payload: VaultItemPayload(
           title: title,
           username: username,
           password: password,
+          email: email,
           urls: url.isEmpty ? const [] : [url],
           notes: notes,
           totpUri: totp,

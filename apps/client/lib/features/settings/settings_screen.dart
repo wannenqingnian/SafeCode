@@ -1,8 +1,12 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/state/vault_providers.dart';
 import '../../core/theme/liquid_glass.dart';
+import '../../core/update/update_service.dart';
 import '../import_export/import_export_screen.dart';
 import '../sync/sync_devices_screen.dart';
 import '../vault/vault_manage_screen.dart';
@@ -736,23 +740,172 @@ class SettingsScreen extends ConsumerWidget {
             ],
           ),
           AppGroupedSection(
-            title: '关于',
+            title: '关于与更新',
             children: [
+              ListTile(
+                leading: const Icon(Icons.system_update_alt_rounded),
+                title: const Text('检查更新'),
+                subtitle: const Text('检测 GitHub Releases 最新版本'),
+                trailing: const Icon(Icons.chevron_right_rounded),
+                onTap: () => _checkForUpdates(context),
+              ),
               ListTile(
                 leading: const Icon(Icons.info_outline_rounded),
                 title: const Text('关于 SafeCode'),
                 trailing: Text(
-                  'v0.1.1',
+                  'v${UpdateService.currentVersion}',
                   style: Theme.of(context).textTheme.bodySmall,
                 ),
                 onTap: () => showAboutDialog(
                   context: context,
                   applicationName: 'SafeCode',
-                  applicationVersion: 'v0.1.1',
+                  applicationVersion: 'v${UpdateService.currentVersion}',
                 ),
               ),
             ],
           ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _openExternalUrl(BuildContext context, String url) async {
+    try {
+      if (Platform.isWindows) {
+        await Process.start('cmd', ['/c', 'start', '', url]);
+        return;
+      } else if (Platform.isMacOS) {
+        await Process.start('open', [url]);
+        return;
+      } else if (Platform.isLinux) {
+        await Process.start('xdg-open', [url]);
+        return;
+      }
+    } catch (_) {}
+    await Clipboard.setData(ClipboardData(text: url));
+    if (context.mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('已复制下载链接，请在浏览器中打开')),
+      );
+    }
+  }
+
+  Future<void> _checkForUpdates(BuildContext context) async {
+    showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => const AlertDialog(
+        content: Row(
+          children: [
+            SizedBox(
+              width: 22,
+              height: 22,
+              child: CircularProgressIndicator(strokeWidth: 2.4),
+            ),
+            SizedBox(width: 16),
+            Text('正在检测最新版本...'),
+          ],
+        ),
+      ),
+    );
+
+    UpdateCheckResult? result;
+    Object? error;
+    try {
+      result = await UpdateService().checkForUpdate();
+    } catch (e) {
+      error = e;
+    }
+
+    if (!context.mounted) return;
+    Navigator.of(context, rootNavigator: true).pop();
+
+    if (error != null || result == null) {
+      await showDialog<void>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('检查更新失败'),
+          content: Text('无法连接到 GitHub Releases：\n$error'),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(),
+              child: const Text('关闭'),
+            ),
+            FilledButton(
+              onPressed: () {
+                Navigator.of(ctx).pop();
+                _checkForUpdates(context);
+              },
+              child: const Text('重试'),
+            ),
+          ],
+        ),
+      );
+      return;
+    }
+
+    final r = result;
+    final downloadUrl = r.recommendedAsset?.downloadUrl ?? r.releaseUrl;
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(r.hasUpdate ? '发现新版本 v${r.latestVersion}' : '已是最新版本'),
+        content: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text('当前版本：v${r.currentVersion}'),
+              Text('最新版本：v${r.latestVersion}'),
+              if (r.recommendedAsset != null) ...[
+                const SizedBox(height: 8),
+                Text(
+                  '适配安装包：${r.recommendedAsset!.name}'
+                  '${r.recommendedAsset!.formattedSize.isNotEmpty ? ' (${r.recommendedAsset!.formattedSize})' : ''}',
+                  style: Theme.of(ctx).textTheme.bodySmall,
+                ),
+              ],
+              if (r.releaseNotes.isNotEmpty) ...[
+                const SizedBox(height: 12),
+                Text(
+                  '更新说明',
+                  style: Theme.of(ctx).textTheme.labelLarge,
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  r.releaseNotes,
+                  style: Theme.of(ctx).textTheme.bodySmall,
+                ),
+              ],
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () async {
+              await Clipboard.setData(ClipboardData(text: downloadUrl));
+              if (ctx.mounted) {
+                Navigator.of(ctx).pop();
+                ScaffoldMessenger.of(context).showSnackBar(
+                  const SnackBar(content: Text('已复制下载链接')),
+                );
+              }
+            },
+            child: const Text('复制链接'),
+          ),
+          if (r.hasUpdate)
+            FilledButton(
+              onPressed: () {
+                Navigator.of(ctx).pop();
+                _openExternalUrl(context, downloadUrl);
+              },
+              child: const Text('前往下载'),
+            )
+          else
+            FilledButton(
+              onPressed: () => Navigator.of(ctx).pop(),
+              child: const Text('好的'),
+            ),
         ],
       ),
     );
