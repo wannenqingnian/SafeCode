@@ -34,37 +34,32 @@ class _AutofillPickerScreenState extends ConsumerState<AutofillPickerScreen> {
 
   bool _matchesRequest(VaultItem item) {
     final pkg = widget.request.packageName.toLowerCase();
-    final domain = widget.request.webDomain.toLowerCase();
-
-    if (pkg.isNotEmpty) {
-      for (final cf in item.payload.customFields) {
-        if (cf.fieldType == 'app') {
-          final boundPkg =
-              InstalledAppInfo.extractPackageName(cf.value).toLowerCase();
-          if (boundPkg == pkg || cf.value.toLowerCase().contains(pkg)) {
-            return true;
-          }
-        }
-      }
-    }
-
+    final domain = widget.request.webDomain.trim().toLowerCase();
     if (domain.isNotEmpty) {
-      for (final url in item.payload.urls) {
-        final host = (Uri.tryParse(url)?.host ?? url).toLowerCase();
-        if (host == domain || host.endsWith('.$domain') || domain.endsWith('.$host')) {
-          return true;
-        }
-      }
+      return item.payload.urls.any((value) {
+        final url = value.trim();
+        final uri = Uri.tryParse(url.contains('://') ? url : 'https://$url');
+        return uri != null &&
+            uri.scheme == 'https' &&
+            uri.userInfo.isEmpty &&
+            uri.port == 443 &&
+            uri.host.toLowerCase() == domain;
+      });
     }
-    return false;
+    return pkg.isNotEmpty && item.payload.customFields.any(
+      (field) => field.fieldType == 'app' &&
+          InstalledAppInfo.extractPackageName(field.value).toLowerCase() == pkg,
+    );
   }
 
   Future<void> _fillItem(VaultItem item, {required bool alreadyMatched}) async {
     final security = ref.read(androidSecurityProvider);
     final pkg = widget.request.packageName;
+    final isWebsite = widget.request.webDomain.isNotEmpty;
+    if (isWebsite && !_matchesRequest(item)) return;
 
     // 若用户从“全部条目”中选择了未绑定的条目，且开启自动绑定，则自动追加应用包名字段便于下次直接匹配
-    if (!alreadyMatched && _bindAppOnFill && pkg.isNotEmpty) {
+    if (!isWebsite && !alreadyMatched && _bindAppOnFill && pkg.isNotEmpty) {
       final appInfo = security.findCachedApp(pkg);
       final display = appInfo?.displayValue ?? pkg;
       final hasApp = item.payload.customFields.any(
@@ -129,10 +124,10 @@ class _AutofillPickerScreenState extends ConsumerState<AutofillPickerScreen> {
     final targetApp = widget.request.packageName.isNotEmpty
         ? security.findCachedApp(widget.request.packageName)
         : null;
-    final targetLabel = targetApp?.label ??
-        (widget.request.webDomain.isNotEmpty
-            ? widget.request.webDomain
-            : widget.request.packageName);
+    final isWebsite = widget.request.webDomain.isNotEmpty;
+    final targetLabel = isWebsite
+        ? widget.request.webDomain
+        : targetApp?.label ?? widget.request.packageName;
 
     final q = _query.trim().toLowerCase();
     final filtered = q.isEmpty
@@ -145,7 +140,9 @@ class _AutofillPickerScreenState extends ConsumerState<AutofillPickerScreen> {
             .toList();
 
     final matched = filtered.where(_matchesRequest).toList();
-    final others = filtered.where((i) => !_matchesRequest(i)).toList();
+    final others = isWebsite
+        ? const <VaultItem>[]
+        : filtered.where((i) => !_matchesRequest(i)).toList();
 
     return Scaffold(
       appBar: AppBar(
@@ -221,7 +218,7 @@ class _AutofillPickerScreenState extends ConsumerState<AutofillPickerScreen> {
               ),
             ),
           ),
-          if (widget.request.packageName.isNotEmpty && matched.isEmpty)
+          if (!isWebsite && widget.request.packageName.isNotEmpty && matched.isEmpty)
             CheckboxListTile(
               dense: true,
               value: _bindAppOnFill,
@@ -256,7 +253,9 @@ class _AutofillPickerScreenState extends ConsumerState<AutofillPickerScreen> {
                     child: Padding(
                       padding: const EdgeInsets.all(24),
                       child: Text(
-                        disabledCount > 0
+                        isWebsite
+                            ? '没有匹配此网站的条目，请检查保险库条目中保存的网址和自动填充设置'
+                            : disabledCount > 0
                             ? '当前没有允许自动填充的匹配条目\n可在对应密码详情或编辑页重新开启「允许自动填充」'
                             : '暂无可用于自动填充的条目',
                         textAlign: TextAlign.center,
@@ -272,7 +271,7 @@ class _AutofillPickerScreenState extends ConsumerState<AutofillPickerScreen> {
                   Padding(
                     padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
                     child: Text(
-                      '匹配此应用的账号 (${matched.length})',
+                      '匹配${isWebsite ? '此网站' : '此应用'}的账号 (${matched.length})',
                       style: theme.textTheme.labelLarge?.copyWith(
                         color: theme.colorScheme.primary,
                       ),

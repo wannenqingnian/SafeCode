@@ -22,12 +22,25 @@ class _SetupUnlockScreenState extends ConsumerState<SetupUnlockScreen> {
   final _confirmController = TextEditingController();
   bool _obscure = true;
   bool _submitting = false;
+  bool _autoAuthScheduled = false;
+  late final AppLifecycleListener _lifecycle;
 
   /// 首次安装引导中用户选中的入口模式；null 表示停留在「选择开始方式」欢迎页。
   _SetupEntryMode? _selectedMode;
 
   @override
+  void initState() {
+    super.initState();
+    _lifecycle = AppLifecycleListener(
+      onResume: () {
+        if (mounted && !widget.isSetupMode) setState(() {});
+      },
+    );
+  }
+
+  @override
   void dispose() {
+    _lifecycle.dispose();
     _passwordController.dispose();
     _confirmController.dispose();
     super.dispose();
@@ -93,8 +106,26 @@ class _SetupUnlockScreenState extends ConsumerState<SetupUnlockScreen> {
   }
 
   Future<void> _unlockBiometric() async {
+    if (_submitting) return;
     setState(() => _submitting = true);
     await ref.read(vaultSessionProvider.notifier).unlockWithBiometric();
+    if (mounted) setState(() => _submitting = false);
+  }
+
+  Future<void> _unlockWindowsHello() async {
+    if (_submitting) return;
+    _passwordController.clear();
+    setState(() => _submitting = true);
+    await ref.read(vaultSessionProvider.notifier).unlockWithWindowsHello();
+    if (mounted) setState(() => _submitting = false);
+  }
+
+  Future<void> _unlockPrefix() async {
+    if (_submitting || _passwordController.text.runes.length != 4) return;
+    setState(() => _submitting = true);
+    final prefix = _passwordController.text;
+    _passwordController.clear();
+    await ref.read(vaultSessionProvider.notifier).unlockWithQuickPrefix(prefix);
     if (mounted) setState(() => _submitting = false);
   }
 
@@ -597,14 +628,45 @@ class _SetupUnlockScreenState extends ConsumerState<SetupUnlockScreen> {
 
   Widget _buildUnlockForm(ThemeData theme, VaultSessionState session) {
     final scheme = theme.colorScheme;
+    final notifier = ref.read(vaultSessionProvider.notifier);
+    if (!_autoAuthScheduled &&
+        notifier.automaticAuthentication != null &&
+        WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed) {
+      _autoAuthScheduled = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        _autoAuthScheduled = false;
+        if (!mounted || _submitting ||
+            WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) {
+          return;
+        }
+        final method = notifier.automaticAuthentication;
+        if (method == null) return;
+        notifier.consumeAutomaticAuthentication();
+        if (method == 'hello') {
+          _unlockWindowsHello();
+        } else {
+          _unlockBiometric();
+        }
+      });
+    }
     final availableMethods = <String>[
       'password',
+      if (notifier.canUseQuickPrefix) 'prefix',
+      if (notifier.canUseWindowsHello) 'hello',
       if (session.biometricEnrolled) 'biometric',
     ];
     final activeMethod = availableMethods.contains(session.preferredUnlockMethod)
         ? session.preferredUnlockMethod
         : 'password';
     final useBioDefault = activeMethod == 'biometric';
+    final useHello = activeMethod == 'hello';
+    final usePrefix = activeMethod == 'prefix';
+    final submit = switch (activeMethod) {
+      'prefix' => _unlockPrefix,
+      'hello' => _unlockWindowsHello,
+      'biometric' => _unlockBiometric,
+      _ => _submit,
+    };
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -629,6 +691,10 @@ class _SetupUnlockScreenState extends ConsumerState<SetupUnlockScreen> {
                 icon: Icon(Icons.key_rounded, size: 17),
                 label: Text('主密码'),
               ),
+              if (notifier.canUseQuickPrefix)
+                const ButtonSegment(value: 'prefix', label: Text('快捷解锁')),
+              if (notifier.canUseWindowsHello)
+                const ButtonSegment(value: 'hello', label: Text('Windows Hello')),
               if (session.biometricEnrolled)
                 const ButtonSegment(
                   value: 'biometric',
@@ -637,21 +703,21 @@ class _SetupUnlockScreenState extends ConsumerState<SetupUnlockScreen> {
                 ),
             ],
             selected: {activeMethod},
-            onSelectionChanged: (s) {
-              ref
-                  .read(vaultSessionProvider.notifier)
-                  .setPreferredUnlockMethod(s.first);
+            onSelectionChanged: _submitting ? null : (s) {
+              _passwordController.clear();
+              notifier.setPreferredUnlockMethod(s.first);
             },
           ),
           const SizedBox(height: 18),
         ],
-        if (!useBioDefault)
+        if (!useBioDefault && !useHello)
           TextField(
             controller: _passwordController,
             obscureText: _obscure,
-            onSubmitted: (_) => _submit(),
+            enabled: !_submitting,
+            onSubmitted: (_) => submit(),
             decoration: InputDecoration(
-              labelText: '主密码',
+              labelText: usePrefix ? '主密码前四位' : '主密码',
               prefixIcon: const Icon(Icons.key_rounded),
               suffixIcon: IconButton(
                 icon: Icon(
@@ -674,23 +740,24 @@ class _SetupUnlockScreenState extends ConsumerState<SetupUnlockScreen> {
         const SizedBox(height: 20),
         SizedBox(
           height: 48,
-          child: useBioDefault
-              ? FilledButton.icon(
-                  onPressed: _submitting ? null : _unlockBiometric,
-                  icon: const Icon(Icons.fingerprint_rounded),
-                  label: const Text('使用生物识别解锁'),
-                )
-              : FilledButton.icon(
-                      onPressed: _submitting ? null : _submit,
-                      icon: _submitting
-                          ? const SizedBox(
-                              width: 18,
-                              height: 18,
-                              child: CircularProgressIndicator(strokeWidth: 2),
-                            )
-                          : const Icon(Icons.lock_open_rounded),
-                      label: const Text('解锁保险库'),
-                    ),
+          child: FilledButton.icon(
+            onPressed: _submitting ? null : submit,
+            icon: _submitting
+                ? const SizedBox(
+                    width: 18,
+                    height: 18,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : Icon(useBioDefault || useHello
+                    ? Icons.fingerprint_rounded
+                    : Icons.lock_open_rounded),
+            label: Text(switch (activeMethod) {
+              'prefix' => '使用密码前四位解锁',
+              'hello' => '使用 Windows Hello 解锁',
+              'biometric' => '使用生物识别解锁',
+              _ => '解锁保险库',
+            }),
+          ),
         ),
         const SizedBox(height: 8),
         TextButton(
@@ -724,6 +791,7 @@ class _SetupUnlockScreenState extends ConsumerState<SetupUnlockScreen> {
   @override
   Widget build(BuildContext context) {
     final session = ref.watch(vaultSessionProvider);
+    ref.watch(appThemeProvider.select((s) => s.clientSecurity));
     final theme = Theme.of(context);
     final isDark = theme.brightness == Brightness.dark;
     final liquidGlass = ref.watch(appThemeProvider.select((s) => s.liquidGlass));

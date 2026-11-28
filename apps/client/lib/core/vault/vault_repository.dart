@@ -48,6 +48,7 @@ class VaultRepository {
   static const _metaFailedUnlockCount = 'failed_unlock_count';
   static const _metaRecentlyViewedIds = 'recently_viewed_ids';
   static const _metaWrappedCloudSyncKey = 'wrapped_cloud_sync_key';
+  static const _metaPasswordReminder = 'password_reminder_at';
   static const _metaWrappedAutoBackupKey = 'wrapped_auto_backup_key';
 
   Uint8List? _userKey;
@@ -90,6 +91,35 @@ class VaultRepository {
       limit: 1,
     );
     return rows.isNotEmpty;
+  }
+
+  Future<String?> quickUnlockIdentity() async {
+    final meta = await _readMetaMap(await database.open());
+    final wrapped = meta[_metaWrappedUserKey];
+    if (wrapped == null) return null;
+    return base64Encode(await crypto.sha256(Uint8List.fromList(utf8.encode(wrapped))));
+  }
+
+  Future<bool> updatePasswordReminder({int? dueAfterDays}) async {
+    final db = await database.open();
+    final now = DateTime.now().toUtc();
+    return db.transaction((txn) async {
+      if (dueAfterDays != null) {
+        final rows = await txn.query('local_meta', where: 'key = ?',
+            whereArgs: [_metaPasswordReminder], limit: 1);
+        final previous = rows.isEmpty ? null
+            : DateTime.tryParse(rows.first['value'] as String);
+        if (previous != null && !now.isBefore(previous) &&
+            now.difference(previous) < Duration(days: dueAfterDays)) {
+          return false;
+        }
+      }
+      await txn.insert('local_meta', {
+        'key': _metaPasswordReminder,
+        'value': now.toIso8601String(),
+      }, conflictAlgorithm: ConflictAlgorithm.replace);
+      return true;
+    });
   }
 
   /// 读取上次记住的解锁方式（'password' 或 'biometric'）

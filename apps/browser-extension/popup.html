@@ -29,6 +29,7 @@
       border-radius: 10px;
       margin-bottom: 8px;
     }
+    input[type="checkbox"] { width: auto; }
     button {
       width: 100%;
       padding: 9px 12px;
@@ -57,6 +58,10 @@
     <h2>SafeCode 浏览器扩展</h2>
     <input id="master-pwd" type="password" placeholder="输入主密码解锁" />
     <button id="btn-unlock">解锁保险库</button>
+    <div id="quick-unlock-view" hidden>
+      <input id="quick-prefix" type="password" autocomplete="off" placeholder="输入主密码前四位" />
+      <button id="btn-quick-unlock" class="secondary">快捷解锁</button>
+    </div>
     <div id="error"></div>
   </div>
   <div id="vault-view" style="display:none">
@@ -71,6 +76,19 @@
       <button id="btn-gen" class="secondary">生成随机强密码</button>
       <button id="btn-save" style="margin-top:6px">加密保存</button>
       <button id="btn-lock" class="secondary">锁定</button>
+    </div>
+    <div class="card">
+      <label><input id="quick-enabled" type="checkbox" /> 启用密码前四位快捷解锁</label>
+      <label for="quick-days">主密码提醒间隔</label>
+      <select id="quick-days">
+        <option value="1">1 天</option>
+        <option value="3">3 天</option>
+        <option value="7">7 天</option>
+        <option value="10" selected>10 天</option>
+        <option value="14">14 天</option>
+        <option value="30">30 天</option>
+      </select>
+      <div id="quick-hint" class="muted">绑定当前浏览器配置，提醒不影响解锁。</div>
     </div>
   </div>
   <script type="module" src="popup.js"></script>

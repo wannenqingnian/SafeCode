@@ -54,7 +54,38 @@ class _TestVaultSessionNotifier extends VaultSessionNotifier {
   }
 }
 
+class _AutoBiometricNotifier extends _TestVaultSessionNotifier {
+  _AutoBiometricNotifier() : super([]) {
+    state = const VaultSessionState(
+      status: VaultAuthStatus.locked,
+      preferredUnlockMethod: 'biometric',
+      biometricEnrolled: true,
+    );
+  }
+
+  int attempts = 0;
+
+  @override
+  Future<bool> unlockWithBiometric() async {
+    attempts++;
+    return false;
+  }
+}
+
 void main() {
+  testWidgets('Opening the locked app starts the last selected biometric method once', (tester) async {
+    final notifier = _AutoBiometricNotifier();
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pumpWidget(ProviderScope(
+      overrides: [vaultSessionProvider.overrideWith((ref) => notifier)],
+      child: const MaterialApp(home: SetupUnlockScreen(isSetupMode: false)),
+    ));
+    await tester.pumpAndSettle();
+    expect(notifier.attempts, 1);
+    await tester.pump();
+    expect(notifier.attempts, 1);
+  });
+
   testWidgets('GeneratorScreen renders and switches modes cleanly',
       (WidgetTester tester) async {
     await tester.pumpWidget(
@@ -74,7 +105,7 @@ void main() {
     expect(find.textContaining('PIN 长度'), findsOneWidget);
   });
 
-  testWidgets('AutofillPickerScreen excludes items with allowAutofill disabled',
+  testWidgets('Website autofill matches the saved HTTPS host and excludes unrelated entries',
       (WidgetTester tester) async {
     final now = DateTime.now().toUtc();
     final items = [
@@ -85,7 +116,7 @@ void main() {
         payload: const VaultItemPayload(
           title: 'Allowed GitHub',
           username: 'allowed@example.com',
-          urls: ['https://github.com'],
+          urls: ['github.com/login'],
           allowAutofill: true,
         ),
         createdAt: now,
@@ -104,6 +135,26 @@ void main() {
         createdAt: now,
         updatedAt: now,
       ),
+      for (final (id, url) in [
+        ('Different subdomain', 'https://login.github.com'),
+        ('Insecure URL', 'http://github.com'),
+        ('Other website', 'https://example.com'),
+      ])
+        VaultItem(
+          id: id,
+          vaultId: 'default',
+          type: VaultItemType.websiteLogin,
+          payload: VaultItemPayload(
+            title: id,
+            urls: [url],
+            customFields: const [
+              CustomField(id: 'browser', label: 'App', value: 'com.example.browser',
+                  fieldType: 'app', isProtected: false),
+            ],
+          ),
+          createdAt: now,
+          updatedAt: now,
+        ),
     ];
 
     await tester.pumpWidget(
@@ -116,7 +167,7 @@ void main() {
         child: const MaterialApp(
           home: AutofillPickerScreen(
             request: AutofillRequestInfo(
-              packageName: '',
+              packageName: 'com.example.browser',
               webDomain: 'github.com',
             ),
           ),
@@ -127,7 +178,10 @@ void main() {
 
     expect(find.text('Allowed GitHub'), findsOneWidget);
     expect(find.text('Blocked GitHub'), findsNothing);
-    expect(find.text('匹配此应用的账号 (1)'), findsOneWidget);
+    expect(find.text('匹配此网站的账号 (1)'), findsOneWidget);
+    expect(find.text('Different subdomain'), findsNothing);
+    expect(find.text('Insecure URL'), findsNothing);
+    expect(find.text('Other website'), findsNothing);
     expect(find.text('已按单条设置隐藏 1 条关闭自动填充的密码'), findsOneWidget);
   });
 

@@ -1,7 +1,9 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io' show Platform;
 import 'dart:typed_data';
 
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:sqflite/sqflite.dart';
@@ -13,6 +15,7 @@ import '../importers/general_importer_exporter.dart';
 import '../importers/safeincloud/sic_importer_service.dart';
 import '../security/android_security_service.dart';
 import '../security/security_center_service.dart';
+import '../security/session_quick_unlock.dart';
 import '../sync/cloud_sync_engine.dart';
 import '../sync/sync_client.dart';
 import '../vault/vault_database.dart';
@@ -165,6 +168,32 @@ class VaultSessionNotifier extends StateNotifier<VaultSessionState> {
   Duration backgroundGraceDuration;
   bool lockOnExit = false;
   int maxFailedAttemptsBeforeWipe = 0;
+  static bool get isWindows => !kIsWeb && Platform.isWindows;
+  late final _quickUnlock = QuickUnlockStore(_repo.crypto);
+  bool _automaticAuthPending = true;
+  ClientSecuritySettings _clientSecurity = const ClientSecuritySettings();
+  bool _windowsSessionLocked = false;
+  int _lockGeneration = 0;
+
+  bool get canUseQuickPrefix =>
+      !_windowsSessionLocked && _clientSecurity.passwordPrefix && _quickUnlock.hasPrefix;
+  bool get canUseWindowsHello =>
+      isWindows && !_windowsSessionLocked && _clientSecurity.hello && _quickUnlock.hasHello;
+
+  String? get automaticAuthentication {
+    if (!_automaticAuthPending || _windowsSessionLocked || state.status != VaultAuthStatus.locked) {
+      return null;
+    }
+    if (state.preferredUnlockMethod == 'biometric' && state.biometricEnrolled) {
+      return 'biometric';
+    }
+    if (state.preferredUnlockMethod == 'hello' && canUseWindowsHello && _clientSecurity.autoHello) {
+      return 'hello';
+    }
+    return null;
+  }
+
+  void consumeAutomaticAuthentication() => _automaticAuthPending = false;
 
   Timer? _idleTimer;
   DateTime? _backgroundedAt;
@@ -178,6 +207,8 @@ class VaultSessionNotifier extends StateNotifier<VaultSessionState> {
       _repo.getRecentlyViewedIds(),
     ]);
     final initialized = results[0] as bool;
+    if (initialized) await _quickUnlock.load(await _repo.quickUnlockIdentity());
+    if (!mounted) return;
     final bioAvail = results[1] as bool;
     final bioEnrolled = results[2] as bool;
     final preferred = results[3] as String;
@@ -217,6 +248,7 @@ class VaultSessionNotifier extends StateNotifier<VaultSessionState> {
       final recoveryCode = await _repo.initializeNewVault(
         masterPassword: masterPassword,
       );
+      await _recordFullPassword(masterPassword);
       _syncUnlockedState(
         pendingRecoveryCode: recoveryCode,
         pendingPostSetupAction: postSetupAction,
@@ -254,11 +286,16 @@ class VaultSessionNotifier extends StateNotifier<VaultSessionState> {
     }
 
     state = state.copyWith(clearError: true);
+    final generation = _lockGeneration;
     try {
+      if (_windowsSessionLocked) return false;
       await _repo.unlock(masterPassword);
       await _repo.resetFailedUnlockCount();
       await _repo.setPreferredUnlockMethod('password');
       final recentIds = await _repo.getRecentlyViewedIds();
+      if (_unlockWasInterrupted(generation)) return false;
+      await _recordFullPassword(masterPassword);
+      if (_unlockWasInterrupted(generation)) return false;
       _syncUnlockedState(
         failedAttempts: 0,
         preferredMethod: 'password',
@@ -301,6 +338,8 @@ class VaultSessionNotifier extends StateNotifier<VaultSessionState> {
   }
 
   Future<void> eraseAllLocalData() async {
+    _lockGeneration++;
+    await _clearQuickUnlock();
     _idleTimer?.cancel();
     _backgroundedAt = null;
     await _security.clearBiometric();
@@ -313,6 +352,7 @@ class VaultSessionNotifier extends StateNotifier<VaultSessionState> {
   }
 
   Future<bool> unlockWithBiometric() async {
+    _automaticAuthPending = false;
     state = state.copyWith(clearError: true);
     Uint8List? userKey;
     try {
@@ -332,11 +372,183 @@ class VaultSessionNotifier extends StateNotifier<VaultSessionState> {
     }
   }
 
+  void updateClientSecurity(ClientSecuritySettings settings) {
+    final helloChanged = _clientSecurity.hello != settings.hello;
+    _clientSecurity = settings;
+    if (helloChanged) _lockGeneration++;
+    _refreshUnlockOptions();
+  }
+
+  Future<void> setQuickUnlockOptions(ClientSecuritySettings settings) async {
+    if (settings.passwordPrefix && !_clientSecurity.passwordPrefix &&
+        (_repo.sessionMasterPassword?.runes.length ?? 0) < 8) {
+      throw StateError('请先用至少八个字符的完整主密码解锁，再启用快捷解锁。');
+    }
+    if (settings.hello != _clientSecurity.hello ||
+        settings.passwordPrefix != _clientSecurity.passwordPrefix) {
+      await _saveQuickUnlock(settings, _repo.sessionMasterPassword);
+      if (settings.hello && !_clientSecurity.hello) {
+        await setPreferredUnlockMethod('hello');
+      }
+    }
+  }
+
+  Future<void> _recordFullPassword(String password) async {
+    _automaticAuthPending = false;
+    try {
+      await _repo.updatePasswordReminder();
+      if (_clientSecurity.passwordPrefix || (isWindows && _clientSecurity.hello)) {
+        await _saveQuickUnlock(_clientSecurity, password);
+      }
+    } catch (_) {
+      // Device storage can be unavailable while ordinary password unlock still works.
+    }
+  }
+
+  Future<void> _saveQuickUnlock(ClientSecuritySettings settings, String? password) async {
+    await _quickUnlock.load(await _repo.quickUnlockIdentity());
+    if (!settings.passwordPrefix && !(isWindows && settings.hello)) {
+      await _quickUnlock.clear();
+      return;
+    }
+    final key = _repo.exportCurrentUserKeyCopy();
+    try {
+      await _quickUnlock.configure(
+        settings: isWindows ? settings : settings.copyWith(hello: false),
+        userKey: key,
+        password: password,
+      );
+    } finally {
+      key.fillRange(0, key.length, 0);
+    }
+  }
+
+  Future<void> _clearQuickUnlock() async {
+    try {
+      await _quickUnlock.clear();
+    } catch (_) {
+      // An old secure record cannot open a newly initialized vault.
+    }
+  }
+
+  Future<bool> takePasswordReminder() async {
+    if (state.status != VaultAuthStatus.unlocked ||
+        !const ['prefix', 'hello', 'biometric'].contains(state.preferredUnlockMethod)) {
+      return false;
+    }
+    return _repo.updatePasswordReminder(dueAfterDays: _clientSecurity.reverifyDays);
+  }
+
+  void _refreshUnlockOptions() {
+    if (mounted && state.status == VaultAuthStatus.locked) state = state.copyWith();
+  }
+
+  void onWindowsSessionChanged(bool locked) {
+    _windowsSessionLocked = locked;
+    if (!locked) _automaticAuthPending = true;
+    if (locked && _clientSecurity.lockWithWindows) {
+      lock();
+    } else {
+      if (locked) _lockGeneration++;
+      _refreshUnlockOptions();
+    }
+  }
+
+  void onWindowsWindowClosing() {
+    _lockGeneration++;
+    if (_clientSecurity.lockOnClose) lock();
+  }
+
+  void onWindowsWindowActivated() => _refreshUnlockOptions();
+
+  Future<void> changeMasterPassword({
+    required String currentPassword,
+    required String newPassword,
+  }) async {
+    await _repo.changeMasterPassword(
+      currentPassword: currentPassword, newPassword: newPassword,
+    );
+    _lockGeneration++;
+    await _recordFullPassword(newPassword);
+  }
+
+  Future<bool> unlockWithQuickPrefix(String prefix) async {
+    if (state.status != VaultAuthStatus.locked || !canUseQuickPrefix) return false;
+    _automaticAuthPending = false;
+    final generation = _lockGeneration;
+    try {
+      final key = await _quickUnlock.usePrefix(prefix);
+      if (!mounted) {
+        if (key != null) key.fillRange(0, key.length, 0);
+        return false;
+      }
+      if (key == null) {
+        state = state.copyWith(errorMessage: canUseQuickPrefix
+            ? '密码前四位不正确'
+            : '快捷解锁尝试次数过多，请使用完整主密码');
+        return false;
+      }
+      return await _unlockWithQuickKey(key, generation, 'prefix');
+    } catch (_) {
+      _refreshUnlockOptions();
+      if (mounted) state = state.copyWith(errorMessage: '系统安全存储不可用，请使用完整主密码');
+      return false;
+    }
+  }
+
+  Future<bool> unlockWithWindowsHello() async {
+    if (state.status != VaultAuthStatus.locked || !canUseWindowsHello) return false;
+    _automaticAuthPending = false;
+    final generation = _lockGeneration;
+    try {
+      if (await WindowsSecurity.verifyHello() &&
+          mounted && generation == _lockGeneration &&
+          canUseWindowsHello && state.status == VaultAuthStatus.locked) {
+        final key = await _quickUnlock.useVerifiedHello();
+        if (key != null) return await _unlockWithQuickKey(key, generation, 'hello');
+      }
+    } catch (_) {
+      // A canceled system prompt or unavailable secure store falls back to password.
+    }
+    if (mounted && generation == _lockGeneration) {
+      state = state.copyWith(errorMessage: 'Windows Hello 未完成，请重试或使用主密码');
+    }
+    return false;
+  }
+
+  bool _unlockWasInterrupted(int generation) {
+    if (mounted && generation == _lockGeneration && !_windowsSessionLocked) return false;
+    _repo.lock();
+    return true;
+  }
+
+  Future<bool> _unlockWithQuickKey(Uint8List key, int generation, String method) async {
+    state = state.copyWith(clearError: true);
+    try {
+      if (!mounted || generation != _lockGeneration || _windowsSessionLocked) return false;
+      await _repo.unlockWithUserKey(key);
+      if (_unlockWasInterrupted(generation)) return false;
+      await _repo.setPreferredUnlockMethod(method);
+      if (_unlockWasInterrupted(generation)) return false;
+      _syncUnlockedState(preferredMethod: method);
+      _resetIdleTimer();
+      return true;
+    } catch (_) {
+      _repo.lock();
+      await _clearQuickUnlock();
+      if (mounted) state = state.copyWith(errorMessage: '快捷解锁失败，请使用完整主密码');
+      return false;
+    } finally {
+      key.fillRange(0, key.length, 0);
+    }
+  }
+
   Future<bool> enableBiometricUnlock() async {
     final userKey = _repo.exportCurrentUserKeyCopy();
     try {
       await _security.enrollBiometric(userKey);
-      state = state.copyWith(biometricEnrolled: true);
+      await _repo.setPreferredUnlockMethod('biometric');
+      state = state.copyWith(biometricEnrolled: true, preferredUnlockMethod: 'biometric');
       return true;
     } catch (_) {
       return false;
@@ -361,6 +573,8 @@ class VaultSessionNotifier extends StateNotifier<VaultSessionState> {
         newMasterPassword: newPassword,
       );
       await _security.clearBiometric();
+      _lockGeneration++;
+      await _recordFullPassword(newPassword);
       _syncUnlockedState(failedAttempts: 0, bioEnrolled: false);
       _resetIdleTimer();
       return true;
@@ -410,7 +624,7 @@ class VaultSessionNotifier extends StateNotifier<VaultSessionState> {
   }
 
   void updateIdleLockMinutes(int minutes) {
-    idleLockDuration = Duration(minutes: minutes.clamp(1, 60));
+    idleLockDuration = Duration(minutes: minutes.clamp(isWindows ? 0 : 1, 60));
     if (state.status == VaultAuthStatus.unlocked) {
       _resetIdleTimer();
     }
@@ -418,10 +632,11 @@ class VaultSessionNotifier extends StateNotifier<VaultSessionState> {
 
   void _resetIdleTimer() {
     _idleTimer?.cancel();
-    _idleTimer = Timer(idleLockDuration, lock);
+    if (idleLockDuration > Duration.zero) _idleTimer = Timer(idleLockDuration, lock);
   }
 
   void lock() {
+    _lockGeneration++;
     _idleTimer?.cancel();
     _backgroundedAt = null;
     _repo.lock();
@@ -433,6 +648,8 @@ class VaultSessionNotifier extends StateNotifier<VaultSessionState> {
         biometricEnrolled: state.biometricEnrolled,
         recentlyViewedIds: state.recentlyViewedIds,
       );
+    } else {
+      _refreshUnlockOptions();
     }
   }
 
@@ -541,10 +758,13 @@ class VaultSessionNotifier extends StateNotifier<VaultSessionState> {
 
 final vaultSessionProvider =
     StateNotifierProvider<VaultSessionNotifier, VaultSessionState>((ref) {
-  return VaultSessionNotifier(
+  final notifier = VaultSessionNotifier(
     ref.watch(vaultRepositoryProvider),
     ref.watch(androidSecurityProvider),
   );
+  ref.listen(appThemeProvider.select((theme) => theme.clientSecurity),
+      (_, settings) => notifier.updateClientSecurity(settings), fireImmediately: true);
+  return notifier;
 });
 
 enum VaultSortMode {
@@ -585,6 +805,7 @@ class AppThemeState {
     this.screenSecure = true,
     this.idleLockMinutes = 5,
     this.lockOnExit = false,
+    this.clientSecurity = const ClientSecuritySettings(),
     this.maxFailedAttemptsBeforeWipe = 0,
     this.autofillCopyTotp = true,
     this.useBuiltInBrowser = true,
@@ -606,6 +827,7 @@ class AppThemeState {
   final bool screenSecure;
   final int idleLockMinutes;
   final bool lockOnExit;
+  final ClientSecuritySettings clientSecurity;
   final int maxFailedAttemptsBeforeWipe;
   final bool autofillCopyTotp;
   final bool useBuiltInBrowser;
@@ -627,6 +849,7 @@ class AppThemeState {
     bool? screenSecure,
     int? idleLockMinutes,
     bool? lockOnExit,
+    ClientSecuritySettings? clientSecurity,
     int? maxFailedAttemptsBeforeWipe,
     bool? autofillCopyTotp,
     bool? useBuiltInBrowser,
@@ -648,6 +871,7 @@ class AppThemeState {
       screenSecure: screenSecure ?? this.screenSecure,
       idleLockMinutes: idleLockMinutes ?? this.idleLockMinutes,
       lockOnExit: lockOnExit ?? this.lockOnExit,
+      clientSecurity: clientSecurity ?? this.clientSecurity,
       maxFailedAttemptsBeforeWipe:
           maxFailedAttemptsBeforeWipe ?? this.maxFailedAttemptsBeforeWipe,
       autofillCopyTotp: autofillCopyTotp ?? this.autofillCopyTotp,
@@ -709,6 +933,9 @@ class AppThemeNotifier extends StateNotifier<AppThemeState> {
             screenSecure: m['screenSecure'] as bool? ?? state.screenSecure,
             idleLockMinutes: m['idleLockMinutes'] as int? ?? state.idleLockMinutes,
             lockOnExit: m['lockOnExit'] as bool? ?? state.lockOnExit,
+            clientSecurity: ClientSecuritySettings.fromJson(
+              m['clientSecurity'] as Map<String, dynamic>? ?? const {},
+            ),
             maxFailedAttemptsBeforeWipe:
                 m['maxFailedAttemptsBeforeWipe'] as int? ??
                     state.maxFailedAttemptsBeforeWipe,
@@ -760,6 +987,7 @@ class AppThemeNotifier extends StateNotifier<AppThemeState> {
             'screenSecure': state.screenSecure,
             'idleLockMinutes': state.idleLockMinutes,
             'lockOnExit': state.lockOnExit,
+            'clientSecurity': state.clientSecurity.toJson(),
             'maxFailedAttemptsBeforeWipe': state.maxFailedAttemptsBeforeWipe,
             'autofillCopyTotp': state.autofillCopyTotp,
             'useBuiltInBrowser': state.useBuiltInBrowser,
@@ -789,6 +1017,11 @@ class AppThemeNotifier extends StateNotifier<AppThemeState> {
 
   void setLockOnExit(bool v) {
     state = state.copyWith(lockOnExit: v);
+    _savePrefs();
+  }
+
+  void setClientSecurity(ClientSecuritySettings settings) {
+    state = state.copyWith(clientSecurity: settings);
     _savePrefs();
   }
 

@@ -16,7 +16,7 @@ export function generateSecurePassword(length = 16) {
   return out;
 }
 
-export async function deriveAesKey(masterPassword, saltBytes) {
+export async function deriveAesKey(masterPassword, saltBytes, extractable = false) {
   const baseKey = await crypto.subtle.importKey(
     'raw',
     enc.encode(masterPassword),
@@ -33,15 +33,19 @@ export async function deriveAesKey(masterPassword, saltBytes) {
     },
     baseKey,
     { name: 'AES-GCM', length: 256 },
-    false,
+    extractable,
     ['encrypt', 'decrypt']
   );
 }
 
 export async function encryptJson(obj, masterPassword) {
   const salt = crypto.getRandomValues(new Uint8Array(16));
-  const iv = crypto.getRandomValues(new Uint8Array(12));
   const key = await deriveAesKey(masterPassword, salt);
+  return encryptJsonWithKey(obj, key, salt);
+}
+
+export async function encryptJsonWithKey(obj, key, salt) {
+  const iv = crypto.getRandomValues(new Uint8Array(12));
   const ct = await crypto.subtle.encrypt(
     { name: 'AES-GCM', iv },
     key,
@@ -57,9 +61,13 @@ export async function encryptJson(obj, masterPassword) {
 
 export async function decryptJson(box, masterPassword) {
   const salt = Uint8Array.from(atob(box.salt), (c) => c.charCodeAt(0));
+  const key = await deriveAesKey(masterPassword, salt);
+  return decryptJsonWithKey(box, key);
+}
+
+export async function decryptJsonWithKey(box, key) {
   const iv = Uint8Array.from(atob(box.iv), (c) => c.charCodeAt(0));
   const ct = Uint8Array.from(atob(box.ct), (c) => c.charCodeAt(0));
-  const key = await deriveAesKey(masterPassword, salt);
   const pt = await crypto.subtle.decrypt({ name: 'AES-GCM', iv }, key, ct);
   return JSON.parse(dec.decode(pt));
 }

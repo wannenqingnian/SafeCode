@@ -3,6 +3,11 @@ const vaultView = document.getElementById('vault-view');
 const pwdInput = document.getElementById('master-pwd');
 const errBox = document.getElementById('error');
 const matchesBox = document.getElementById('matches');
+const quickView = document.getElementById('quick-unlock-view');
+const prefixInput = document.getElementById('quick-prefix');
+const quickEnabled = document.getElementById('quick-enabled');
+const quickDays = document.getElementById('quick-days');
+const quickHint = document.getElementById('quick-hint');
 
 async function getActiveTab() {
   const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
@@ -11,6 +16,10 @@ async function getActiveTab() {
 
 async function refresh() {
   const status = await chrome.runtime.sendMessage({ type: 'GET_STATUS' });
+  quickView.hidden = !status.quickAvailable || status.unlocked;
+  quickEnabled.checked = status.quickSettings?.enabled === true;
+  quickDays.value = status.quickSettings?.days ?? 10;
+  quickDays.disabled = !quickEnabled.checked;
   if (!status.unlocked) {
     unlockView.style.display = 'block';
     vaultView.style.display = 'none';
@@ -63,6 +72,36 @@ document.getElementById('btn-unlock').onclick = async () => {
   }
   pwdInput.value = '';
   await refresh();
+};
+
+document.getElementById('btn-quick-unlock').onclick = async () => {
+  const prefix = prefixInput.value;
+  if (Array.from(prefix).length !== 4) return;
+  prefixInput.value = '';
+  const res = await chrome.runtime.sendMessage({ type: 'QUICK_UNLOCK', prefix });
+  errBox.textContent = res.ok ? '' : '快捷解锁失败，请重试或输入完整主密码';
+  await refresh();
+  if (res.reminder) quickHint.textContent = '请记住保险库的完整主密码。';
+};
+
+async function saveQuickSettings() {
+  const res = await chrome.runtime.sendMessage({
+    type: 'SET_QUICK_UNLOCK',
+    enabled: quickEnabled.checked,
+    days: Number(quickDays.value),
+  });
+  quickHint.textContent = !res.ok
+    ? '无法保存快捷解锁设置'
+    : quickEnabled.checked && !res.armed
+      ? '请使用至少八个字符的完整主密码重新解锁。'
+      : '绑定当前浏览器配置，提醒不影响解锁。';
+  await refresh();
+}
+
+quickEnabled.onchange = saveQuickSettings;
+quickDays.onchange = saveQuickSettings;
+prefixInput.onkeydown = (event) => {
+  if (event.key === 'Enter') document.getElementById('btn-quick-unlock').click();
 };
 
 document.getElementById('btn-gen').onclick = async () => {

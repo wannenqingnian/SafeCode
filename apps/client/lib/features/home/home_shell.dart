@@ -33,8 +33,22 @@ class _HomeShellState extends ConsumerState<HomeShell>
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _syncPolicyAndAutoBackup();
       _maybeShowRecoveryKeyDialog();
+      _maybeRemindAboutPassword();
       _checkPendingAutofill();
     });
+  }
+
+  Future<void> _maybeRemindAboutPassword() async {
+    try {
+      final due = await ref.read(vaultSessionProvider.notifier).takePasswordReminder();
+      if (mounted && due) {
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+          content: Text('请记住保险库的完整主密码，并将恢复码保存在安全的地方。'),
+        ));
+      }
+    } catch (_) {
+      // Reminder failures should not affect vault access.
+    }
   }
 
   Future<void> _syncPolicyAndAutoBackup() async {
@@ -69,6 +83,7 @@ class _HomeShellState extends ConsumerState<HomeShell>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (VaultSessionNotifier.isWindows) return;
     final notifier = ref.read(vaultSessionProvider.notifier);
     if (state == AppLifecycleState.paused) {
       notifier.onAppPaused();
@@ -544,7 +559,9 @@ class _HomeShellState extends ConsumerState<HomeShell>
                                     ),
                                     const SizedBox(height: 4),
                                     Tooltip(
-                                      message: '立即锁定 (Ctrl+L)',
+                                      message: VaultSessionNotifier.isWindows
+                                          ? '立即锁定保险库 (Ctrl+L)'
+                                          : '立即锁定 (Ctrl+L)',
                                       child: Material(
                                         color: Colors.transparent,
                                         borderRadius: BorderRadius.circular(12),

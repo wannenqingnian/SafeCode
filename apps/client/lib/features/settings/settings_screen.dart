@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../core/security/session_quick_unlock.dart';
 import '../../core/state/vault_providers.dart';
 import '../../core/sync/sync_client.dart';
 import '../../core/theme/liquid_glass.dart';
@@ -12,8 +13,32 @@ import '../import_export/import_export_screen.dart';
 import '../sync/sync_devices_screen.dart';
 import '../vault/vault_manage_screen.dart';
 
+final _windowsHelloAvailable = FutureProvider.autoDispose<bool>(
+  (ref) => WindowsSecurity.helloAvailable(),
+);
+
 class SettingsScreen extends ConsumerWidget {
   const SettingsScreen({super.key});
+
+  Future<void> _saveUnlockOptions(
+    BuildContext context, WidgetRef ref, ClientSecuritySettings options,
+  ) async {
+    final theme = ref.read(appThemeProvider.notifier);
+    try {
+      await ref.read(vaultSessionProvider.notifier).setQuickUnlockOptions(options);
+      theme.setClientSecurity(options);
+    } on StateError catch (error) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(error.message)));
+      }
+    } catch (_) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('系统安全存储不可用，无法调整快捷解锁。')),
+        );
+      }
+    }
+  }
 
   static const _seedColors = [
     Color(0xFF2563EB),
@@ -71,7 +96,7 @@ class SettingsScreen extends ConsumerWidget {
     );
     if (ok == true && context.mounted) {
       try {
-        await ref.read(vaultRepositoryProvider).changeMasterPassword(
+        await ref.read(vaultSessionProvider.notifier).changeMasterPassword(
               currentPassword: oldCtrl.text,
               newPassword: newCtrl.text,
             );
@@ -287,6 +312,9 @@ class SettingsScreen extends ConsumerWidget {
     final themeNotifier = ref.read(appThemeProvider.notifier);
     final session = ref.watch(vaultSessionProvider);
     final sessionNotifier = ref.read(vaultSessionProvider.notifier);
+    final windows = VaultSessionNotifier.isWindows;
+    final security = themeState.clientSecurity;
+    final helloAvailable = windows && (ref.watch(_windowsHelloAvailable).valueOrNull ?? false);
 
     return Scaffold(
       appBar: AppBar(title: const Text('设置')),
@@ -371,8 +399,59 @@ class SettingsScreen extends ConsumerWidget {
             ],
           ),
           AppGroupedSection(
-            title: '安全管理',
+            title: '认证',
             children: [
+              ListTile(
+                leading: const Icon(Icons.bolt_outlined),
+                title: const Text('快捷解锁'),
+                subtitle: const Text('启用后可在本设备上使用密码前四位解锁'),
+                trailing: DropdownButton<bool>(
+                  value: security.passwordPrefix,
+                  items: const [
+                    DropdownMenuItem(value: false, child: Text('关闭')),
+                    DropdownMenuItem(value: true, child: Text('密码前四位')),
+                  ],
+                  onChanged: (v) {
+                    if (v != null) _saveUnlockOptions(context, ref, security.copyWith(passwordPrefix: v));
+                  },
+                ),
+              ),
+              if (windows) ...[
+                SwitchListTile(
+                  secondary: const Icon(Icons.fingerprint_rounded),
+                  title: const Text('使用 Windows Hello 解锁'),
+                  subtitle: !helloAvailable
+                      ? const Text('需要 Windows 11，并在系统登录选项中设置 Windows Hello')
+                      : const Text('使用 Windows 登录验证解锁保险库'),
+                  value: security.hello,
+                  onChanged: !helloAvailable && !security.hello ? null : (v) {
+                    _saveUnlockOptions(context, ref, security.copyWith(hello: v));
+                  },
+                ),
+                SwitchListTile(
+                  title: const Text('自动启动 Windows Hello'),
+                  value: security.autoHello,
+                  onChanged: !security.hello || !helloAvailable ? null : (v) {
+                    themeNotifier.setClientSecurity(security.copyWith(autoHello: v));
+                  },
+                ),
+              ],
+              ListTile(
+                leading: const Icon(Icons.event_repeat_outlined),
+                title: const Text('主密码提醒间隔'),
+                subtitle: const Text('快捷解锁、指纹或 Windows Hello 解锁后仅提醒'),
+                trailing: DropdownButton<int>(
+                  value: security.reverifyDays,
+                  items: ClientSecuritySettings.intervals
+                      .map((days) => DropdownMenuItem(value: days, child: Text('$days 天')))
+                      .toList(),
+                  onChanged: !security.passwordPrefix && !session.biometricEnrolled &&
+                      !(windows && security.hello) ? null : (v) {
+                    if (v != null) themeNotifier.setClientSecurity(security.copyWith(reverifyDays: v));
+                  },
+                ),
+              ),
+              if (!windows)
               SwitchListTile(
                 secondary: const Icon(Icons.fingerprint_rounded),
                 title: const Text('强生物识别解锁'),
@@ -393,16 +472,52 @@ class SettingsScreen extends ConsumerWidget {
                         }
                       },
               ),
+            ],
+          ),
+          AppGroupedSection(
+            title: '锁定',
+            children: [
+              if (windows) ...[
+                SwitchListTile(
+                  title: const Text('锁定计算机时锁定'),
+                  value: security.lockWithWindows,
+                  onChanged: (v) => themeNotifier.setClientSecurity(security.copyWith(lockWithWindows: v)),
+                ),
+                SwitchListTile(
+                  title: const Text('关闭窗口时锁定'),
+                  value: security.lockOnClose,
+                  onChanged: (v) => themeNotifier.setClientSecurity(security.copyWith(lockOnClose: v)),
+                ),
+              ],
               SwitchListTile(
                 secondary: const Icon(Icons.exit_to_app_rounded),
-                title: const Text('切后台立即锁定'),
+                title: Text(windows ? '切到后台时锁定' : '切后台立即锁定'),
                 value: themeState.lockOnExit,
                 onChanged: (v) {
                   themeNotifier.setLockOnExit(v);
                   sessionNotifier.lockOnExit = v;
                 },
               ),
-              ListTile(
+              if (windows)
+                ListTile(
+                  leading: const Icon(Icons.timer_outlined),
+                  title: Text(themeState.idleLockMinutes == 0
+                      ? '无操作时自动锁定：从不'
+                      : '无操作时自动锁定：${themeState.idleLockMinutes} 分钟'),
+                  subtitle: Slider(
+                    value: themeState.idleLockMinutes.clamp(0, 60).toDouble(),
+                    max: 60,
+                    divisions: 60,
+                    label: themeState.idleLockMinutes == 0
+                        ? '从不'
+                        : '${themeState.idleLockMinutes} 分钟',
+                    onChanged: (minutes) {
+                      themeNotifier.setIdleLockMinutes(minutes.round());
+                      sessionNotifier.updateIdleLockMinutes(minutes.round());
+                    },
+                  ),
+                )
+              else ListTile(
                 leading: const Icon(Icons.timer_outlined),
                 title: const Text('自动锁定时间'),
                 trailing: DropdownButton<int>(
@@ -419,6 +534,18 @@ class SettingsScreen extends ConsumerWidget {
                   },
                 ),
               ),
+              ListTile(
+                leading: const Icon(Icons.lock_rounded),
+                title: Text(windows ? '立即锁定保险库' : '立即锁定'),
+                onTap: () => WidgetsBinding.instance.addPostFrameCallback((_) {
+                  sessionNotifier.lock();
+                }),
+              ),
+            ],
+          ),
+          AppGroupedSection(
+            title: '安全管理',
+            children: [
               ListTile(
                 leading: const Icon(Icons.local_fire_department_outlined),
                 title: const Text('数据自毁（错误次数上限）'),
@@ -477,13 +604,6 @@ class SettingsScreen extends ConsumerWidget {
                 subtitle: const Text('遗失或泄露时轮换新恢复密钥，旧密钥立即作废'),
                 trailing: const Icon(Icons.chevron_right_rounded),
                 onTap: () => _showRegenerateRecoveryKeyDialog(context, ref),
-              ),
-              ListTile(
-                leading: const Icon(Icons.lock_rounded),
-                title: const Text('立即锁定'),
-                onTap: () => WidgetsBinding.instance.addPostFrameCallback((_) {
-                  sessionNotifier.lock();
-                }),
               ),
               ListTile(
                 leading: Icon(

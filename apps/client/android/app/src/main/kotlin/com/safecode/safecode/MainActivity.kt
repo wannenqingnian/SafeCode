@@ -29,10 +29,10 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 
-class MainActivity : FlutterFragmentActivity() {
+open class MainActivity : FlutterFragmentActivity() {
     companion object {
         private const val SECURITY_CHANNEL = "com.safecode.safecode/security"
-        private const val ACTION_AUTOFILL = "com.safecode.safecode.ACTION_AUTOFILL"
+        internal const val ACTION_AUTOFILL = "com.safecode.safecode.ACTION_AUTOFILL"
         private const val WINDOW_PREFS = "safecode_window_prefs"
         private const val PREF_SCREEN_SECURE = "screen_secure"
     }
@@ -98,7 +98,7 @@ class MainActivity : FlutterFragmentActivity() {
 
     @Suppress("DEPRECATION")
     private fun captureAutofillIntent(intent: Intent?) {
-        if (intent?.action != ACTION_AUTOFILL) return
+        if (this !is AutofillAuthenticationActivity || intent?.action != ACTION_AUTOFILL) return
         pendingAutofillPackage = intent.getStringExtra("autofill_package_name")
         pendingAutofillDomain = intent.getStringExtra("autofill_web_domain")
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
