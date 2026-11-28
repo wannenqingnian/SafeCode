@@ -10,7 +10,7 @@ import '../generator/generator_screen.dart';
 import '../import_export/import_export_screen.dart';
 import '../security/security_center_screen.dart';
 import '../settings/settings_screen.dart';
-import '../sic_import/sic_import_wizard_screen.dart';
+import '../sync/sync_devices_screen.dart';
 import '../vault/vault_list_screen.dart';
 
 class HomeShell extends ConsumerStatefulWidget {
@@ -146,10 +146,11 @@ class _HomeShellState extends ConsumerState<HomeShell>
               notifier.acknowledgeRecoveryCode();
               notifier.clearPostSetupAction();
               Navigator.of(ctx).pop();
-              if (postAction == 'sic_import' && mounted) {
+              if (postAction == 'cloud_restore' && mounted) {
                 Navigator.of(context).push(
                   MaterialPageRoute<void>(
-                    builder: (_) => const SicImportWizardScreen(),
+                    builder: (_) =>
+                        const SyncDevicesScreen(isRestoreFlow: true),
                   ),
                 );
               } else if (postAction == 'general_import' && mounted) {

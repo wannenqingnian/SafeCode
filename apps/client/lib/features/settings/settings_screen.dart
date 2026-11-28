@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/state/vault_providers.dart';
+import '../../core/sync/sync_client.dart';
 import '../../core/theme/liquid_glass.dart';
 import '../../core/update/update_service.dart';
 import '../import_export/import_export_screen.dart';
@@ -370,6 +371,13 @@ class SettingsScreen extends ConsumerWidget {
               ListTile(
                 leading: const Icon(Icons.cloud_sync_outlined),
                 title: const Text('云端同步'),
+                subtitle: themeState.syncConfig.formattedLastSyncAt != null
+                    ? Text(
+                        '最近同步：${themeState.syncConfig.formattedLastSyncAt}',
+                      )
+                    : (themeState.syncConfig.provider != CloudSyncProvider.none
+                        ? const Text('尚未同步')
+                        : null),
                 trailing: Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [

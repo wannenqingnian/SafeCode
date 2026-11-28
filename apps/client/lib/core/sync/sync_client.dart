@@ -82,6 +82,22 @@ class SyncConfig {
   String get providerLabel =>
       provider == CloudSyncProvider.none ? '未开启' : provider.shortLabel;
 
+  /// 将同步时间格式化为本地可读字符串 (YYYY-MM-DD HH:mm:ss)
+  static String formatSyncTime(DateTime dt) {
+    final local = dt.toLocal();
+    final y = local.year.toString().padLeft(4, '0');
+    final m = local.month.toString().padLeft(2, '0');
+    final d = local.day.toString().padLeft(2, '0');
+    final hh = local.hour.toString().padLeft(2, '0');
+    final mm = local.minute.toString().padLeft(2, '0');
+    final ss = local.second.toString().padLeft(2, '0');
+    return '$y-$m-$d $hh:$mm:$ss';
+  }
+
+  /// 最近一次成功同步的本地时间字符串；尚未同步时返回 null
+  String? get formattedLastSyncAt =>
+      lastSyncAt != null ? formatSyncTime(lastSyncAt!) : null;
+
   SyncConfig copyWith({
     CloudSyncProvider? provider,
     String? serverUrl,

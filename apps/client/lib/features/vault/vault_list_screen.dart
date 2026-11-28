@@ -221,7 +221,7 @@ class _VaultListScreenState extends ConsumerState<VaultListScreen> {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(
-              '同步完成 (Rev ${report.newVaultRevision})：拉取 ${report.pulledNew + report.pulledUpdated} · 上传 ${report.pushedCount}',
+              '同步完成 (Rev ${report.newVaultRevision}) · ${SyncConfig.formatSyncTime(report.syncedAt)} · 拉取 ${report.pulledNew + report.pulledUpdated} · 上传 ${report.pushedCount}',
             ),
           ),
         );
@@ -623,6 +623,16 @@ class _VaultListScreenState extends ConsumerState<VaultListScreen> {
                                   color: theme.colorScheme.onSurfaceVariant,
                                 ),
                               ),
+                              if (themeState.syncConfig.formattedLastSyncAt !=
+                                  null)
+                                Text(
+                                  '最近：${themeState.syncConfig.formattedLastSyncAt}',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: theme.textTheme.labelSmall?.copyWith(
+                                    color: theme.colorScheme.onSurfaceVariant,
+                                  ),
+                                ),
                             ],
                           ),
                         ),
@@ -876,17 +886,23 @@ class _VaultListScreenState extends ConsumerState<VaultListScreen> {
                   });
               }
             },
-            itemBuilder: (_) => const [
+            itemBuilder: (_) => [
               PopupMenuItem(
                 value: 'sync',
                 child: ListTile(
                   dense: true,
                   contentPadding: EdgeInsets.zero,
-                  leading: Icon(Icons.cloud_sync_outlined, size: 20),
-                  title: Text('同步'),
+                  leading: const Icon(Icons.cloud_sync_outlined, size: 20),
+                  title: const Text('同步'),
+                  subtitle: themeState.syncConfig.formattedLastSyncAt != null
+                      ? Text(
+                          '最近：${themeState.syncConfig.formattedLastSyncAt}',
+                          style: theme.textTheme.labelSmall,
+                        )
+                      : null,
                 ),
               ),
-              PopupMenuItem(
+              const PopupMenuItem(
                 value: 'browser',
                 child: ListTile(
                   dense: true,
@@ -895,7 +911,7 @@ class _VaultListScreenState extends ConsumerState<VaultListScreen> {
                   title: Text('内置浏览器'),
                 ),
               ),
-              PopupMenuItem(
+              const PopupMenuItem(
                 value: 'sort',
                 child: ListTile(
                   dense: true,
@@ -904,7 +920,7 @@ class _VaultListScreenState extends ConsumerState<VaultListScreen> {
                   title: Text('排序'),
                 ),
               ),
-              PopupMenuItem(
+              const PopupMenuItem(
                 value: 'tags',
                 child: ListTile(
                   dense: true,
@@ -913,7 +929,7 @@ class _VaultListScreenState extends ConsumerState<VaultListScreen> {
                   title: Text('管理分类与标签'),
                 ),
               ),
-              PopupMenuItem(
+              const PopupMenuItem(
                 value: 'history',
                 child: ListTile(
                   dense: true,
@@ -922,7 +938,7 @@ class _VaultListScreenState extends ConsumerState<VaultListScreen> {
                   title: Text('密码历史记录'),
                 ),
               ),
-              PopupMenuItem(
+              const PopupMenuItem(
                 value: 'lock',
                 child: ListTile(
                   dense: true,
@@ -991,7 +1007,10 @@ class _VaultListScreenState extends ConsumerState<VaultListScreen> {
                         )
                       else
                         IconButton(
-                          tooltip: '立即同步',
+                          tooltip: themeState.syncConfig.formattedLastSyncAt !=
+                                  null
+                              ? '立即同步（最近同步：${themeState.syncConfig.formattedLastSyncAt}）'
+                              : '立即同步',
                           visualDensity: VisualDensity.compact,
                           icon: const Icon(Icons.cloud_sync_outlined, size: 19),
                           onPressed: _triggerQuickSync,

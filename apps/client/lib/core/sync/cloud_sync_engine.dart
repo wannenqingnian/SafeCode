@@ -912,20 +912,40 @@ class CloudSyncReport {
 }
 
 /// 端到端加密多云同步引擎（Pull -> Decrypt -> 逐条防覆盖合并 -> Encrypt -> ETag 并发安全上传）
+class _DecodedCloudEnvelope {
+  const _DecodedCloudEnvelope({
+    required this.snapshot,
+    this.v2SyncKey,
+    this.v2KdfParams,
+    this.v2WrappedSyncKey,
+  });
+
+  final CloudSyncSnapshot snapshot;
+  final Uint8List? v2SyncKey;
+  final KdfParams? v2KdfParams;
+  final String? v2WrappedSyncKey;
+}
+
 class CloudSyncEngine {
   CloudSyncEngine({
     required this.repo,
     required this.cryptoEngine,
     this.adapterFactory,
+    this.kdfParamsOverride,
+    this.enforceMinKdfParams = true,
   });
 
   final VaultRepository repo;
   final CryptoEngine cryptoEngine;
   final CloudStorageAdapter Function(SyncConfig config)? adapterFactory;
+  final KdfParams? kdfParamsOverride;
+  final bool enforceMinKdfParams;
   final CloudOAuthService _oauthService = CloudOAuthService();
 
   static final Uint8List _syncAad =
       Uint8List.fromList(utf8.encode('safecode:cloud-sync:v1'));
+  static final Uint8List _syncKeyWrapAad =
+      Uint8List.fromList(utf8.encode('safecode:cloud-sync-key-wrap:v2'));
 
   CloudStorageAdapter createAdapter(SyncConfig config) {
     if (adapterFactory != null) return adapterFactory!(config);
@@ -945,21 +965,30 @@ class CloudSyncEngine {
   }
 
   /// 执行一次完整的零知识双向防覆盖同步（遇到 HTTP 412 自动重新拉取合并重试，最多 3 次）
-  Future<CloudSyncReport> syncNow(SyncConfig config) async {
+  Future<CloudSyncReport> syncNow(
+    SyncConfig config, {
+    String? masterPasswordOverride,
+  }) async {
     if (!repo.isUnlocked) {
       throw const FormatException('请先解锁保险库再执行云同步');
     }
     final activeConfig = await _oauthService.refreshIfNeeded(config);
     final adapter = createAdapter(activeConfig);
     final userKey = repo.exportCurrentUserKeyCopy();
+    final masterPassword =
+        masterPasswordOverride ?? repo.sessionMasterPassword;
 
     try {
       for (var attempt = 0; attempt < 3; attempt++) {
         // 1. 先拉取云端密文（绝不盲目覆盖）
         final remoteBlob = await adapter.download();
-        CloudSyncSnapshot? remoteSnapshot;
+        _DecodedCloudEnvelope? decodedRemote;
         if (remoteBlob != null && remoteBlob.bytes.isNotEmpty) {
-          remoteSnapshot = await _decryptEnvelope(remoteBlob.bytes, userKey);
+          decodedRemote = await _decryptEnvelope(
+            remoteBlob.bytes,
+            userKey: userKey,
+            masterPassword: masterPassword,
+          );
         }
 
         // 2. 收集本地全部条目（含回收站墓碑）
@@ -971,7 +1000,7 @@ class CloudSyncEngine {
         // 3. 逐条防覆盖三方合并
         final merge = CloudSyncMerger.merge(
           localItems: localRecords,
-          remoteSnapshot: remoteSnapshot,
+          remoteSnapshot: decodedRemote?.snapshot,
           localHighestRevision: config.highestSeenRevision,
           lastSyncAt: config.lastSyncAt,
         );
@@ -981,11 +1010,18 @@ class CloudSyncEngine {
         if (merge.needsRemoteUpload) {
           final nextSnapshot = CloudSyncSnapshot(
             vaultRevision: merge.nextVaultRevision,
-            deviceId: config.deviceId.isEmpty ? 'android' : config.deviceId,
+            deviceId: config.deviceId.isEmpty ? 'safecode' : config.deviceId,
             updatedAt: now,
             items: merge.mergedItems,
           );
-          final encryptedBytes = await _encryptEnvelope(nextSnapshot, userKey);
+          final encryptedBytes = await _encryptEnvelope(
+            nextSnapshot,
+            userKey: userKey,
+            masterPassword: masterPassword,
+            existingV2SyncKey: decodedRemote?.v2SyncKey,
+            existingV2KdfParams: decodedRemote?.v2KdfParams,
+            existingV2WrappedSyncKey: decodedRemote?.v2WrappedSyncKey,
+          );
           try {
             await adapter.upload(
               encryptedBytes,
@@ -1006,6 +1042,10 @@ class CloudSyncEngine {
           await repo.upsertItem(rec.toVaultItem(overrideVaultId: targetVaultId));
         }
 
+        if (decodedRemote?.v2SyncKey != null) {
+          cryptoEngine.zeroize(decodedRemote!.v2SyncKey!);
+        }
+
         return CloudSyncReport(
           pulledNew: merge.pulledNew,
           pulledUpdated: merge.pulledUpdated,
@@ -1023,10 +1063,73 @@ class CloudSyncEngine {
   }
 
   Future<Uint8List> _encryptEnvelope(
-    CloudSyncSnapshot snapshot,
-    Uint8List userKey,
-  ) async {
+    CloudSyncSnapshot snapshot, {
+    required Uint8List userKey,
+    String? masterPassword,
+    Uint8List? existingV2SyncKey,
+    KdfParams? existingV2KdfParams,
+    String? existingV2WrappedSyncKey,
+  }) async {
     final plain = Uint8List.fromList(utf8.encode(jsonEncode(snapshot.toJson())));
+
+    // 优先使用 SAFECODE_SYNC_V2（主密码封装 syncKey），保证全新设备仅凭同一主密码即可从云端恢复
+    if (existingV2SyncKey != null &&
+        existingV2KdfParams != null &&
+        existingV2WrappedSyncKey != null) {
+      final box = await cryptoEngine.encrypt(
+        key: existingV2SyncKey,
+        plaintext: plain,
+        aad: _syncAad,
+      );
+      final wrapper = jsonEncode({
+        'magic': 'SAFECODE_SYNC_V2',
+        'kdf': existingV2KdfParams.toJson(),
+        'wrappedSyncKey': existingV2WrappedSyncKey,
+        'box': box.toJson(),
+      });
+      return Uint8List.fromList(utf8.encode(wrapper));
+    }
+
+    if (masterPassword != null && masterPassword.isNotEmpty) {
+      final kdfParams = kdfParamsOverride ??
+          KdfParams(
+            memoryKiB: KdfParams.minProductionMemoryKiB,
+            iterations: KdfParams.minProductionIterations,
+            parallelism: 1,
+            salt: cryptoEngine.generateRandomBytes(32),
+          );
+      final syncKey = cryptoEngine.generateRandomBytes(32);
+      final material = await cryptoEngine.deriveMasterKeyMaterial(
+        masterPassword: masterPassword,
+        params: kdfParams,
+        enforceMinParams: enforceMinKdfParams,
+      );
+      try {
+        final wrappedSyncKey = await cryptoEngine.wrapKey(
+          targetKey: syncKey,
+          wrappingKey: material.masterEncryptionKey,
+          aad: _syncKeyWrapAad,
+        );
+        await repo.saveCachedCloudSyncKey(syncKey);
+        final box = await cryptoEngine.encrypt(
+          key: syncKey,
+          plaintext: plain,
+          aad: _syncAad,
+        );
+        final wrapper = jsonEncode({
+          'magic': 'SAFECODE_SYNC_V2',
+          'kdf': kdfParams.toJson(),
+          'wrappedSyncKey': wrappedSyncKey.toEncodedString(),
+          'box': box.toJson(),
+        });
+        return Uint8List.fromList(utf8.encode(wrapper));
+      } finally {
+        material.zeroize();
+        cryptoEngine.zeroize(syncKey);
+      }
+    }
+
+    // 兼容无主密码会话首次上传：回退 V1 (HKDF(userKey))
     final syncKey = await _deriveSyncKey(userKey);
     try {
       final box = await cryptoEngine.encrypt(
@@ -1044,12 +1147,69 @@ class CloudSyncEngine {
     }
   }
 
-  Future<CloudSyncSnapshot> _decryptEnvelope(
-    Uint8List rawBytes,
-    Uint8List userKey,
-  ) async {
+  Future<_DecodedCloudEnvelope> _decryptEnvelope(
+    Uint8List rawBytes, {
+    required Uint8List userKey,
+    String? masterPassword,
+  }) async {
     final map = jsonDecode(utf8.decode(rawBytes)) as Map<String, dynamic>;
-    if (map['magic'] != 'SAFECODE_SYNC_V1') {
+    final magic = map['magic'] as String?;
+
+    if (magic == 'SAFECODE_SYNC_V2') {
+      final kdfParams = KdfParams.fromJson(map['kdf'] as Map<String, dynamic>);
+      final wrappedSyncKeyStr = map['wrappedSyncKey'] as String;
+      final box = EncryptedBox.fromJson(map['box'] as Map<String, dynamic>);
+
+      Uint8List? syncKey;
+      if (masterPassword != null && masterPassword.isNotEmpty) {
+        final material = await cryptoEngine.deriveMasterKeyMaterial(
+          masterPassword: masterPassword,
+          params: kdfParams,
+          enforceMinParams: enforceMinKdfParams,
+        );
+        try {
+          syncKey = await cryptoEngine.unwrapKey(
+            wrappedKey: EncryptedBox.fromEncodedString(wrappedSyncKeyStr),
+            wrappingKey: material.masterEncryptionKey,
+            aad: _syncKeyWrapAad,
+          );
+          await repo.saveCachedCloudSyncKey(syncKey);
+        } on SafeCodeCryptoException {
+          throw const FormatException(
+            '云端数据解密失败：主密码与原设备不一致，请确认输入了原设备的 SafeCode 主密码',
+          );
+        } finally {
+          material.zeroize();
+        }
+      } else {
+        syncKey = await repo.loadCachedCloudSyncKey();
+        if (syncKey == null) {
+          throw const FormatException(
+            '首次在此设备解密云端数据时，请先使用主密码解锁一次',
+          );
+        }
+      }
+
+      try {
+        final plain = await cryptoEngine.decrypt(
+          key: syncKey,
+          box: box,
+          aad: _syncAad,
+        );
+        final snapJson = jsonDecode(utf8.decode(plain)) as Map<String, dynamic>;
+        return _DecodedCloudEnvelope(
+          snapshot: CloudSyncSnapshot.fromJson(snapJson),
+          v2SyncKey: syncKey,
+          v2KdfParams: kdfParams,
+          v2WrappedSyncKey: wrappedSyncKeyStr,
+        );
+      } catch (e) {
+        cryptoEngine.zeroize(syncKey);
+        rethrow;
+      }
+    }
+
+    if (magic != 'SAFECODE_SYNC_V1') {
       throw const FormatException('云端同步文件格式不兼容或已损坏');
     }
     final box = EncryptedBox.fromJson(map['box'] as Map<String, dynamic>);
@@ -1061,7 +1221,13 @@ class CloudSyncEngine {
         aad: _syncAad,
       );
       final snapJson = jsonDecode(utf8.decode(plain)) as Map<String, dynamic>;
-      return CloudSyncSnapshot.fromJson(snapJson);
+      return _DecodedCloudEnvelope(
+        snapshot: CloudSyncSnapshot.fromJson(snapJson),
+      );
+    } on SafeCodeCryptoException {
+      throw const FormatException(
+        '云端数据解密失败：该云端文件由旧版单设备密钥加密，请在原设备先执行一次同步升级为跨设备格式后再恢复',
+      );
     } finally {
       syncKey.fillRange(0, syncKey.length, 0);
     }

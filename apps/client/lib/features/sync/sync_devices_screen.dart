@@ -8,7 +8,12 @@ import '../../core/sync/sync_client.dart';
 
 /// 多云端零知识同步页面：支持 WebDAV 以及 Google Drive / OneDrive / Dropbox 一键 OAuth PKCE 登录
 class SyncDevicesScreen extends ConsumerStatefulWidget {
-  const SyncDevicesScreen({super.key});
+  const SyncDevicesScreen({
+    super.key,
+    this.isRestoreFlow = false,
+  });
+
+  final bool isRestoreFlow;
 
   @override
   ConsumerState<SyncDevicesScreen> createState() => _SyncDevicesScreenState();
@@ -258,6 +263,7 @@ class _SyncDevicesScreenState extends ConsumerState<SyncDevicesScreen> {
       if (mounted) {
         final parts = <String>[
           '同步完成 (Rev ${report.newVaultRevision})',
+          '同步时间 ${SyncConfig.formatSyncTime(report.syncedAt)}',
           '拉取新增 ${report.pulledNew}',
           '更新 ${report.pulledUpdated}',
           '上传 ${report.pushedCount}',
@@ -296,7 +302,7 @@ class _SyncDevicesScreenState extends ConsumerState<SyncDevicesScreen> {
 
     return Scaffold(
       appBar: AppBar(
-        title: const Text('云端同步'),
+        title: Text(widget.isRestoreFlow ? '从云端恢复' : '云端同步'),
         actions: [
           if (isOAuthProvider)
             IconButton(
@@ -310,6 +316,31 @@ class _SyncDevicesScreenState extends ConsumerState<SyncDevicesScreen> {
         padding: const EdgeInsets.all(16),
         children: [
           if (_busy) const LinearProgressIndicator(),
+          if (widget.isRestoreFlow) ...[
+            Card(
+              elevation: 0,
+              color: theme.colorScheme.primaryContainer.withValues(alpha: 0.45),
+              child: Padding(
+                padding: const EdgeInsets.all(12),
+                child: Row(
+                  children: [
+                    Icon(
+                      Icons.cloud_download_outlined,
+                      color: theme.colorScheme.primary,
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Text(
+                        '请选择原设备使用的云端网盘并完成连接，点击下方「立即从云端恢复」即可自动拉取并解密所有数据。',
+                        style: theme.textTheme.bodySmall,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            const SizedBox(height: 12),
+          ],
           const SizedBox(height: 4),
           Wrap(
             spacing: 8,
@@ -471,13 +502,49 @@ class _SyncDevicesScreenState extends ConsumerState<SyncDevicesScreen> {
                 Expanded(
                   child: FilledButton.icon(
                     onPressed: _busy ? null : _syncNow,
-                    icon: const Icon(Icons.sync_rounded, size: 18),
-                    label: const Text('立即双向同步'),
+                    icon: Icon(
+                      widget.isRestoreFlow
+                          ? Icons.cloud_download_outlined
+                          : Icons.sync_rounded,
+                      size: 18,
+                    ),
+                    label: Text(
+                      widget.isRestoreFlow ? '立即从云端恢复' : '立即双向同步',
+                    ),
                   ),
                 ),
               ],
             ],
           ),
+
+          if (cfg.lastSyncAt != null || _provider != CloudSyncProvider.none) ...[
+            const SizedBox(height: 12),
+            Card(
+              elevation: 0,
+              color: theme.colorScheme.surfaceContainerLow,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(12),
+                side: BorderSide(color: theme.colorScheme.outlineVariant),
+              ),
+              child: ListTile(
+                dense: true,
+                leading: Icon(
+                  cfg.lastSyncAt != null
+                      ? Icons.cloud_done_rounded
+                      : Icons.schedule_rounded,
+                  color: cfg.lastSyncAt != null
+                      ? theme.colorScheme.primary
+                      : theme.colorScheme.onSurfaceVariant,
+                ),
+                title: const Text('最近一次同步时间'),
+                subtitle: Text(
+                  cfg.formattedLastSyncAt != null
+                      ? '${cfg.formattedLastSyncAt}（Rev ${cfg.highestSeenRevision}）'
+                      : '尚未同步',
+                ),
+              ),
+            ),
+          ],
 
           if (_statusMsg != null) ...[
             const SizedBox(height: 12),
@@ -531,7 +598,7 @@ class _SyncDevicesScreenState extends ConsumerState<SyncDevicesScreen> {
                     '• 冲突自动留副本：两台设备离线同时改同一条目时，保留新版并自动保存冲突副本。\n'
                     '• ETag 并发锁：多设备同时上传触发 412 时自动重新拉取合并再提交。\n'
                     '• 当前版本：Rev ${cfg.highestSeenRevision}'
-                    '${cfg.lastSyncAt != null ? ' · 上次同步 ${cfg.lastSyncAt!.toLocal().toString().substring(0, 16)}' : ''}',
+                    '${cfg.formattedLastSyncAt != null ? ' · 最近同步 ${cfg.formattedLastSyncAt}' : ''}',
                     style: theme.textTheme.bodySmall,
                   ),
                 ],

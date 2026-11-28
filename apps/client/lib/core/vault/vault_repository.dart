@@ -43,8 +43,10 @@ class VaultRepository {
   static const _metaPinWrappedUserKey = 'pin_wrapped_user_key';
   static const _metaFailedUnlockCount = 'failed_unlock_count';
   static const _metaRecentlyViewedIds = 'recently_viewed_ids';
+  static const _metaWrappedCloudSyncKey = 'wrapped_cloud_sync_key';
 
   Uint8List? _userKey;
+  String? _sessionMasterPassword;
   final Map<String, Uint8List> _vaultKeys = {};
   final List<VaultSummary> _vaults = [];
   final Map<String, VaultFolder> _foldersById = {};
@@ -52,6 +54,9 @@ class VaultRepository {
   final List<String> _corruptedItemIds = [];
 
   bool get isUnlocked => _userKey != null;
+
+  /// 当前会话通过主密码解锁/初始化时保留的内存口令（锁定时自动清除，仅用于跨设备云同步密钥封装）
+  String? get sessionMasterPassword => _sessionMasterPassword;
 
   List<VaultSummary> get vaults => List.unmodifiable(_vaults);
 
@@ -554,6 +559,7 @@ class VaultRepository {
 
       lock();
       _userKey = Uint8List.fromList(userKey);
+      _sessionMasterPassword = masterPassword;
       _vaultKeys[defaultVaultId] = Uint8List.fromList(defaultVaultKey);
       _vaults.add(
         VaultSummary(
@@ -616,6 +622,7 @@ class VaultRepository {
 
       lock();
       _userKey = userKey;
+      _sessionMasterPassword = masterPassword;
       await _loadAllData(db);
     } on SafeCodeCryptoException catch (e) {
       if (e.code == CryptoErrorCode.authenticationFailed) {
@@ -648,6 +655,43 @@ class VaultRepository {
   Uint8List exportCurrentUserKeyCopy() {
     _assertUnlocked();
     return Uint8List.fromList(_userKey!);
+  }
+
+  /// 读取本机使用 UserKey 加密托管的云同步密钥（用于生物识别/PIN 解锁后的无感云同步）
+  Future<Uint8List?> loadCachedCloudSyncKey() async {
+    _assertUnlocked();
+    final db = await database.open();
+    final meta = await _readMetaMap(db);
+    final raw = meta[_metaWrappedCloudSyncKey];
+    if (raw == null || raw.isEmpty) return null;
+    try {
+      return await crypto.unwrapKey(
+        wrappedKey: EncryptedBox.fromEncodedString(raw),
+        wrappingKey: _userKey!,
+        aad: _aad('cloud_sync_key'),
+      );
+    } on SafeCodeCryptoException {
+      return null;
+    }
+  }
+
+  /// 使用当前 UserKey 加密托管云同步密钥到本地数据库
+  Future<void> saveCachedCloudSyncKey(Uint8List syncKey) async {
+    _assertUnlocked();
+    final db = await database.open();
+    final wrapped = await crypto.wrapKey(
+      targetKey: syncKey,
+      wrappingKey: _userKey!,
+      aad: _aad('cloud_sync_key'),
+    );
+    await db.insert(
+      'local_meta',
+      {
+        'key': _metaWrappedCloudSyncKey,
+        'value': wrapped.toEncodedString(),
+      },
+      conflictAlgorithm: ConflictAlgorithm.replace,
+    );
   }
 
   /// 修改主密码（仅用新 MEK 重新封装 UserKey，无需重加密全部条目）
@@ -729,6 +773,7 @@ class VaultRepository {
           conflictAlgorithm: ConflictAlgorithm.replace,
         );
       });
+      _sessionMasterPassword = newPassword;
     } finally {
       newMaterial.zeroize();
     }
@@ -896,6 +941,7 @@ class VaultRepository {
       crypto.zeroize(_userKey!);
       _userKey = null;
     }
+    _sessionMasterPassword = null;
     for (final key in _vaultKeys.values) {
       crypto.zeroize(key);
     }

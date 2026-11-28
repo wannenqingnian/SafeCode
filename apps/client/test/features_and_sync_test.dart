@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:cryptography/cryptography.dart' as crypto;
 import 'package:flutter_test/flutter_test.dart';
@@ -553,5 +554,136 @@ void main() {
     expect(g.authorizeEndpoint, startsWith('https://accounts.google.com/'));
     expect(o.authorizeEndpoint, startsWith('https://login.microsoftonline.com/'));
     expect(d.authorizeEndpoint, startsWith('https://www.dropbox.com/'));
+  });
+
+  test('Fresh install restores cloud vault across different devices using same master password (SAFECODE_SYNC_V2)',
+      () async {
+    final tempDir = await Directory.systemTemp.createTemp('cloud_restore_v2_');
+    final dbA = VaultDatabase(
+      customPath: p.join(tempDir.path, 'device_a.db'),
+      databaseFactoryOverride: databaseFactoryFfi,
+    );
+    final dbB = VaultDatabase(
+      customPath: p.join(tempDir.path, 'device_b.db'),
+      databaseFactoryOverride: databaseFactoryFfi,
+    );
+    final cryptoEng = DartCryptoEngine();
+    final repoA = VaultRepository(database: dbA, crypto: cryptoEng);
+    final repoB = VaultRepository(database: dbB, crypto: cryptoEng);
+
+    final fastKdf = KdfParams(
+      memoryKiB: 1024,
+      iterations: 1,
+      parallelism: 1,
+      salt: cryptoEng.generateRandomBytes(32),
+    );
+
+    Uint8List? cloudBytes;
+    var cloudEtag = '"v1"';
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    server.listen((req) async {
+      if (req.method == 'GET') {
+        if (cloudBytes == null) {
+          req.response.statusCode = 404;
+        } else {
+          req.response.headers.set('etag', cloudEtag);
+          req.response.add(cloudBytes!);
+        }
+        await req.response.close();
+        return;
+      }
+      if (req.method == 'PUT') {
+        final chunks = await req.toList();
+        cloudBytes = Uint8List.fromList(chunks.expand((e) => e).toList());
+        cloudEtag = '"v2"';
+        req.response.statusCode = 201;
+        await req.response.close();
+        return;
+      }
+      req.response.statusCode = 200;
+      await req.response.close();
+    });
+
+    try {
+      const sharedMasterPwd = 'CrossDeviceMaster#2026';
+      await repoA.initializeNewVault(
+        masterPassword: sharedMasterPwd,
+        kdfParamsOverride: fastKdf,
+        enforceMinKdfParams: false,
+      );
+      await repoA.createItem(
+        type: VaultItemType.websiteLogin,
+        payload: const VaultItemPayload(
+          title: 'GitHub Prod',
+          username: 'dev@safecode.app',
+          password: 'SuperSecretGitHubPassword!42',
+        ),
+      );
+
+      final engineA = CloudSyncEngine(
+        repo: repoA,
+        cryptoEngine: cryptoEng,
+        kdfParamsOverride: fastKdf,
+        enforceMinKdfParams: false,
+      );
+      final cfg = SyncConfig(
+        provider: CloudSyncProvider.webdav,
+        serverUrl: 'http://127.0.0.1:${server.port}',
+        allowInsecureLanHttp: true,
+        deviceId: 'device-a',
+      );
+      final upReport = await engineA.syncNow(cfg);
+      expect(upReport.pushedCount, 1);
+      expect(cloudBytes, isNotNull);
+      final envelopeJson =
+          jsonDecode(utf8.decode(cloudBytes!)) as Map<String, dynamic>;
+      expect(envelopeJson['magic'], 'SAFECODE_SYNC_V2');
+
+      // 全新设备 B：拥有完全不同的本地 UserKey，仅凭相同主密码即可从云端完整恢复
+      await repoB.initializeNewVault(
+        masterPassword: sharedMasterPwd,
+        kdfParamsOverride: fastKdf,
+        enforceMinKdfParams: false,
+      );
+      final engineB = CloudSyncEngine(
+        repo: repoB,
+        cryptoEngine: cryptoEng,
+        kdfParamsOverride: fastKdf,
+        enforceMinKdfParams: false,
+      );
+      final restoreReport =
+          await engineB.syncNow(cfg.copyWith(deviceId: 'device-b'));
+      expect(restoreReport.pulledNew, 1);
+      final restoredItems = repoB.listItems();
+      expect(restoredItems.length, 1);
+      expect(restoredItems.first.payload.title, 'GitHub Prod');
+      expect(
+        restoredItems.first.payload.password,
+        'SuperSecretGitHubPassword!42',
+      );
+
+      // 验证设备 B 通过生物识别/UserKey 解锁（无主密码内存会话）仍能继续同步
+      final userKeyB = repoB.exportCurrentUserKeyCopy();
+      repoB.lock();
+      await repoB.unlockWithUserKey(userKeyB);
+      expect(repoB.sessionMasterPassword, isNull);
+      final bioSyncReport = await engineB.syncNow(
+        cfg.copyWith(
+          deviceId: 'device-b',
+          highestSeenRevision: restoreReport.newVaultRevision,
+          lastSyncAt: restoreReport.syncedAt,
+        ),
+      );
+      expect(bioSyncReport.newVaultRevision, restoreReport.newVaultRevision);
+    } finally {
+      await server.close(force: true);
+      repoA.lock();
+      repoB.lock();
+      await dbA.close();
+      await dbB.close();
+      if (await tempDir.exists()) {
+        await tempDir.delete(recursive: true);
+      }
+    }
   });
 }

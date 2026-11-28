@@ -46,7 +46,7 @@ class UpdateCheckResult {
 class UpdateService {
   UpdateService({HttpClient? httpClient}) : _injectedClient = httpClient;
 
-  static const String currentVersion = '0.1.0';
+  static const String currentVersion = '0.1.2';
   static const String repoOwner = 'wannenqingnian';
   static const String repoName = 'SafeCode';
   static const String releasesPageUrl =

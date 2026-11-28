@@ -3,7 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/state/vault_providers.dart';
 
-enum _SetupEntryMode { createFresh, importSic, importOther }
+enum _SetupEntryMode { createFresh, restoreFromCloud, importFromOther }
 
 class SetupUnlockScreen extends ConsumerStatefulWidget {
   const SetupUnlockScreen({
@@ -56,8 +56,8 @@ class _SetupUnlockScreenState extends ConsumerState<SetupUnlockScreen> {
       setState(() => _submitting = true);
       final postAction = switch (_setupEntryMode) {
         _SetupEntryMode.createFresh => null,
-        _SetupEntryMode.importSic => 'sic_import',
-        _SetupEntryMode.importOther => 'general_import',
+        _SetupEntryMode.restoreFromCloud => 'cloud_restore',
+        _SetupEntryMode.importFromOther => 'general_import',
       };
       final ok = await ref
           .read(vaultSessionProvider.notifier)
@@ -233,18 +233,19 @@ class _SetupUnlockScreenState extends ConsumerState<SetupUnlockScreen> {
                       const SizedBox(height: 22),
                   if (widget.isSetupMode) ...[
                     SegmentedButton<_SetupEntryMode>(
+                      showSelectedIcon: false,
                       segments: const [
                         ButtonSegment(
                           value: _SetupEntryMode.createFresh,
                           label: Text('新建库'),
                         ),
                         ButtonSegment(
-                          value: _SetupEntryMode.importSic,
-                          label: Text('SafeInCloud'),
+                          value: _SetupEntryMode.restoreFromCloud,
+                          label: Text('从云端恢复'),
                         ),
                         ButtonSegment(
-                          value: _SetupEntryMode.importOther,
-                          label: Text('其他还原'),
+                          value: _SetupEntryMode.importFromOther,
+                          label: Text('其他密码库'),
                         ),
                       ],
                       selected: {_setupEntryMode},
@@ -304,9 +305,10 @@ class _SetupUnlockScreenState extends ConsumerState<SetupUnlockScreen> {
                                 borderRadius: BorderRadius.circular(10),
                               ),
                               child: Text(
-                                _setupEntryMode == _SetupEntryMode.importSic
-                                    ? '请先为新 SafeCode 保险库设置主密码，创建完成后将立即打开 SafeInCloud 原生备份 (.db/XML/CSV) 导入向导。'
-                                    : '请先为新 SafeCode 保险库设置主密码，创建完成后将立即进入备份还原与主流密码软件导入页面。',
+                                _setupEntryMode ==
+                                        _SetupEntryMode.restoreFromCloud
+                                    ? '请输入您在原设备上设置的 SafeCode 主密码，初始化后将自动进入云端恢复页面，连接 WebDAV / Google Drive / OneDrive / Dropbox 拉取并解密您的保险库。'
+                                    : '请先为新 SafeCode 保险库设置主密码，创建完成后将进入统一恢复与导入页面（支持 SafeInCloud .db/XML/CSV、SafeCode 本地加密备份、Bitwarden、1Password、KeePass、LastPass 及主流浏览器）。',
                                 style: theme.textTheme.bodySmall,
                               ),
                             ),
@@ -332,8 +334,12 @@ class _SetupUnlockScreenState extends ConsumerState<SetupUnlockScreen> {
                               onChanged: (_) => setState(() {}),
                               onSubmitted: (_) => _submit(),
                               decoration: InputDecoration(
-                                labelText:
-                                    widget.isSetupMode ? '设置 SafeCode 主密码' : '主密码',
+                                labelText: widget.isSetupMode
+                                    ? (_setupEntryMode ==
+                                            _SetupEntryMode.restoreFromCloud
+                                        ? '原设备 SafeCode 主密码'
+                                        : '设置 SafeCode 主密码')
+                                    : '主密码',
                                 prefixIcon: const Icon(Icons.key_rounded),
                                 suffixIcon: IconButton(
                                   icon: Icon(
@@ -405,20 +411,27 @@ class _SetupUnlockScreenState extends ConsumerState<SetupUnlockScreen> {
                                     )
                                   : Icon(
                                       widget.isSetupMode
-                                          ? (_setupEntryMode ==
-                                                  _SetupEntryMode.createFresh
-                                              ? Icons.lock_outline_rounded
-                                              : Icons.file_download_outlined)
+                                          ? switch (_setupEntryMode) {
+                                              _SetupEntryMode.createFresh =>
+                                                Icons.lock_outline_rounded,
+                                              _SetupEntryMode
+                                                    .restoreFromCloud =>
+                                                Icons.cloud_download_outlined,
+                                              _SetupEntryMode
+                                                    .importFromOther =>
+                                                Icons.file_download_outlined,
+                                            }
                                           : Icons.lock_open_rounded,
                                     ),
                               label: Text(
                                 widget.isSetupMode
                                     ? switch (_setupEntryMode) {
-                                        _SetupEntryMode.createFresh => '创建加密保险库',
-                                        _SetupEntryMode.importSic =>
-                                          '创建并导入 SafeInCloud',
-                                        _SetupEntryMode.importOther =>
-                                          '创建并从其他软件还原',
+                                        _SetupEntryMode.createFresh =>
+                                          '创建加密保险库',
+                                        _SetupEntryMode.restoreFromCloud =>
+                                          '初始化并从云端恢复',
+                                        _SetupEntryMode.importFromOther =>
+                                          '创建并从其他密码库恢复',
                                       }
                                     : '解锁保险库',
                               ),
