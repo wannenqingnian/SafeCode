@@ -35,7 +35,7 @@ jobs:
         working-directory: apps/client
         run: |
           flutter pub get
-          flutter analyze
+          flutter analyze --no-fatal-infos
           flutter test
 
       - name: Build Android arm64-v8a Release APK

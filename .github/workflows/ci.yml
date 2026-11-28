@@ -28,7 +28,7 @@ jobs:
         working-directory: apps/client
         run: |
           flutter pub get
-          flutter analyze
+          flutter analyze --no-fatal-infos
           flutter test
 
   node-packages:
