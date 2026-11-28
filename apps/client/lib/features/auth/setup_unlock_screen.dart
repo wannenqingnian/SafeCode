@@ -23,7 +23,9 @@ class _SetupUnlockScreenState extends ConsumerState<SetupUnlockScreen> {
   final _pinController = TextEditingController();
   bool _obscure = true;
   bool _submitting = false;
-  _SetupEntryMode _setupEntryMode = _SetupEntryMode.createFresh;
+
+  /// 首次安装引导中用户选中的入口模式；null 表示停留在「选择开始方式」欢迎页。
+  _SetupEntryMode? _selectedMode;
 
   @override
   void dispose() {
@@ -45,16 +47,26 @@ class _SetupUnlockScreenState extends ConsumerState<SetupUnlockScreen> {
     _syncSecurityPolicy();
     final password = _passwordController.text;
     if (widget.isSetupMode) {
-      if (password.length < 8) {
-        _showSnack('主密码长度不能少于 8 位');
-        return;
+      final mode = _selectedMode ?? _SetupEntryMode.createFresh;
+      final isCloudRestore = mode == _SetupEntryMode.restoreFromCloud;
+      if (isCloudRestore) {
+        if (password.isEmpty) {
+          _showSnack('请输入原设备的 SafeCode 主密码');
+          return;
+        }
+      } else {
+        if (password.length < 8) {
+          _showSnack('主密码长度不能少于 8 位');
+          return;
+        }
+        if (password != _confirmController.text) {
+          _showSnack('两次输入的主密码不一致');
+          return;
+        }
       }
-      if (password != _confirmController.text) {
-        _showSnack('两次输入的主密码不一致');
-        return;
-      }
+
       setState(() => _submitting = true);
-      final postAction = switch (_setupEntryMode) {
+      final postAction = switch (mode) {
         _SetupEntryMode.createFresh => null,
         _SetupEntryMode.restoreFromCloud => 'cloud_restore',
         _SetupEntryMode.importFromOther => 'general_import',
@@ -155,28 +167,42 @@ class _SetupUnlockScreenState extends ConsumerState<SetupUnlockScreen> {
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
   }
 
-  @override
-  Widget build(BuildContext context) {
-    final session = ref.watch(vaultSessionProvider);
-    final generator = ref.watch(passwordGeneratorProvider);
-    final strength = widget.isSetupMode
-        ? generator.evaluateStrength(_passwordController.text)
-        : null;
-    final theme = Theme.of(context);
-    final availableMethods = <String>[
-      'password',
-      if (session.pinEnrolled) 'pin',
-      if (session.biometricEnrolled) 'biometric',
-    ];
-    final activeMethod = availableMethods.contains(session.preferredUnlockMethod)
-        ? session.preferredUnlockMethod
-        : 'password';
-    final useBioDefault = !widget.isSetupMode && activeMethod == 'biometric';
-    final usePinDefault = !widget.isSetupMode && activeMethod == 'pin';
+  void _selectSetupMode(_SetupEntryMode mode) {
+    setState(() {
+      _selectedMode = mode;
+      _passwordController.clear();
+      _confirmController.clear();
+      _obscure = true;
+    });
+  }
 
-    Widget buildBrandIcon(double size) {
-      return ClipRRect(
-        borderRadius: BorderRadius.circular(size * 0.24),
+  Color _strengthColor(int score, ColorScheme scheme) {
+    if (score < 40) return scheme.error;
+    if (score < 70) return Colors.orange;
+    return Colors.green;
+  }
+
+  String _strengthLabel(int score) {
+    if (score < 40) return '较弱';
+    if (score < 70) return '一般';
+    if (score < 88) return '较强';
+    return '极强';
+  }
+
+  Widget _buildBrandIcon(ThemeData theme, double size) {
+    return Container(
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(size * 0.26),
+        boxShadow: [
+          BoxShadow(
+            color: theme.colorScheme.primary.withValues(alpha: 0.22),
+            blurRadius: 24,
+            offset: const Offset(0, 10),
+          ),
+        ],
+      ),
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(size * 0.26),
         child: Image.asset(
           'assets/icon/safecode_icon.png',
           width: size,
@@ -186,275 +212,545 @@ class _SetupUnlockScreenState extends ConsumerState<SetupUnlockScreen> {
             width: size,
             height: size,
             decoration: BoxDecoration(
-              color: theme.colorScheme.primaryContainer.withValues(alpha: 0.7),
-              borderRadius: BorderRadius.circular(size * 0.24),
+              color: theme.colorScheme.primaryContainer,
+              borderRadius: BorderRadius.circular(size * 0.26),
             ),
             child: Icon(
               Icons.shield_rounded,
-              size: size * 0.55,
+              size: size * 0.54,
               color: theme.colorScheme.primary,
             ),
           ),
         ),
-      );
-    }
+      ),
+    );
+  }
 
-    return Scaffold(
-      body: SafeArea(
-        child: Center(
-          child: SingleChildScrollView(
-            padding: const EdgeInsets.all(24),
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 440),
-              child: Card(
-                elevation: 0,
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(28),
-                  side: BorderSide(
-                    color: theme.colorScheme.outlineVariant
-                        .withValues(alpha: 0.55),
+  Widget _buildModeOptionCard({
+    required ThemeData theme,
+    required IconData icon,
+    required String title,
+    required String subtitle,
+    required VoidCallback onTap,
+    bool highlighted = false,
+  }) {
+    final scheme = theme.colorScheme;
+    final bgColor = highlighted
+        ? scheme.primaryContainer.withValues(alpha: 0.42)
+        : scheme.surfaceContainerLow;
+    final borderColor = highlighted
+        ? scheme.primary.withValues(alpha: 0.45)
+        : scheme.outlineVariant.withValues(alpha: 0.65);
+
+    return Material(
+      color: bgColor,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(18),
+        side: BorderSide(color: borderColor, width: highlighted ? 1.3 : 1),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
+          child: Row(
+            children: [
+              Container(
+                width: 44,
+                height: 44,
+                decoration: BoxDecoration(
+                  color: highlighted
+                      ? scheme.primary
+                      : scheme.primaryContainer.withValues(alpha: 0.85),
+                  borderRadius: BorderRadius.circular(13),
+                ),
+                child: Icon(
+                  icon,
+                  size: 22,
+                  color: highlighted ? scheme.onPrimary : scheme.primary,
+                ),
+              ),
+              const SizedBox(width: 14),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      title,
+                      style: theme.textTheme.titleMedium?.copyWith(
+                        fontWeight: FontWeight.w700,
+                        height: 1.25,
+                      ),
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      subtitle,
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: scheme.onSurfaceVariant,
+                        height: 1.4,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 8),
+              Icon(
+                Icons.chevron_right_rounded,
+                color: scheme.onSurfaceVariant,
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildSetupWelcome(ThemeData theme) {
+    final scheme = theme.colorScheme;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Center(child: _buildBrandIcon(theme, 76)),
+        const SizedBox(height: 18),
+        Text(
+          '欢迎使用 SafeCode',
+          textAlign: TextAlign.center,
+          style: theme.textTheme.headlineSmall?.copyWith(
+            fontWeight: FontWeight.w800,
+            letterSpacing: -0.3,
+          ),
+        ),
+        const SizedBox(height: 6),
+        Text(
+          '零知识端到端加密 · 全平台安全同步',
+          textAlign: TextAlign.center,
+          style: theme.textTheme.bodyMedium?.copyWith(
+            color: scheme.onSurfaceVariant,
+          ),
+        ),
+        const SizedBox(height: 28),
+        _buildModeOptionCard(
+          theme: theme,
+          icon: Icons.add_moderator_rounded,
+          title: '创建新保险库',
+          subtitle: '首次使用，设置主密码开始安全管理账号',
+          highlighted: true,
+          onTap: () => _selectSetupMode(_SetupEntryMode.createFresh),
+        ),
+        const SizedBox(height: 12),
+        _buildModeOptionCard(
+          theme: theme,
+          icon: Icons.cloud_download_rounded,
+          title: '从云端恢复',
+          subtitle: '连接 WebDAV、Google Drive、OneDrive 或 Dropbox 恢复已有数据',
+          onTap: () => _selectSetupMode(_SetupEntryMode.restoreFromCloud),
+        ),
+        const SizedBox(height: 12),
+        _buildModeOptionCard(
+          theme: theme,
+          icon: Icons.drive_file_move_rounded,
+          title: '从其他密码库导入',
+          subtitle: '支持 SafeInCloud、SafeCode 备份、1Password、Bitwarden、KeePass 等',
+          onTap: () => _selectSetupMode(_SetupEntryMode.importFromOther),
+        ),
+        const SizedBox(height: 22),
+        Row(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Icon(
+              Icons.verified_user_outlined,
+              size: 15,
+              color: scheme.onSurfaceVariant,
+            ),
+            const SizedBox(width: 6),
+            Flexible(
+              child: Text(
+                '本地 Argon2id + XChaCha20-Poly1305 加密，主密码永不离机',
+                textAlign: TextAlign.center,
+                style: theme.textTheme.labelSmall?.copyWith(
+                  color: scheme.onSurfaceVariant,
+                  height: 1.4,
+                ),
+              ),
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+
+  Widget _buildSetupForm(
+    ThemeData theme,
+    VaultSessionState session,
+    _SetupEntryMode mode,
+  ) {
+    final scheme = theme.colorScheme;
+    final generator = ref.watch(passwordGeneratorProvider);
+    final isCloudRestore = mode == _SetupEntryMode.restoreFromCloud;
+    final strength =
+        !isCloudRestore ? generator.evaluateStrength(_passwordController.text) : null;
+
+    final (title, subtitle, buttonIcon, buttonLabel) = switch (mode) {
+      _SetupEntryMode.createFresh => (
+          '创建新保险库',
+          '请设置一个高强度主密码（至少 8 位），它将用于加密您的所有数据。',
+          Icons.lock_outline_rounded,
+          '创建加密保险库',
+        ),
+      _SetupEntryMode.restoreFromCloud => (
+          '从云端恢复保险库',
+          '请输入原设备的 SafeCode 主密码。下一步将连接您的云盘，自动拉取并解密所有数据。',
+          Icons.cloud_download_rounded,
+          '下一步：连接云端',
+        ),
+      _SetupEntryMode.importFromOther => (
+          '从其他密码库导入',
+          '先为 SafeCode 设置主密码，创建完成后将立即进入统一恢复与导入页面。',
+          Icons.file_download_outlined,
+          '创建并前往导入',
+        ),
+    };
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Row(
+          children: [
+            IconButton.filledTonal(
+              tooltip: '返回重选',
+              onPressed: _submitting
+                  ? null
+                  : () => setState(() => _selectedMode = null),
+              icon: const Icon(Icons.arrow_back_rounded, size: 20),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Text(
+                title,
+                style: theme.textTheme.titleLarge?.copyWith(
+                  fontWeight: FontWeight.w800,
+                ),
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 14),
+        Container(
+          padding: const EdgeInsets.all(14),
+          decoration: BoxDecoration(
+            color: scheme.primaryContainer.withValues(alpha: 0.36),
+            borderRadius: BorderRadius.circular(14),
+          ),
+          child: Text(
+            subtitle,
+            style: theme.textTheme.bodySmall?.copyWith(
+              color: scheme.onSurface,
+              height: 1.5,
+            ),
+          ),
+        ),
+        const SizedBox(height: 20),
+        TextField(
+          controller: _passwordController,
+          obscureText: _obscure,
+          autofocus: true,
+          onChanged: (_) => setState(() {}),
+          onSubmitted: (_) => _submit(),
+          decoration: InputDecoration(
+            labelText: isCloudRestore ? '原设备 SafeCode 主密码' : '设置主密码',
+            prefixIcon: const Icon(Icons.key_rounded),
+            suffixIcon: IconButton(
+              icon: Icon(
+                _obscure
+                    ? Icons.visibility_rounded
+                    : Icons.visibility_off_rounded,
+              ),
+              onPressed: () => setState(() => _obscure = !_obscure),
+            ),
+            border: const OutlineInputBorder(),
+          ),
+        ),
+        if (!isCloudRestore && strength != null) ...[
+          const SizedBox(height: 12),
+          ClipRRect(
+            borderRadius: BorderRadius.circular(4),
+            child: LinearProgressIndicator(
+              value: _passwordController.text.isEmpty
+                  ? 0
+                  : (strength.score / 100.0).clamp(0.05, 1.0),
+              minHeight: 6,
+              color: _strengthColor(strength.score, scheme),
+              backgroundColor: scheme.surfaceContainerHighest,
+            ),
+          ),
+          const SizedBox(height: 6),
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Text(
+                _passwordController.text.isEmpty
+                    ? '建议包含大小写字母、数字与符号'
+                    : '密码强度：${_strengthLabel(strength.score)}',
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: _passwordController.text.isEmpty
+                      ? scheme.onSurfaceVariant
+                      : _strengthColor(strength.score, scheme),
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+              if (_passwordController.text.isNotEmpty)
+                Text(
+                  '${strength.score}/100 · ${strength.entropyBits} bits',
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    color: scheme.onSurfaceVariant,
                   ),
                 ),
-                child: Padding(
-                  padding: const EdgeInsets.fromLTRB(28, 32, 28, 28),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      Center(child: buildBrandIcon(72)),
-                      const SizedBox(height: 16),
-                      Text(
-                        'SafeCode',
-                        textAlign: TextAlign.center,
-                        style: theme.textTheme.headlineSmall?.copyWith(
-                          fontWeight: FontWeight.w800,
-                          letterSpacing: -0.3,
-                        ),
-                      ),
-                      const SizedBox(height: 22),
-                  if (widget.isSetupMode) ...[
-                    SegmentedButton<_SetupEntryMode>(
-                      showSelectedIcon: false,
-                      segments: const [
-                        ButtonSegment(
-                          value: _SetupEntryMode.createFresh,
-                          label: Text('新建库'),
-                        ),
-                        ButtonSegment(
-                          value: _SetupEntryMode.restoreFromCloud,
-                          label: Text('从云端恢复'),
-                        ),
-                        ButtonSegment(
-                          value: _SetupEntryMode.importFromOther,
-                          label: Text('其他密码库'),
-                        ),
-                      ],
-                      selected: {_setupEntryMode},
-                      onSelectionChanged: (s) =>
-                          setState(() => _setupEntryMode = s.first),
-                    ),
-                    const SizedBox(height: 12),
-                  ] else if (availableMethods.length > 1) ...[
-                    SegmentedButton<String>(
-                      showSelectedIcon: false,
-                      segments: [
-                        const ButtonSegment(
-                          value: 'password',
-                          icon: Icon(Icons.key_rounded, size: 18),
-                          label: Text('主密码'),
-                        ),
-                        if (session.pinEnrolled)
-                          const ButtonSegment(
-                            value: 'pin',
-                            icon: Icon(Icons.dialpad_rounded, size: 18),
-                            label: Text('PIN 码'),
-                          ),
-                        if (session.biometricEnrolled)
-                          const ButtonSegment(
-                            value: 'biometric',
-                            icon: Icon(Icons.fingerprint_rounded, size: 18),
-                            label: Text('生物识别'),
-                          ),
-                      ],
-                      selected: {activeMethod},
-                      onSelectionChanged: (s) {
-                        ref
-                            .read(vaultSessionProvider.notifier)
-                            .setPreferredUnlockMethod(s.first);
-                      },
-                    ),
-                    const SizedBox(height: 12),
-                  ],
-                  Card(
-                    elevation: 0,
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(16),
-                      side: BorderSide(color: theme.colorScheme.outlineVariant),
-                    ),
-                    child: Padding(
-                      padding: const EdgeInsets.all(20),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: [
-                          if (widget.isSetupMode &&
-                              _setupEntryMode != _SetupEntryMode.createFresh) ...[
-                            Container(
-                              padding: const EdgeInsets.all(10),
-                              decoration: BoxDecoration(
-                                color: theme.colorScheme.primaryContainer
-                                    .withValues(alpha: 0.4),
-                                borderRadius: BorderRadius.circular(10),
-                              ),
-                              child: Text(
-                                _setupEntryMode ==
-                                        _SetupEntryMode.restoreFromCloud
-                                    ? '请输入您在原设备上设置的 SafeCode 主密码，初始化后将自动进入云端恢复页面，连接 WebDAV / Google Drive / OneDrive / Dropbox 拉取并解密您的保险库。'
-                                    : '请先为新 SafeCode 保险库设置主密码，创建完成后将进入统一恢复与导入页面（支持 SafeInCloud .db/XML/CSV、SafeCode 本地加密备份、Bitwarden、1Password、KeePass、LastPass 及主流浏览器）。',
-                                style: theme.textTheme.bodySmall,
-                              ),
-                            ),
-                            const SizedBox(height: 14),
-                          ],
-                          if (usePinDefault) ...[
-                            TextField(
-                              controller: _pinController,
-                              keyboardType: TextInputType.number,
-                              obscureText: true,
-                              maxLength: 8,
-                              onSubmitted: (_) => _submitPin(),
-                              decoration: const InputDecoration(
-                                labelText: '输入 4~8 位 PIN 码',
-                                prefixIcon: Icon(Icons.dialpad_rounded),
-                                border: OutlineInputBorder(),
-                              ),
-                            ),
-                          ] else if (!useBioDefault) ...[
-                            TextField(
-                              controller: _passwordController,
-                              obscureText: _obscure,
-                              onChanged: (_) => setState(() {}),
-                              onSubmitted: (_) => _submit(),
-                              decoration: InputDecoration(
-                                labelText: widget.isSetupMode
-                                    ? (_setupEntryMode ==
-                                            _SetupEntryMode.restoreFromCloud
-                                        ? '原设备 SafeCode 主密码'
-                                        : '设置 SafeCode 主密码')
-                                    : '主密码',
-                                prefixIcon: const Icon(Icons.key_rounded),
-                                suffixIcon: IconButton(
-                                  icon: Icon(
-                                    _obscure
-                                        ? Icons.visibility_rounded
-                                        : Icons.visibility_off_rounded,
-                                  ),
-                                  onPressed: () =>
-                                      setState(() => _obscure = !_obscure),
-                                ),
-                                border: const OutlineInputBorder(),
-                              ),
-                            ),
-                            if (widget.isSetupMode && strength != null) ...[
-                              const SizedBox(height: 12),
-                              LinearProgressIndicator(
-                                value: strength.score / 100.0,
-                                minHeight: 6,
-                                borderRadius: BorderRadius.circular(4),
-                              ),
-                              const SizedBox(height: 6),
-                              Text(
-                                '强度评分: ${strength.score}/100 (${strength.entropyBits} bits)',
-                                style: theme.textTheme.bodySmall,
-                              ),
-                              const SizedBox(height: 16),
-                              TextField(
-                                controller: _confirmController,
-                                obscureText: _obscure,
-                                onSubmitted: (_) => _submit(),
-                                decoration: const InputDecoration(
-                                  labelText: '确认主密码',
-                                  prefixIcon: Icon(Icons.check_circle_outline),
-                                  border: OutlineInputBorder(),
-                                ),
-                              ),
-                            ],
-                          ],
-                          if (session.errorMessage != null) ...[
-                            const SizedBox(height: 12),
-                            Text(
-                              session.errorMessage!,
-                              style: TextStyle(color: theme.colorScheme.error),
-                            ),
-                          ],
-                          const SizedBox(height: 20),
-                          if (useBioDefault)
-                            FilledButton.icon(
-                              onPressed: _submitting ? null : _unlockBiometric,
-                              icon: const Icon(Icons.fingerprint_rounded),
-                              label: const Text('使用生物识别解锁（上次默认）'),
+            ],
+          ),
+          const SizedBox(height: 16),
+          TextField(
+            controller: _confirmController,
+            obscureText: _obscure,
+            onSubmitted: (_) => _submit(),
+            decoration: const InputDecoration(
+              labelText: '再次输入以确认主密码',
+              prefixIcon: Icon(Icons.check_circle_outline),
+              border: OutlineInputBorder(),
+            ),
+          ),
+        ],
+        if (session.errorMessage != null) ...[
+          const SizedBox(height: 12),
+          Text(
+            session.errorMessage!,
+            style: TextStyle(color: scheme.error, height: 1.4),
+          ),
+        ],
+        const SizedBox(height: 22),
+        SizedBox(
+          height: 48,
+          child: FilledButton.icon(
+            onPressed: _submitting ? null : _submit,
+            icon: _submitting
+                ? const SizedBox(
+                    width: 18,
+                    height: 18,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : Icon(buttonIcon, size: 20),
+            label: Text(
+              buttonLabel,
+              style: const TextStyle(fontWeight: FontWeight.w600),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildUnlockForm(ThemeData theme, VaultSessionState session) {
+    final scheme = theme.colorScheme;
+    final availableMethods = <String>[
+      'password',
+      if (session.pinEnrolled) 'pin',
+      if (session.biometricEnrolled) 'biometric',
+    ];
+    final activeMethod = availableMethods.contains(session.preferredUnlockMethod)
+        ? session.preferredUnlockMethod
+        : 'password';
+    final useBioDefault = activeMethod == 'biometric';
+    final usePinDefault = activeMethod == 'pin';
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Center(child: _buildBrandIcon(theme, 72)),
+        const SizedBox(height: 16),
+        Text(
+          'SafeCode',
+          textAlign: TextAlign.center,
+          style: theme.textTheme.headlineSmall?.copyWith(
+            fontWeight: FontWeight.w800,
+            letterSpacing: -0.3,
+          ),
+        ),
+        const SizedBox(height: 22),
+        if (availableMethods.length > 1) ...[
+          SegmentedButton<String>(
+            showSelectedIcon: false,
+            segments: [
+              const ButtonSegment(
+                value: 'password',
+                icon: Icon(Icons.key_rounded, size: 17),
+                label: Text('主密码'),
+              ),
+              if (session.pinEnrolled)
+                const ButtonSegment(
+                  value: 'pin',
+                  icon: Icon(Icons.dialpad_rounded, size: 17),
+                  label: Text('PIN 码'),
+                ),
+              if (session.biometricEnrolled)
+                const ButtonSegment(
+                  value: 'biometric',
+                  icon: Icon(Icons.fingerprint_rounded, size: 17),
+                  label: Text('生物识别'),
+                ),
+            ],
+            selected: {activeMethod},
+            onSelectionChanged: (s) {
+              ref
+                  .read(vaultSessionProvider.notifier)
+                  .setPreferredUnlockMethod(s.first);
+            },
+          ),
+          const SizedBox(height: 18),
+        ],
+        if (usePinDefault)
+          TextField(
+            controller: _pinController,
+            keyboardType: TextInputType.number,
+            obscureText: true,
+            maxLength: 8,
+            onSubmitted: (_) => _submitPin(),
+            decoration: const InputDecoration(
+              labelText: '输入 4~8 位 PIN 码',
+              prefixIcon: Icon(Icons.dialpad_rounded),
+              border: OutlineInputBorder(),
+            ),
+          )
+        else if (!useBioDefault)
+          TextField(
+            controller: _passwordController,
+            obscureText: _obscure,
+            onSubmitted: (_) => _submit(),
+            decoration: InputDecoration(
+              labelText: '主密码',
+              prefixIcon: const Icon(Icons.key_rounded),
+              suffixIcon: IconButton(
+                icon: Icon(
+                  _obscure
+                      ? Icons.visibility_rounded
+                      : Icons.visibility_off_rounded,
+                ),
+                onPressed: () => setState(() => _obscure = !_obscure),
+              ),
+              border: const OutlineInputBorder(),
+            ),
+          ),
+        if (session.errorMessage != null) ...[
+          const SizedBox(height: 12),
+          Text(
+            session.errorMessage!,
+            style: TextStyle(color: scheme.error, height: 1.4),
+          ),
+        ],
+        const SizedBox(height: 20),
+        SizedBox(
+          height: 48,
+          child: useBioDefault
+              ? FilledButton.icon(
+                  onPressed: _submitting ? null : _unlockBiometric,
+                  icon: const Icon(Icons.fingerprint_rounded),
+                  label: const Text('使用生物识别解锁'),
+                )
+              : usePinDefault
+                  ? FilledButton.icon(
+                      onPressed: _submitting ? null : _submitPin,
+                      icon: const Icon(Icons.dialpad_rounded),
+                      label: const Text('使用 PIN 码解锁'),
+                    )
+                  : FilledButton.icon(
+                      onPressed: _submitting ? null : _submit,
+                      icon: _submitting
+                          ? const SizedBox(
+                              width: 18,
+                              height: 18,
+                              child: CircularProgressIndicator(strokeWidth: 2),
                             )
-                          else if (usePinDefault)
-                            FilledButton.icon(
-                              onPressed: _submitting ? null : _submitPin,
-                              icon: const Icon(Icons.dialpad_rounded),
-                              label: const Text('使用 PIN 码解锁'),
-                            )
-                          else
-                            FilledButton.icon(
-                              onPressed: _submitting ? null : _submit,
-                              icon: _submitting
-                                  ? const SizedBox(
-                                      width: 18,
-                                      height: 18,
-                                      child: CircularProgressIndicator(
-                                        strokeWidth: 2,
-                                      ),
-                                    )
-                                  : Icon(
-                                      widget.isSetupMode
-                                          ? switch (_setupEntryMode) {
-                                              _SetupEntryMode.createFresh =>
-                                                Icons.lock_outline_rounded,
-                                              _SetupEntryMode
-                                                    .restoreFromCloud =>
-                                                Icons.cloud_download_outlined,
-                                              _SetupEntryMode
-                                                    .importFromOther =>
-                                                Icons.file_download_outlined,
-                                            }
-                                          : Icons.lock_open_rounded,
-                                    ),
-                              label: Text(
-                                widget.isSetupMode
-                                    ? switch (_setupEntryMode) {
-                                        _SetupEntryMode.createFresh =>
-                                          '创建加密保险库',
-                                        _SetupEntryMode.restoreFromCloud =>
-                                          '初始化并从云端恢复',
-                                        _SetupEntryMode.importFromOther =>
-                                          '创建并从其他密码库恢复',
-                                      }
-                                    : '解锁保险库',
-                              ),
-                            ),
-                          if (!widget.isSetupMode) ...[
-                            const SizedBox(height: 8),
-                            TextButton(
-                              onPressed: _showRecoveryDialog,
-                              child: const Text('忘记主密码？使用恢复码重置'),
-                            ),
-                          ],
+                          : const Icon(Icons.lock_open_rounded),
+                      label: const Text('解锁保险库'),
+                    ),
+        ),
+        const SizedBox(height: 8),
+        TextButton(
+          onPressed: _showRecoveryDialog,
+          child: const Text('忘记主密码？使用恢复码重置'),
+        ),
+      ],
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final session = ref.watch(vaultSessionProvider);
+    final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
+    final liquidGlass = ref.watch(appThemeProvider.select((s) => s.liquidGlass));
+
+    return Scaffold(
+      body: Container(
+        decoration: liquidGlass
+            ? null
+            : BoxDecoration(
+                gradient: LinearGradient(
+                  begin: Alignment.topCenter,
+                  end: Alignment.bottomCenter,
+                  colors: isDark
+                      ? const [
+                          Color(0xFF0E1320),
+                          Color(0xFF0A0D14),
+                        ]
+                      : [
+                          theme.colorScheme.primaryContainer
+                              .withValues(alpha: 0.25),
+                          theme.scaffoldBackgroundColor,
                         ],
+                ),
+              ),
+        child: SafeArea(
+          child: Center(
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 24),
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 460),
+                child: Card(
+                  elevation: 0,
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(28),
+                    side: BorderSide(
+                      color: theme.colorScheme.outlineVariant
+                          .withValues(alpha: 0.55),
+                    ),
+                  ),
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(22, 28, 22, 24),
+                    child: AnimatedSwitcher(
+                      duration: const Duration(milliseconds: 220),
+                      child: KeyedSubtree(
+                        key: ValueKey(
+                          widget.isSetupMode
+                              ? 'setup-${_selectedMode?.name ?? 'welcome'}'
+                              : 'unlock',
+                        ),
+                        child: widget.isSetupMode
+                            ? (_selectedMode == null
+                                ? _buildSetupWelcome(theme)
+                                : _buildSetupForm(
+                                    theme,
+                                    session,
+                                    _selectedMode!,
+                                  ))
+                            : _buildUnlockForm(theme, session),
                       ),
                     ),
                   ),
-                ],
+                ),
               ),
             ),
           ),
         ),
       ),
-    ),
-  ),
-);
+    );
   }
 }

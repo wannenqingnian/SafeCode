@@ -6,7 +6,7 @@ import '../../core/state/vault_providers.dart';
 import '../../core/sync/cloud_oauth_service.dart';
 import '../../core/sync/sync_client.dart';
 
-/// 多云端零知识同步页面：支持 WebDAV 以及 Google Drive / OneDrive / Dropbox 一键 OAuth PKCE 登录
+/// 多云端零知识同步与恢复页面：支持 WebDAV 以及 Google Drive / OneDrive / Dropbox 一键 OAuth PKCE 登录
 class SyncDevicesScreen extends ConsumerStatefulWidget {
   const SyncDevicesScreen({
     super.key,
@@ -31,7 +31,9 @@ class _SyncDevicesScreenState extends ConsumerState<SyncDevicesScreen> {
   late final TextEditingController _tokenCtrl;
   bool _allowLanHttp = false;
   bool _wifiOnlyAutoSync = true;
+  bool _obscureWebdavPass = true;
   bool _busy = false;
+  bool _restoreSucceeded = false;
   String? _statusMsg;
   bool _isError = false;
 
@@ -39,7 +41,10 @@ class _SyncDevicesScreenState extends ConsumerState<SyncDevicesScreen> {
   void initState() {
     super.initState();
     final cfg = ref.read(appThemeProvider).syncConfig;
-    _provider = cfg.provider;
+    // 从云端恢复流程默认选中 WebDAV（避免新安装时默认停留在“本地离线”无从下手）
+    _provider = widget.isRestoreFlow && cfg.provider == CloudSyncProvider.none
+        ? CloudSyncProvider.webdav
+        : cfg.provider;
     _urlCtrl = TextEditingController(text: cfg.serverUrl);
     _pathCtrl = TextEditingController(text: cfg.remotePath);
     _userCtrl = TextEditingController(text: cfg.username);
@@ -262,7 +267,9 @@ class _SyncDevicesScreenState extends ConsumerState<SyncDevicesScreen> {
       ref.read(vaultSessionProvider.notifier).refreshAll();
       if (mounted) {
         final parts = <String>[
-          '同步完成 (Rev ${report.newVaultRevision})',
+          widget.isRestoreFlow
+              ? '恢复完成 (Rev ${report.newVaultRevision})'
+              : '同步完成 (Rev ${report.newVaultRevision})',
           '同步时间 ${SyncConfig.formatSyncTime(report.syncedAt)}',
           '拉取新增 ${report.pulledNew}',
           '更新 ${report.pulledUpdated}',
@@ -271,12 +278,19 @@ class _SyncDevicesScreenState extends ConsumerState<SyncDevicesScreen> {
         if (report.conflictCopiesCreated > 0) {
           parts.add('保留冲突副本 ${report.conflictCopiesCreated}');
         }
+        if (report.upgradedFromLegacyV1) {
+          parts.add('已自动升级为跨设备加密格式');
+        }
+        if (report.legacyV1NeedsMasterPasswordUpgrade) {
+          parts.add('提示：云端仍为旧版单设备格式，请使用主密码解锁一次后再同步以升级');
+        }
         if (report.rollbackGuarded) {
           parts.add('已触发防旧版回滚保护');
         }
         setState(() {
           _busy = false;
           _isError = false;
+          _restoreSucceeded = widget.isRestoreFlow;
           _statusMsg = parts.join(' · ');
         });
       }
@@ -285,20 +299,36 @@ class _SyncDevicesScreenState extends ConsumerState<SyncDevicesScreen> {
         setState(() {
           _busy = false;
           _isError = true;
-          _statusMsg = '同步失败：$e';
+          _statusMsg = '${widget.isRestoreFlow ? '恢复' : '同步'}失败：$e';
         });
       }
     }
+  }
+
+  IconData _providerIcon(CloudSyncProvider p) {
+    return switch (p) {
+      CloudSyncProvider.none => Icons.cloud_off_rounded,
+      CloudSyncProvider.webdav => Icons.dns_rounded,
+      CloudSyncProvider.googleDrive => Icons.add_to_drive_rounded,
+      CloudSyncProvider.oneDrive => Icons.cloud_queue_rounded,
+      CloudSyncProvider.dropbox => Icons.inventory_2_outlined,
+    };
   }
 
   @override
   Widget build(BuildContext context) {
     final cfg = ref.watch(appThemeProvider).syncConfig;
     final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
     final isOAuthProvider = _provider == CloudSyncProvider.googleDrive ||
         _provider == CloudSyncProvider.oneDrive ||
         _provider == CloudSyncProvider.dropbox;
     final hasToken = _tokenCtrl.text.trim().isNotEmpty;
+    final providers = widget.isRestoreFlow
+        ? CloudSyncProvider.values
+            .where((p) => p != CloudSyncProvider.none)
+            .toList()
+        : CloudSyncProvider.values;
 
     return Scaffold(
       appBar: AppBar(
@@ -312,300 +342,458 @@ class _SyncDevicesScreenState extends ConsumerState<SyncDevicesScreen> {
             ),
         ],
       ),
-      body: ListView(
-        padding: const EdgeInsets.all(16),
-        children: [
-          if (_busy) const LinearProgressIndicator(),
-          if (widget.isRestoreFlow) ...[
-            Card(
-              elevation: 0,
-              color: theme.colorScheme.primaryContainer.withValues(alpha: 0.45),
-              child: Padding(
-                padding: const EdgeInsets.all(12),
-                child: Row(
-                  children: [
-                    Icon(
-                      Icons.cloud_download_outlined,
-                      color: theme.colorScheme.primary,
-                    ),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: Text(
-                        '请选择原设备使用的云端网盘并完成连接，点击下方「立即从云端恢复」即可自动拉取并解密所有数据。',
-                        style: theme.textTheme.bodySmall,
+      body: SafeArea(
+        child: Center(
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 620),
+            child: ListView(
+              padding: const EdgeInsets.fromLTRB(16, 12, 16, 28),
+              children: [
+                if (_busy) ...[
+                  const ClipRRect(
+                    borderRadius: BorderRadius.all(Radius.circular(4)),
+                    child: LinearProgressIndicator(),
+                  ),
+                  const SizedBox(height: 12),
+                ],
+
+                if (widget.isRestoreFlow) ...[
+                  Container(
+                    padding: const EdgeInsets.all(16),
+                    decoration: BoxDecoration(
+                      color: scheme.primaryContainer.withValues(alpha: 0.42),
+                      borderRadius: BorderRadius.circular(18),
+                      border: Border.all(
+                        color: scheme.primary.withValues(alpha: 0.25),
                       ),
                     ),
-                  ],
-                ),
-              ),
-            ),
-            const SizedBox(height: 12),
-          ],
-          const SizedBox(height: 4),
-          Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            children: [
-              for (final p in CloudSyncProvider.values)
-                ChoiceChip(
-                  label: Text(p.displayName),
-                  selected: _provider == p,
-                  onSelected: (_) => setState(() => _provider = p),
-                ),
-            ],
-          ),
-          const SizedBox(height: 16),
-
-          if (_provider == CloudSyncProvider.webdav) ...[
-            Wrap(
-              spacing: 8,
-              runSpacing: 6,
-              children: [
-                ActionChip(
-                  label: const Text('坚果云'),
-                  onPressed: () => setState(() {
-                    _urlCtrl.text = 'https://dav.jianguoyun.com/dav/';
-                  }),
-                ),
-                ActionChip(
-                  label: const Text('Nextcloud'),
-                  onPressed: () => setState(() {
-                    _urlCtrl.text = 'https://your-host/remote.php/dav/files/user/';
-                  }),
-                ),
-                ActionChip(
-                  label: const Text('群晖 NAS'),
-                  onPressed: () => setState(() {
-                    _urlCtrl.text = 'https://192.168.1.2:5006/';
-                    _allowLanHttp = true;
-                  }),
-                ),
-              ],
-            ),
-            const SizedBox(height: 12),
-            TextField(
-              controller: _urlCtrl,
-              keyboardType: TextInputType.url,
-              decoration: const InputDecoration(
-                labelText: 'WebDAV 服务器地址',
-                hintText: 'https://dav.jianguoyun.com/dav/',
-                border: OutlineInputBorder(),
-              ),
-            ),
-            const SizedBox(height: 10),
-            TextField(
-              controller: _userCtrl,
-              decoration: const InputDecoration(
-                labelText: '账号 / 用户名',
-                border: OutlineInputBorder(),
-              ),
-            ),
-            const SizedBox(height: 10),
-            TextField(
-              controller: _passCtrl,
-              obscureText: true,
-              decoration: const InputDecoration(
-                labelText: '应用密码',
-                border: OutlineInputBorder(),
-              ),
-            ),
-            const SizedBox(height: 10),
-            TextField(
-              controller: _pathCtrl,
-              decoration: const InputDecoration(
-                labelText: '远端加密文件路径',
-                border: OutlineInputBorder(),
-              ),
-            ),
-            SwitchListTile(
-              contentPadding: EdgeInsets.zero,
-              title: const Text('允许局域网 HTTP (NAS)'),
-              value: _allowLanHttp,
-              onChanged: (v) => setState(() => _allowLanHttp = v),
-            ),
-          ] else if (isOAuthProvider) ...[
-            Card(
-              elevation: 0,
-              color: hasToken
-                  ? theme.colorScheme.primaryContainer.withValues(alpha: 0.45)
-                  : theme.colorScheme.surfaceContainerHighest,
-              child: Padding(
-                padding: const EdgeInsets.all(16),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    Row(
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Icon(
-                          hasToken
-                              ? Icons.cloud_done_rounded
-                              : Icons.account_circle_outlined,
-                          size: 28,
+                        Container(
+                          width: 40,
+                          height: 40,
+                          decoration: BoxDecoration(
+                            color: scheme.primary.withValues(alpha: 0.14),
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                          child: Icon(
+                            Icons.cloud_download_rounded,
+                            color: scheme.primary,
+                            size: 22,
+                          ),
                         ),
                         const SizedBox(width: 12),
                         Expanded(
-                          child: Text(
-                            hasToken
-                                ? '已登录 ${_provider.displayName}'
-                                : '登录 ${_provider.displayName} 账号',
-                            style: theme.textTheme.titleMedium?.copyWith(
-                              fontWeight: FontWeight.w600,
-                            ),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                '连接原设备云端网盘',
+                                style: theme.textTheme.titleSmall?.copyWith(
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                              const SizedBox(height: 4),
+                              Text(
+                                '选择您之前同步所用的云盘并填写连接信息，点击下方「立即从云端恢复」即可自动拉取并解密全部条目。',
+                                style: theme.textTheme.bodySmall?.copyWith(
+                                  color: scheme.onSurfaceVariant,
+                                  height: 1.45,
+                                ),
+                              ),
+                            ],
                           ),
                         ),
                       ],
                     ),
-                    const SizedBox(height: 14),
-                    if (hasToken)
-                      OutlinedButton.icon(
-                        onPressed: _busy ? null : _signOutOAuth,
-                        icon: const Icon(Icons.logout_rounded, size: 18),
-                        label: const Text('退出当前账号'),
-                      )
-                    else
-                      FilledButton.icon(
-                        onPressed: _busy ? null : _signInOAuth,
-                        icon: const Icon(Icons.login_rounded, size: 18),
-                        label: Text('登录 ${_provider.displayName}'),
+                  ),
+                  const SizedBox(height: 16),
+                ],
+
+                Padding(
+                  padding: const EdgeInsets.only(left: 4, bottom: 8),
+                  child: Text(
+                    '选择云端存储',
+                    style: theme.textTheme.labelLarge?.copyWith(
+                      fontWeight: FontWeight.w600,
+                      color: scheme.onSurfaceVariant,
+                    ),
+                  ),
+                ),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    for (final p in providers)
+                      ChoiceChip(
+                        avatar: Icon(
+                          _providerIcon(p),
+                          size: 18,
+                          color: _provider == p
+                              ? scheme.onSecondaryContainer
+                              : scheme.onSurfaceVariant,
+                        ),
+                        label: Text(p.displayName),
+                        selected: _provider == p,
+                        onSelected: (_) => setState(() => _provider = p),
                       ),
                   ],
                 ),
-              ),
-            ),
-          ],
+                const SizedBox(height: 16),
 
-          if (_provider != CloudSyncProvider.none)
-            SwitchListTile(
-              contentPadding: EdgeInsets.zero,
-              title: const Text('仅通过 Wi-Fi 自动同步'),
-              value: _wifiOnlyAutoSync,
-              onChanged: (v) => setState(() => _wifiOnlyAutoSync = v),
-            ),
-
-          const SizedBox(height: 12),
-          Row(
-            children: [
-              Expanded(
-                child: OutlinedButton(
-                  onPressed: _busy
-                      ? null
-                      : (_provider == CloudSyncProvider.none
-                          ? _saveConfig
-                          : _testConnection),
-                  child: Text(
-                    _provider == CloudSyncProvider.none ? '保存离线模式' : '测试连接',
-                  ),
-                ),
-              ),
-              if (_provider != CloudSyncProvider.none) ...[
-                const SizedBox(width: 12),
-                Expanded(
-                  child: FilledButton.icon(
-                    onPressed: _busy ? null : _syncNow,
-                    icon: Icon(
-                      widget.isRestoreFlow
-                          ? Icons.cloud_download_outlined
-                          : Icons.sync_rounded,
-                      size: 18,
+                if (_provider == CloudSyncProvider.webdav) ...[
+                  Card(
+                    elevation: 0,
+                    child: Padding(
+                      padding: const EdgeInsets.all(16),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          Text(
+                            '快捷填充服务器地址',
+                            style: theme.textTheme.labelMedium?.copyWith(
+                              color: scheme.onSurfaceVariant,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                          const SizedBox(height: 8),
+                          Wrap(
+                            spacing: 8,
+                            runSpacing: 8,
+                            children: [
+                              ActionChip(
+                                label: const Text('坚果云'),
+                                onPressed: () => setState(() {
+                                  _urlCtrl.text =
+                                      'https://dav.jianguoyun.com/dav/';
+                                }),
+                              ),
+                              ActionChip(
+                                label: const Text('Nextcloud'),
+                                onPressed: () => setState(() {
+                                  _urlCtrl.text =
+                                      'https://your-host/remote.php/dav/files/user/';
+                                }),
+                              ),
+                              ActionChip(
+                                label: const Text('群晖 NAS'),
+                                onPressed: () => setState(() {
+                                  _urlCtrl.text = 'https://192.168.1.2:5006/';
+                                  _allowLanHttp = true;
+                                }),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 16),
+                          TextField(
+                            controller: _urlCtrl,
+                            keyboardType: TextInputType.url,
+                            decoration: const InputDecoration(
+                              labelText: 'WebDAV 服务器地址',
+                              hintText: 'https://dav.jianguoyun.com/dav/',
+                              border: OutlineInputBorder(),
+                            ),
+                          ),
+                          const SizedBox(height: 14),
+                          TextField(
+                            controller: _userCtrl,
+                            decoration: const InputDecoration(
+                              labelText: '账号 / 用户名',
+                              border: OutlineInputBorder(),
+                            ),
+                          ),
+                          const SizedBox(height: 14),
+                          TextField(
+                            controller: _passCtrl,
+                            obscureText: _obscureWebdavPass,
+                            decoration: InputDecoration(
+                              labelText: '应用密码',
+                              border: const OutlineInputBorder(),
+                              suffixIcon: IconButton(
+                                icon: Icon(
+                                  _obscureWebdavPass
+                                      ? Icons.visibility_rounded
+                                      : Icons.visibility_off_rounded,
+                                ),
+                                onPressed: () => setState(
+                                  () =>
+                                      _obscureWebdavPass = !_obscureWebdavPass,
+                                ),
+                              ),
+                            ),
+                          ),
+                          const SizedBox(height: 14),
+                          TextField(
+                            controller: _pathCtrl,
+                            decoration: const InputDecoration(
+                              labelText: '远端加密文件路径',
+                              border: OutlineInputBorder(),
+                            ),
+                          ),
+                          const SizedBox(height: 4),
+                          SwitchListTile(
+                            contentPadding: EdgeInsets.zero,
+                            title: const Text('允许局域网 HTTP (NAS)'),
+                            value: _allowLanHttp,
+                            onChanged: (v) => setState(() => _allowLanHttp = v),
+                          ),
+                        ],
+                      ),
                     ),
-                    label: Text(
-                      widget.isRestoreFlow ? '立即从云端恢复' : '立即双向同步',
+                  ),
+                ] else if (isOAuthProvider) ...[
+                  Card(
+                    elevation: 0,
+                    color: hasToken
+                        ? scheme.primaryContainer.withValues(alpha: 0.45)
+                        : null,
+                    child: Padding(
+                      padding: const EdgeInsets.all(16),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          Row(
+                            children: [
+                              Icon(
+                                hasToken
+                                    ? Icons.cloud_done_rounded
+                                    : Icons.account_circle_outlined,
+                                size: 28,
+                                color: hasToken
+                                    ? scheme.primary
+                                    : scheme.onSurfaceVariant,
+                              ),
+                              const SizedBox(width: 12),
+                              Expanded(
+                                child: Text(
+                                  hasToken
+                                      ? '已登录 ${_provider.displayName}'
+                                      : '登录 ${_provider.displayName} 账号',
+                                  style: theme.textTheme.titleMedium?.copyWith(
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 14),
+                          SizedBox(
+                            height: 44,
+                            child: hasToken
+                                ? OutlinedButton.icon(
+                                    onPressed: _busy ? null : _signOutOAuth,
+                                    icon: const Icon(
+                                      Icons.logout_rounded,
+                                      size: 18,
+                                    ),
+                                    label: const Text('退出当前账号'),
+                                  )
+                                : FilledButton.tonalIcon(
+                                    onPressed: _busy ? null : _signInOAuth,
+                                    icon: const Icon(
+                                      Icons.login_rounded,
+                                      size: 18,
+                                    ),
+                                    label: Text('登录 ${_provider.displayName}'),
+                                  ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ],
+
+                if (_provider != CloudSyncProvider.none) ...[
+                  const SizedBox(height: 8),
+                  Card(
+                    elevation: 0,
+                    child: SwitchListTile(
+                      title: const Text('仅通过 Wi-Fi 自动同步'),
+                      value: _wifiOnlyAutoSync,
+                      onChanged: (v) => setState(() => _wifiOnlyAutoSync = v),
+                    ),
+                  ),
+                ],
+
+                const SizedBox(height: 16),
+                // 主操作按钮单独全宽一行，彻底杜绝窄屏下两个按钮文字挤压或重叠
+                if (_provider != CloudSyncProvider.none) ...[
+                  SizedBox(
+                    height: 48,
+                    child: FilledButton.icon(
+                      onPressed: _busy ? null : _syncNow,
+                      icon: Icon(
+                        widget.isRestoreFlow
+                            ? Icons.cloud_download_rounded
+                            : Icons.sync_rounded,
+                        size: 20,
+                      ),
+                      label: Text(
+                        widget.isRestoreFlow ? '立即从云端恢复' : '立即双向同步',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(fontWeight: FontWeight.w600),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  SizedBox(
+                    height: 44,
+                    child: OutlinedButton.icon(
+                      onPressed: _busy ? null : _testConnection,
+                      icon: const Icon(Icons.network_check_rounded, size: 18),
+                      label: const Text(
+                        '测试连接',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                  ),
+                ] else
+                  SizedBox(
+                    height: 46,
+                    child: OutlinedButton.icon(
+                      onPressed: _busy ? null : _saveConfig,
+                      icon: const Icon(Icons.save_outlined, size: 18),
+                      label: const Text('保存离线模式'),
+                    ),
+                  ),
+
+                if (_statusMsg != null) ...[
+                  const SizedBox(height: 14),
+                  Card(
+                    elevation: 0,
+                    color: _isError
+                        ? scheme.errorContainer
+                        : scheme.secondaryContainer,
+                    child: Padding(
+                      padding: const EdgeInsets.all(14),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          Text(
+                            _statusMsg!,
+                            style: TextStyle(
+                              color: _isError
+                                  ? scheme.onErrorContainer
+                                  : scheme.onSecondaryContainer,
+                              height: 1.45,
+                            ),
+                          ),
+                          if (_restoreSucceeded && !_isError) ...[
+                            const SizedBox(height: 12),
+                            SizedBox(
+                              height: 42,
+                              child: FilledButton.icon(
+                                onPressed: () => Navigator.of(context).pop(),
+                                icon: const Icon(
+                                  Icons.check_circle_outline_rounded,
+                                  size: 18,
+                                ),
+                                label: const Text('进入我的保险库'),
+                              ),
+                            ),
+                          ],
+                        ],
+                      ),
+                    ),
+                  ),
+                ],
+
+                if (cfg.lastSyncAt != null ||
+                    _provider != CloudSyncProvider.none) ...[
+                  const SizedBox(height: 14),
+                  Card(
+                    elevation: 0,
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 16,
+                        vertical: 14,
+                      ),
+                      child: Row(
+                        children: [
+                          Icon(
+                            cfg.lastSyncAt != null
+                                ? Icons.cloud_done_rounded
+                                : Icons.schedule_rounded,
+                            color: cfg.lastSyncAt != null
+                                ? scheme.primary
+                                : scheme.onSurfaceVariant,
+                          ),
+                          const SizedBox(width: 14),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  '最近一次同步时间',
+                                  style: theme.textTheme.titleSmall?.copyWith(
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                                const SizedBox(height: 3),
+                                Text(
+                                  cfg.formattedLastSyncAt != null
+                                      ? '${cfg.formattedLastSyncAt}（Rev ${cfg.highestSeenRevision}）'
+                                      : '尚未同步',
+                                  style: theme.textTheme.bodySmall?.copyWith(
+                                    color: scheme.onSurfaceVariant,
+                                    height: 1.4,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ],
+
+                const SizedBox(height: 14),
+                Card(
+                  elevation: 0,
+                  child: Padding(
+                    padding: const EdgeInsets.all(16),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          children: [
+                            const Icon(Icons.verified_user_outlined, size: 18),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                '多设备防覆盖保护',
+                                style: theme.textTheme.titleSmall?.copyWith(
+                                  fontWeight: FontWeight.bold,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 8),
+                        Text(
+                          '• 端到端加密：上传前本地 XChaCha20-Poly1305 加密，云盘不可见明文。\n'
+                          '• 逐条版本号合并：先拉取再按条目 Revision 与修改时间合并，旧设备不会覆盖新数据。\n'
+                          '• 冲突自动留副本：两台设备离线同时改同一条目时，保留新版并自动保存冲突副本。\n'
+                          '• ETag 并发锁：多设备同时上传触发 412 时自动重新拉取合并再提交。\n'
+                          '• 当前版本：Rev ${cfg.highestSeenRevision}'
+                          '${cfg.formattedLastSyncAt != null ? ' · 最近同步 ${cfg.formattedLastSyncAt}' : ''}',
+                          style: theme.textTheme.bodySmall?.copyWith(
+                            color: scheme.onSurfaceVariant,
+                            height: 1.55,
+                          ),
+                        ),
+                      ],
                     ),
                   ),
                 ),
               ],
-            ],
-          ),
-
-          if (cfg.lastSyncAt != null || _provider != CloudSyncProvider.none) ...[
-            const SizedBox(height: 12),
-            Card(
-              elevation: 0,
-              color: theme.colorScheme.surfaceContainerLow,
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(12),
-                side: BorderSide(color: theme.colorScheme.outlineVariant),
-              ),
-              child: ListTile(
-                dense: true,
-                leading: Icon(
-                  cfg.lastSyncAt != null
-                      ? Icons.cloud_done_rounded
-                      : Icons.schedule_rounded,
-                  color: cfg.lastSyncAt != null
-                      ? theme.colorScheme.primary
-                      : theme.colorScheme.onSurfaceVariant,
-                ),
-                title: const Text('最近一次同步时间'),
-                subtitle: Text(
-                  cfg.formattedLastSyncAt != null
-                      ? '${cfg.formattedLastSyncAt}（Rev ${cfg.highestSeenRevision}）'
-                      : '尚未同步',
-                ),
-              ),
-            ),
-          ],
-
-          if (_statusMsg != null) ...[
-            const SizedBox(height: 12),
-            Card(
-              elevation: 0,
-              color: _isError
-                  ? theme.colorScheme.errorContainer
-                  : theme.colorScheme.secondaryContainer,
-              child: Padding(
-                padding: const EdgeInsets.all(12),
-                child: Text(
-                  _statusMsg!,
-                  style: TextStyle(
-                    color: _isError
-                        ? theme.colorScheme.onErrorContainer
-                        : theme.colorScheme.onSecondaryContainer,
-                  ),
-                ),
-              ),
-            ),
-          ],
-
-          const SizedBox(height: 16),
-          Card(
-            elevation: 0,
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(12),
-              side: BorderSide(color: theme.colorScheme.outlineVariant),
-            ),
-            child: Padding(
-              padding: const EdgeInsets.all(14),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
-                    children: [
-                      const Icon(Icons.verified_user_outlined, size: 18),
-                      const SizedBox(width: 8),
-                      Text(
-                        '多设备防覆盖保护',
-                        style: theme.textTheme.titleSmall?.copyWith(
-                          fontWeight: FontWeight.bold,
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 8),
-                  Text(
-                    '• 端到端加密：上传前本地 XChaCha20-Poly1305 加密，云盘不可见明文。\n'
-                    '• 逐条版本号合并：先拉取再按条目 Revision 与修改时间合并，旧设备不会覆盖新数据。\n'
-                    '• 冲突自动留副本：两台设备离线同时改同一条目时，保留新版并自动保存冲突副本。\n'
-                    '• ETag 并发锁：多设备同时上传触发 412 时自动重新拉取合并再提交。\n'
-                    '• 当前版本：Rev ${cfg.highestSeenRevision}'
-                    '${cfg.formattedLastSyncAt != null ? ' · 最近同步 ${cfg.formattedLastSyncAt}' : ''}',
-                    style: theme.textTheme.bodySmall,
-                  ),
-                ],
-              ),
             ),
           ),
-        ],
+        ),
       ),
     );
   }

@@ -686,4 +686,140 @@ void main() {
       }
     }
   });
+
+  test('Legacy SAFECODE_SYNC_V1 auto-upgrades to V2 on original device sync with zero item changes',
+      () async {
+    final tempDir = await Directory.systemTemp.createTemp('v1_upgrade_');
+    final dbA = VaultDatabase(
+      customPath: p.join(tempDir.path, 'vault_a.db'),
+      databaseFactoryOverride: databaseFactoryFfi,
+    );
+    final dbB = VaultDatabase(
+      customPath: p.join(tempDir.path, 'vault_b.db'),
+      databaseFactoryOverride: databaseFactoryFfi,
+    );
+    final cryptoEng = DartCryptoEngine();
+    final repoA = VaultRepository(database: dbA, crypto: cryptoEng);
+    final repoB = VaultRepository(database: dbB, crypto: cryptoEng);
+    final fastKdf = KdfParams(
+      memoryKiB: 1024,
+      iterations: 1,
+      parallelism: 1,
+      salt: cryptoEng.generateRandomBytes(32),
+    );
+
+    Uint8List? cloudBytes;
+    var etagCounter = 1;
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    server.listen((req) async {
+      if (req.method == 'PROPFIND' || req.method == 'MKCOL') {
+        req.response.statusCode = 207;
+        await req.response.close();
+        return;
+      }
+      if (req.method == 'GET') {
+        if (cloudBytes == null) {
+          req.response.statusCode = 404;
+        } else {
+          req.response.statusCode = 200;
+          req.response.headers.set(HttpHeaders.etagHeader, '"v$etagCounter"');
+          req.response.add(cloudBytes!);
+        }
+        await req.response.close();
+        return;
+      }
+      if (req.method == 'PUT') {
+        final chunks = await req.toList();
+        cloudBytes = Uint8List.fromList(chunks.expand((e) => e).toList());
+        etagCounter++;
+        req.response.statusCode = 201;
+        await req.response.close();
+        return;
+      }
+      req.response.statusCode = 200;
+      await req.response.close();
+    });
+
+    try {
+      const sharedPwd = 'LegacyUpgradeMaster#2026';
+      await repoA.initializeNewVault(
+        masterPassword: sharedPwd,
+        kdfParamsOverride: fastKdf,
+        enforceMinKdfParams: false,
+      );
+      await repoA.createItem(
+        type: VaultItemType.websiteLogin,
+        payload: const VaultItemPayload(
+          title: 'Legacy Entry',
+          username: 'legacy@safecode.app',
+          password: 'LegacySecretPassword#1',
+        ),
+      );
+
+      // 1. 模拟旧版单设备上传（通过 unlockWithUserKey 无主密码会话触发 V1 封装）
+      final userKeyA = repoA.exportCurrentUserKeyCopy();
+      repoA.lock();
+      await repoA.unlockWithUserKey(userKeyA);
+
+      final engineA = CloudSyncEngine(
+        repo: repoA,
+        cryptoEngine: cryptoEng,
+        kdfParamsOverride: fastKdf,
+        enforceMinKdfParams: false,
+      );
+      final cfg = SyncConfig(
+        provider: CloudSyncProvider.webdav,
+        serverUrl: 'http://127.0.0.1:${server.port}',
+        allowInsecureLanHttp: true,
+        deviceId: 'device-a',
+      );
+      final v1Report = await engineA.syncNow(cfg);
+      expect(
+        (jsonDecode(utf8.decode(cloudBytes!)) as Map<String, dynamic>)['magic'],
+        'SAFECODE_SYNC_V1',
+      );
+
+      // 2. 原设备用主密码解锁，在没有任何条目改动的情况下点一次同步 -> 自动升级为 V2
+      repoA.lock();
+      await repoA.unlock(sharedPwd, enforceMinKdfParams: false);
+      expect(repoA.isUnlocked, isTrue);
+      final upgradeReport = await engineA.syncNow(
+        cfg.copyWith(
+          highestSeenRevision: v1Report.newVaultRevision,
+          lastSyncAt: v1Report.syncedAt,
+        ),
+      );
+      expect(upgradeReport.upgradedFromLegacyV1, isTrue);
+      expect(
+        (jsonDecode(utf8.decode(cloudBytes!)) as Map<String, dynamic>)['magic'],
+        'SAFECODE_SYNC_V2',
+      );
+
+      // 3. 全新设备 B 仅凭同一主密码成功恢复
+      await repoB.initializeNewVault(
+        masterPassword: sharedPwd,
+        kdfParamsOverride: fastKdf,
+        enforceMinKdfParams: false,
+      );
+      final engineB = CloudSyncEngine(
+        repo: repoB,
+        cryptoEngine: cryptoEng,
+        kdfParamsOverride: fastKdf,
+        enforceMinKdfParams: false,
+      );
+      final restoreReport =
+          await engineB.syncNow(cfg.copyWith(deviceId: 'device-b'));
+      expect(restoreReport.pulledNew, 1);
+      expect(repoB.listItems().single.payload.title, 'Legacy Entry');
+    } finally {
+      await server.close(force: true);
+      repoA.lock();
+      repoB.lock();
+      await dbA.close();
+      await dbB.close();
+      if (await tempDir.exists()) {
+        await tempDir.delete(recursive: true);
+      }
+    }
+  });
 }

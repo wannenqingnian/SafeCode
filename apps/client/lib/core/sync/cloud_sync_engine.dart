@@ -900,6 +900,8 @@ class CloudSyncReport {
     required this.rollbackGuarded,
     required this.newVaultRevision,
     required this.syncedAt,
+    this.upgradedFromLegacyV1 = false,
+    this.legacyV1NeedsMasterPasswordUpgrade = false,
   });
 
   final int pulledNew;
@@ -909,6 +911,8 @@ class CloudSyncReport {
   final bool rollbackGuarded;
   final int newVaultRevision;
   final DateTime syncedAt;
+  final bool upgradedFromLegacyV1;
+  final bool legacyV1NeedsMasterPasswordUpgrade;
 }
 
 /// 端到端加密多云同步引擎（Pull -> Decrypt -> 逐条防覆盖合并 -> Encrypt -> ETag 并发安全上传）
@@ -918,12 +922,14 @@ class _DecodedCloudEnvelope {
     this.v2SyncKey,
     this.v2KdfParams,
     this.v2WrappedSyncKey,
+    this.isLegacyV1 = false,
   });
 
   final CloudSyncSnapshot snapshot;
   final Uint8List? v2SyncKey;
   final KdfParams? v2KdfParams;
   final String? v2WrappedSyncKey;
+  final bool isLegacyV1;
 }
 
 class CloudSyncEngine {
@@ -1005,11 +1011,22 @@ class CloudSyncEngine {
           lastSyncAt: config.lastSyncAt,
         );
 
-        // 4. 若有需要上传的变更，使用 ETag If-Match 乐观锁安全上传
+        // 4. 若有需要上传的变更，或远端仍为旧版 V1 且当前持有主密码，则使用 ETag 乐观锁安全上传/升级为 V2
         final now = DateTime.now().toUtc();
-        if (merge.needsRemoteUpload) {
+        final hasMasterPassword =
+            masterPassword != null && masterPassword.isNotEmpty;
+        final needsV1Upgrade =
+            (decodedRemote?.isLegacyV1 ?? false) && hasMasterPassword;
+        final legacyNeedsPassword =
+            (decodedRemote?.isLegacyV1 ?? false) && !hasMasterPassword;
+        final shouldUpload = merge.needsRemoteUpload || needsV1Upgrade;
+        final targetVaultRevision = needsV1Upgrade && !merge.needsRemoteUpload
+            ? merge.nextVaultRevision + 1
+            : merge.nextVaultRevision;
+
+        if (shouldUpload) {
           final nextSnapshot = CloudSyncSnapshot(
-            vaultRevision: merge.nextVaultRevision,
+            vaultRevision: targetVaultRevision,
             deviceId: config.deviceId.isEmpty ? 'safecode' : config.deviceId,
             updatedAt: now,
             items: merge.mergedItems,
@@ -1052,8 +1069,10 @@ class CloudSyncEngine {
           pushedCount: merge.pushedCount,
           conflictCopiesCreated: merge.conflictCopiesCreated,
           rollbackGuarded: merge.rollbackGuarded,
-          newVaultRevision: merge.nextVaultRevision,
+          newVaultRevision: targetVaultRevision,
           syncedAt: now,
+          upgradedFromLegacyV1: needsV1Upgrade,
+          legacyV1NeedsMasterPasswordUpgrade: legacyNeedsPassword,
         );
       }
       throw const CloudSyncPreconditionFailedException('多次并发写入冲突，请稍后重试');
@@ -1223,6 +1242,7 @@ class CloudSyncEngine {
       final snapJson = jsonDecode(utf8.decode(plain)) as Map<String, dynamic>;
       return _DecodedCloudEnvelope(
         snapshot: CloudSyncSnapshot.fromJson(snapJson),
+        isLegacyV1: true,
       );
     } on SafeCodeCryptoException {
       throw const FormatException(

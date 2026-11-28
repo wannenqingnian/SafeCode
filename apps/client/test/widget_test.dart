@@ -8,8 +8,10 @@ import 'package:safecode/core/vault/vault_database.dart';
 import 'package:safecode/core/vault/vault_models.dart';
 import 'package:safecode/core/vault/vault_repository.dart';
 import 'package:safecode/core/theme/liquid_glass.dart';
+import 'package:safecode/features/auth/setup_unlock_screen.dart';
 import 'package:safecode/features/autofill/autofill_picker_screen.dart';
 import 'package:safecode/features/generator/generator_screen.dart';
+import 'package:safecode/features/sync/sync_devices_screen.dart';
 import 'package:safecode/features/vault/vault_list_screen.dart';
 
 class _TestVaultSessionNotifier extends VaultSessionNotifier {
@@ -204,5 +206,67 @@ void main() {
     await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
     expect(find.text('Root'), findsOneWidget);
+  });
+
+  testWidgets('Fresh setup onboarding and cloud restore render cleanly on narrow mobile',
+      (WidgetTester tester) async {
+    tester.view.physicalSize = const Size(360, 780);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          vaultSessionProvider.overrideWith(
+            (_) => _TestVaultSessionNotifier(const []),
+          ),
+        ],
+        child: const MaterialApp(
+          home: SetupUnlockScreen(isSetupMode: true),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    expect(find.text('欢迎使用 SafeCode'), findsOneWidget);
+    expect(find.text('创建新保险库'), findsOneWidget);
+    expect(find.text('从云端恢复'), findsOneWidget);
+    expect(find.text('从其他密码库导入'), findsOneWidget);
+
+    await tester.tap(find.text('从云端恢复'));
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    expect(find.text('从云端恢复保险库'), findsOneWidget);
+    expect(find.text('原设备 SafeCode 主密码'), findsOneWidget);
+    expect(find.text('下一步：连接云端'), findsOneWidget);
+    // 云端恢复只需输入一次原密码，不显示确认密码框
+    expect(find.text('再次输入以确认主密码'), findsNothing);
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          vaultSessionProvider.overrideWith(
+            (_) => _TestVaultSessionNotifier(const []),
+          ),
+        ],
+        child: const MaterialApp(
+          home: SyncDevicesScreen(isRestoreFlow: true),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    expect(find.text('从云端恢复'), findsOneWidget);
+    expect(find.text('连接原设备云端网盘'), findsOneWidget);
+    expect(find.text('本地离线'), findsNothing);
+    await tester.scrollUntilVisible(
+      find.text('立即从云端恢复'),
+      200,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    expect(find.text('立即从云端恢复'), findsOneWidget);
   });
 }

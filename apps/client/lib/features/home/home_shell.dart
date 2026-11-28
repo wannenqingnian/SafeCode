@@ -93,8 +93,24 @@ class _HomeShellState extends ConsumerState<HomeShell>
   }
 
   void _maybeShowRecoveryKeyDialog() {
-    final code = ref.read(vaultSessionProvider).pendingRecoveryCode;
+    final session = ref.read(vaultSessionProvider);
+    final code = session.pendingRecoveryCode;
+    final postAction = session.pendingPostSetupAction;
     if (code == null || !mounted) return;
+
+    // 从云端恢复流程中，直接进入云端恢复页面，避免用空库的新恢复码弹窗打断用户。
+    if (postAction == 'cloud_restore') {
+      final notifier = ref.read(vaultSessionProvider.notifier);
+      notifier.acknowledgeRecoveryCode();
+      notifier.clearPostSetupAction();
+      Navigator.of(context).push(
+        MaterialPageRoute<void>(
+          builder: (_) => const SyncDevicesScreen(isRestoreFlow: true),
+        ),
+      );
+      return;
+    }
+
     showDialog<void>(
       context: context,
       barrierDismissible: false,
