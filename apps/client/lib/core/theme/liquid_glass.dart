@@ -235,42 +235,52 @@ class LiquidGlassBackdrop extends StatelessWidget {
     return Stack(
       fit: StackFit.expand,
       children: [
-        if (enabled) ...[
-          DecoratedBox(
-            decoration: BoxDecoration(
-              gradient: LinearGradient(
-                begin: Alignment.topLeft,
-                end: Alignment.bottomRight,
-                colors: isDark
-                    ? const [
-                        Color(0xFF0A0E1A),
-                        Color(0xFF11182A),
-                        Color(0xFF0B101D),
-                      ]
-                    : const [
-                        Color(0xFFEEF4FF),
-                        Color(0xFFF6F2FF),
-                        Color(0xFFEAF7F8),
-                      ],
+        if (enabled)
+          Positioned.fill(
+            child: IgnorePointer(
+              child: Stack(
+                fit: StackFit.expand,
+                children: [
+                  DecoratedBox(
+                    decoration: BoxDecoration(
+                      gradient: LinearGradient(
+                        begin: Alignment.topLeft,
+                        end: Alignment.bottomRight,
+                        colors: isDark
+                            ? const [
+                                Color(0xFF0A0E1A),
+                                Color(0xFF11182A),
+                                Color(0xFF0B101D),
+                              ]
+                            : const [
+                                Color(0xFFEEF4FF),
+                                Color(0xFFF6F2FF),
+                                Color(0xFFEAF7F8),
+                              ],
+                      ),
+                    ),
+                  ),
+                  Positioned(
+                    top: -90,
+                    left: -70,
+                    child: _GlowOrb(color: orb1, size: 280),
+                  ),
+                  Positioned(
+                    top: 220,
+                    right: -90,
+                    child: _GlowOrb(color: orb2, size: 260),
+                  ),
+                  Positioned(
+                    bottom: -80,
+                    left: 40,
+                    child: _GlowOrb(color: orb3, size: 250),
+                  ),
+                ],
               ),
             ),
-          ),
-          Positioned(
-            top: -90,
-            left: -70,
-            child: _GlowOrb(color: orb1, size: 280),
-          ),
-          Positioned(
-            top: 220,
-            right: -90,
-            child: _GlowOrb(color: orb2, size: 260),
-          ),
-          Positioned(
-            bottom: -80,
-            left: 40,
-            child: _GlowOrb(color: orb3, size: 250),
-          ),
-        ],
+          )
+        else
+          const SizedBox.shrink(),
         child,
       ],
     );

@@ -37,7 +37,9 @@ class _SafeCodeAppState extends ConsumerState<SafeCodeApp> {
     ref.listen<VaultSessionState>(vaultSessionProvider, (prev, next) {
       if (prev?.status != next.status &&
           next.status != VaultAuthStatus.unlocked) {
-        _navigatorKey.currentState?.popUntil((route) => route.isFirst);
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          _navigatorKey.currentState?.popUntil((route) => route.isFirst);
+        });
       }
     });
 

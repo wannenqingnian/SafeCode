@@ -7,6 +7,7 @@ import 'package:safecode/core/state/vault_providers.dart';
 import 'package:safecode/core/vault/vault_database.dart';
 import 'package:safecode/core/vault/vault_models.dart';
 import 'package:safecode/core/vault/vault_repository.dart';
+import 'package:safecode/core/theme/liquid_glass.dart';
 import 'package:safecode/features/autofill/autofill_picker_screen.dart';
 import 'package:safecode/features/generator/generator_screen.dart';
 import 'package:safecode/features/vault/vault_list_screen.dart';
@@ -169,5 +170,39 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('Swipe Me'), findsOneWidget);
+  });
+
+  testWidgets('LiquidGlassBackdrop toggles without unmounting Navigator',
+      (WidgetTester tester) async {
+    final enabled = ValueNotifier<bool>(false);
+    addTearDown(enabled.dispose);
+
+    await tester.pumpWidget(
+      ValueListenableBuilder<bool>(
+        valueListenable: enabled,
+        builder: (context, isGlass, _) {
+          return MaterialApp(
+            builder: (context, child) => LiquidGlassBackdrop(
+              enabled: isGlass,
+              seedColor: Colors.blue,
+              child: child ?? const SizedBox.shrink(),
+            ),
+            home: const Scaffold(body: Center(child: Text('Root'))),
+          );
+        },
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Root'), findsOneWidget);
+
+    enabled.value = true;
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    expect(find.text('Root'), findsOneWidget);
+
+    enabled.value = false;
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    expect(find.text('Root'), findsOneWidget);
   });
 }
