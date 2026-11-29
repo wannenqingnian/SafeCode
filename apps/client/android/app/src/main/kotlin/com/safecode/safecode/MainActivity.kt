@@ -27,6 +27,10 @@ import android.view.autofill.AutofillManager
 import android.view.autofill.AutofillValue
 import android.widget.RemoteViews
 import androidx.core.content.FileProvider
+import androidx.credentials.CredentialManager
+import com.safecode.safecode.passkey.PasskeyStore
+import com.safecode.safecode.passkey.SyncablePasskeyRecord
+import com.safecode.safecode.passkey.passkeyWork
 import io.flutter.embedding.android.FlutterFragmentActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
@@ -71,6 +75,7 @@ open class MainActivity : FlutterFragmentActivity() {
     private var pendingAutofillDomain: String? = null
     private var pendingUsernameId: AutofillId? = null
     private var pendingPasswordId: AutofillId? = null
+    private var pendingAutofillClientState: Bundle? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -153,9 +158,28 @@ open class MainActivity : FlutterFragmentActivity() {
         pendingAutofillDomain = current.webAuthority
         pendingUsernameId = current.fields.username
         pendingPasswordId = current.fields.password
+        pendingAutofillClientState = intent.getBundleExtra(AutofillManager.EXTRA_CLIENT_STATE)
     }
 
     protected fun hasPendingAutofill() = pendingUsernameId != null || pendingPasswordId != null
+
+    protected fun keepAutofillSuggestionOnDismiss() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || !hasPendingAutofill()) return
+        val caller = pendingAutofillPackage ?: return
+        val domain = pendingAutofillDomain
+        val fields = AutofillTargets(pendingUsernameId, pendingPasswordId)
+        val clientState = pendingAutofillClientState
+        clearPendingAutofill()
+        if (domain != null && !AutofillBrowserTrust.isTrusted(this, caller)) return
+
+        // A canceled Android authentication result destroys the current fill session.
+        // Replace its response with a fresh selection entry containing no credentials.
+        val response = buildAutofillSuggestion(this, AutofillFormTarget(caller, domain, fields), clientState)
+        setResult(Activity.RESULT_OK, Intent().apply {
+            putExtra(AutofillManager.EXTRA_AUTHENTICATION_RESULT, response)
+            if (clientState != null) putExtra(AutofillManager.EXTRA_CLIENT_STATE, clientState)
+        })
+    }
 
     private fun writeSensitiveClipboard(text: String, clearAfterMs: Long? = null) {
         val clipboard = applicationContext.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
@@ -184,6 +208,7 @@ open class MainActivity : FlutterFragmentActivity() {
         pendingAutofillDomain = null
         pendingUsernameId = null
         pendingPasswordId = null
+        pendingAutofillClientState = null
     }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
@@ -233,6 +258,88 @@ open class MainActivity : FlutterFragmentActivity() {
                     "confirmAutofillBrowser" -> {
                         AutofillBrowserTrust.confirm(this)
                         result.success(null)
+                    }
+                    "openPasskeyProviderSettings" -> {
+                        try {
+                            check(Build.VERSION.SDK_INT >= 34)
+                            CredentialManager.create(this).createSettingsPendingIntent().send()
+                            result.success(null)
+                        } catch (_: Exception) {
+                            result.error("PASSKEY_SETTINGS", "无法打开系统通行密钥设置", null)
+                        }
+                    }
+                    "listDevicePasskeys", "deleteDevicePasskey", "clearDevicePasskeys",
+                    "peekPendingPasskeys", "ackPendingPasskeys", "syncPasskeysFromVault" -> {
+                        if (Build.VERSION.SDK_INT < 34) {
+                            result.success(null)
+                            return@setMethodCallHandler
+                        }
+                        try {
+                            passkeyWork.execute {
+                                try {
+                                    when (call.method) {
+                                        "listDevicePasskeys" -> {
+                                            val rows = PasskeyStore.list(this).map {
+                                                mapOf(
+                                                    "id" to it.id,
+                                                    "rpId" to it.rpId,
+                                                    "username" to it.username,
+                                                    "syncable" to it.syncable,
+                                                    "createdAt" to it.createdAt,
+                                                )
+                                            }
+                                            runOnUiThread { result.success(rows) }
+                                        }
+                                        "peekPendingPasskeys" -> {
+                                            val rows = PasskeyStore.peekPendingForVault(this).map {
+                                                mapOf(
+                                                    "id" to it.id,
+                                                    "rpId" to it.rpId,
+                                                    "userHandle" to it.userHandle,
+                                                    "username" to it.username,
+                                                    "privateKeyPkcs8" to it.privateKeyPkcs8,
+                                                    "createdAt" to it.createdAt,
+                                                )
+                                            }
+                                            runOnUiThread { result.success(rows) }
+                                        }
+                                        "ackPendingPasskeys" -> {
+                                            val ids = call.argument<List<String>>("ids").orEmpty()
+                                            PasskeyStore.ackPendingForVault(this, ids)
+                                            runOnUiThread { result.success(null) }
+                                        }
+                                        "syncPasskeysFromVault" -> {
+                                            val rawList = call.argument<List<Map<String, Any?>>>("passkeys").orEmpty()
+                                            val records = rawList.mapNotNull { row ->
+                                                val id = row["id"] as? String ?: return@mapNotNull null
+                                                val rpId = row["rpId"] as? String ?: return@mapNotNull null
+                                                val userHandle = row["userHandle"] as? String ?: return@mapNotNull null
+                                                val username = row["username"] as? String ?: ""
+                                                val pkcs8 = row["privateKeyPkcs8"] as? String ?: return@mapNotNull null
+                                                val createdAt = (row["createdAt"] as? Number)?.toLong() ?: 0L
+                                                SyncablePasskeyRecord(id, rpId, userHandle, username, pkcs8, createdAt)
+                                            }
+                                            val synced = PasskeyStore.syncFromVault(this, records)
+                                            runOnUiThread { result.success(synced) }
+                                        }
+                                        "deleteDevicePasskey" -> {
+                                            PasskeyStore.delete(this, requireNotNull(call.argument<String>("id")))
+                                            runOnUiThread { result.success(null) }
+                                        }
+                                        else -> {
+                                            PasskeyStore.clear(this)
+                                            runOnUiThread { result.success(null) }
+                                        }
+                                    }
+                                } catch (_: Exception) {
+                                    runOnUiThread {
+                                        result.error("PASSKEY_STORAGE", "无法访问本机通行密钥", null)
+                                    }
+                                }
+                            }
+                        } catch (_: java.util.concurrent.RejectedExecutionException) {
+                            result.error("PASSKEY_BUSY", "通行密钥服务正忙，请重试", null)
+                        }
                     }
                     "getAutofillStatus" -> {
                         val manager = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O)
@@ -476,8 +583,6 @@ open class MainActivity : FlutterFragmentActivity() {
                         }
                     }
                     "cancelAutofill" -> {
-                        clearPendingAutofill()
-                        setResult(Activity.RESULT_CANCELED)
                         result.success(null)
                         finish()
                     }

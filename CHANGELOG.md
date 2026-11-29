@@ -2,6 +2,14 @@
 
 > **重要提示：除 Android 端外，其余平台及组件（Windows / macOS / Linux / iOS / Web / 浏览器扩展 / 自托管同步服务端）均未经过实际测试。**
 
+## [v0.1.11] - 2026-11-30
+
+### Android 通行密钥（Passkey）与自动填充改进
+- **Android 14+ 系统级通行密钥提供程序**：新增 `SafeCodeCredentialProviderService`、`PasskeyActivity`、`PasskeyStore`、`PasskeyProtocol`、`PasskeyTrust` 与 `PasskeySettingsScreen`，支持在兼容浏览器（基于经筛选的签名白名单 `passkey_privileged_apps.json`）及通过 Digital Asset Links 验证的原生应用中创建与使用 WebAuthn / FIDO2 ES256 通行密钥。
+- **通行密钥端到端加密与换机同步**：在 `VaultItemPayload` 中新增 `PasskeyCredential` 模型并在 `VaultSessionNotifier` 中实现 `reconcilePasskeysWithDevice` 双向同步，新建通行密钥加密保存于保险库条目并随云同步与加密备份迁移到新设备（本机另由 Android Keystore RSA-OAEP 硬件密钥封装，每次创建或登录需生物识别/锁屏验证），条目详情页与「设置 → 自动填充与偏好 → 通行密钥」支持查看及删除同步/本机密钥。
+- **擦除数据清理联动**：在解锁初始化页及设置页抹除本机数据时联动清理设备通行密钥（`eraseAllLocalData(includeDevicePasskeys: true)`），防止残留本机凭据。
+- **自动填充弹窗关闭恢复**：在 `AutofillAuthenticationActivity` 与 `MainActivity` 中新增 `keepAutofillSuggestionOnDismiss`，当用户取消解锁或未选择条目关闭抽屉时刷新空认证数据集回复，避免系统销毁当前填充会话，再次点击输入框仍可重新唤起填充建议。
+
 ## [v0.1.10] - 2026-11-30
 
 ### 云端同步与自动填充优化

@@ -80,5 +80,8 @@ flutter {
 dependencies {
     implementation("androidx.biometric:biometric:1.1.0")
     implementation("androidx.autofill:autofill:1.1.0")
+    implementation("androidx.credentials:credentials:1.5.0")
+    implementation("com.google.guava:guava:33.4.0-android")
     testImplementation("junit:junit:4.13.2")
+    testImplementation("org.json:json:20240303")
 }

@@ -199,7 +199,7 @@ class _SetupUnlockScreenState extends ConsumerState<SetupUnlockScreen> {
         title: const Text('删除本地密码库'),
         content: const Text(
           '确定要删除本机保存的 SafeCode 密码库吗？\n\n'
-          '• 本机所有未同步的密码条目与附件将被永久清除，无法恢复。\n'
+          '• 本机未同步的密码条目、附件与设备通行密钥将被永久清除。\n'
           '• 云端网盘（如坚果云 WebDAV）里的加密备份不受影响。\n'
           '• 删除后将返回初始引导页，可重新选择「从云端恢复」或「创建新保险库」。',
           style: TextStyle(height: 1.45),
@@ -224,7 +224,7 @@ class _SetupUnlockScreenState extends ConsumerState<SetupUnlockScreen> {
 
     setState(() => _submitting = true);
     try {
-      await ref.read(vaultSessionProvider.notifier).eraseAllLocalData();
+      await ref.read(vaultSessionProvider.notifier).eraseAllLocalData(includeDevicePasskeys: true);
       // 重置本地同步版本号，避免删除后从云端恢复被旧版本号拦截
       final syncCfg = ref.read(appThemeProvider).syncConfig;
       await ref.read(appThemeProvider.notifier).setSyncConfig(

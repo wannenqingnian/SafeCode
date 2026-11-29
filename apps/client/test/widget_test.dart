@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:safecode/core/crypto/crypto_engine.dart';
@@ -215,6 +216,76 @@ void main() {
     expect(find.text('Insecure URL'), findsNothing);
     expect(find.text('Other website'), findsNothing);
     expect(find.text('已按单条设置隐藏 1 条关闭自动填充的密码'), findsOneWidget);
+  });
+
+  testWidgets('An unlocked picker can close without filling and select an account when reopened',
+      (tester) async {
+    const channel = MethodChannel('com.safecode.safecode/security');
+    final messenger = tester.binding.defaultBinaryMessenger;
+    final actions = <String>[];
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      switch (call.method) {
+        case 'cancelAutofill':
+          actions.add(call.method);
+          return null;
+        case 'completeAutofill':
+          expect((call.arguments as Map)['username'], 'fixture-user');
+          actions.add(call.method);
+          return true;
+        default:
+          return null;
+      }
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+
+    const request = AutofillRequestInfo(
+      packageName: 'com.example.browser',
+      webDomain: 'example.com',
+    );
+    final now = DateTime.now().toUtc();
+    final notifier = _TestVaultSessionNotifier([
+      VaultItem(
+        id: 'autofill-fixture',
+        vaultId: 'default',
+        type: VaultItemType.websiteLogin,
+        payload: const VaultItemPayload(
+          title: 'Fixture login',
+          username: 'fixture-user',
+          urls: ['https://example.com'],
+        ),
+        createdAt: now,
+        updatedAt: now,
+      ),
+    ]);
+    await tester.pumpWidget(ProviderScope(
+      overrides: [vaultSessionProvider.overrideWith((_) => notifier)],
+      child: MaterialApp(
+        home: Builder(
+          builder: (context) => Scaffold(
+            body: TextButton(
+              onPressed: () => Navigator.of(context).push(MaterialPageRoute<void>(
+                builder: (_) => const AutofillPickerScreen(request: request),
+              )),
+              child: const Text('打开 SafeCode 填充'),
+            ),
+          ),
+        ),
+      ),
+    ));
+
+    await tester.tap(find.text('打开 SafeCode 填充'));
+    await tester.pumpAndSettle();
+    expect(find.text('Fixture login'), findsOneWidget);
+    await tester.tap(find.byTooltip('关闭'));
+    await tester.pumpAndSettle();
+    expect(actions, ['cancelAutofill']);
+    expect(find.text('Fixture login'), findsNothing);
+
+    await tester.tap(find.text('打开 SafeCode 填充'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Fixture login'));
+    await tester.pumpAndSettle();
+    expect(actions, ['cancelAutofill', 'completeAutofill']);
   });
 
   testWidgets('App autofill matches strictly by Android package name in drawer',

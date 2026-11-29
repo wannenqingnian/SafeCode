@@ -9,6 +9,11 @@ class AutofillAuthenticationActivity : MainActivity() {
         if (!hasPendingAutofill()) finish()
     }
 
+    override fun finish() {
+        keepAutofillSuggestionOnDismiss()
+        super.finish()
+    }
+
     override fun getBackgroundMode(): FlutterActivityLaunchConfigs.BackgroundMode {
         return FlutterActivityLaunchConfigs.BackgroundMode.transparent
     }

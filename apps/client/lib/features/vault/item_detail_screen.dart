@@ -367,6 +367,29 @@ class _ItemDetailScreenState extends ConsumerState<ItemDetailScreen> {
                 onCopy: () => _copySensitive(cf.label, cf.value),
               ),
           ],
+          if (payload.passkeys.isNotEmpty) ...[
+            const SizedBox(height: 16),
+            Text('通行密钥 (${payload.passkeys.length})',
+                style: theme.textTheme.titleSmall),
+            for (final pk in payload.passkeys)
+              ListTile(
+                dense: true,
+                leading: const Icon(Icons.key_rounded),
+                title: Text(pk.rpId),
+                subtitle: Text('${pk.username} · 已随保险库端到端同步（换机可用）'),
+                trailing: item.isDeleted
+                    ? null
+                    : IconButton(
+                        tooltip: '删除通行密钥',
+                        icon: const Icon(Icons.delete_outline_rounded),
+                        onPressed: () async {
+                          await ref
+                              .read(vaultSessionProvider.notifier)
+                              .deletePasskey(pk.credentialId);
+                        },
+                      ),
+              ),
+          ],
           if (payload.attachments.isNotEmpty) ...[
             const SizedBox(height: 16),
             Text('加密附件 (${payload.attachments.length})',

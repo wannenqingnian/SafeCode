@@ -10,6 +10,7 @@ import '../../core/sync/sync_client.dart';
 import '../../core/theme/liquid_glass.dart';
 import '../../core/update/update_service.dart';
 import '../import_export/import_export_screen.dart';
+import 'passkey_settings_screen.dart';
 import '../sync/sync_devices_screen.dart';
 import '../vault/vault_manage_screen.dart';
 
@@ -269,7 +270,7 @@ class SettingsScreen extends ConsumerWidget {
       builder: (ctx) => AlertDialog(
         title: const Text('抹除本机数据'),
         content: const Text(
-          '这将删除本机所有保险库条目、附件与设置，但不会删除云端网盘上的同步文件。确定继续吗？',
+          '这将永久删除本机保险库条目、附件、设备通行密钥和设置。云端同步文件仍可用于恢复保险库。',
         ),
         actions: [
           TextButton(
@@ -286,10 +287,17 @@ class SettingsScreen extends ConsumerWidget {
         ],
       ),
     );
-    if (confirmed == true) {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        ref.read(vaultSessionProvider.notifier).eraseAllLocalData();
-      });
+    if (confirmed != true || !context.mounted) return;
+    try {
+      await ref.read(vaultSessionProvider.notifier).eraseAllLocalData(
+        includeDevicePasskeys: true,
+      );
+    } catch (_) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('抹除本机数据失败，请重试')),
+        );
+      }
     }
   }
 
@@ -618,6 +626,18 @@ class SettingsScreen extends ConsumerWidget {
             collapsible: true,
             title: '自动填充与偏好',
             children: [
+              if (Platform.isAndroid)
+                ListTile(
+                  leading: const Icon(Icons.key_rounded),
+                  title: const Text('通行密钥'),
+                  trailing: const Icon(Icons.chevron_right_rounded),
+                  onTap: () {
+                    final security = ref.read(androidSecurityProvider);
+                    Navigator.of(context).push(MaterialPageRoute<void>(
+                      builder: (_) => PasskeySettingsScreen(security: security),
+                    ));
+                  },
+                ),
               if (Platform.isAndroid)
                 ListTile(
                   leading: const Icon(Icons.auto_fix_high_rounded),

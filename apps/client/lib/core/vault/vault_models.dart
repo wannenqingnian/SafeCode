@@ -250,6 +250,50 @@ class AttachmentMeta {
       );
 }
 
+/// 可随加密保险库跨设备同步的 WebAuthn / FIDO2 通行密钥（ES256 / secp256r1）
+class PasskeyCredential {
+  const PasskeyCredential({
+    required this.credentialId,
+    required this.rpId,
+    required this.userHandle,
+    required this.username,
+    required this.privateKeyPkcs8,
+    required this.createdAt,
+  });
+
+  /// Base64URL 编码的 32 字节凭据 ID
+  final String credentialId;
+  /// 依赖方域名（如 github.com）
+  final String rpId;
+  /// Base64URL 编码的用户句柄（1..64 字节）
+  final String userHandle;
+  /// 用户名 / 邮箱
+  final String username;
+  /// Base64URL 编码的 PKCS#8 DER EC P-256 私钥（仅存于已加密的条目载荷内）
+  final String privateKeyPkcs8;
+  final DateTime createdAt;
+
+  Map<String, dynamic> toJson() => {
+        'credentialId': credentialId,
+        'rpId': rpId,
+        'userHandle': userHandle,
+        'username': username,
+        'privateKeyPkcs8': privateKeyPkcs8,
+        'createdAt': createdAt.toUtc().toIso8601String(),
+      };
+
+  factory PasskeyCredential.fromJson(Map<String, dynamic> json) =>
+      PasskeyCredential(
+        credentialId: json['credentialId'] as String? ?? '',
+        rpId: json['rpId'] as String? ?? '',
+        userHandle: json['userHandle'] as String? ?? '',
+        username: json['username'] as String? ?? '',
+        privateKeyPkcs8: json['privateKeyPkcs8'] as String? ?? '',
+        createdAt: DateTime.tryParse(json['createdAt'] as String? ?? '') ??
+            DateTime.fromMillisecondsSinceEpoch(0, isUtc: true),
+      );
+}
+
 /// 仅存在于内存的明文条目负载，落盘前必须通过每条目独立 DEK 进行 AEAD 加密
 class VaultItemPayload {
   const VaultItemPayload({
@@ -265,6 +309,7 @@ class VaultItemPayload {
     this.customFields = const [],
     this.passwordHistory = const [],
     this.attachments = const [],
+    this.passkeys = const [],
     this.extraFields = const {},
     this.iconName,
     this.colorHex,
@@ -286,6 +331,7 @@ class VaultItemPayload {
   final List<CustomField> customFields;
   final List<PasswordHistoryEntry> passwordHistory;
   final List<AttachmentMeta> attachments;
+  final List<PasskeyCredential> passkeys;
   final Map<String, String> extraFields;
   final String? iconName;
   final String? colorHex;
@@ -347,6 +393,7 @@ class VaultItemPayload {
     List<CustomField>? customFields,
     List<PasswordHistoryEntry>? passwordHistory,
     List<AttachmentMeta>? attachments,
+    List<PasskeyCredential>? passkeys,
     Map<String, String>? extraFields,
     String? iconName,
     String? colorHex,
@@ -368,6 +415,7 @@ class VaultItemPayload {
       customFields: customFields ?? this.customFields,
       passwordHistory: passwordHistory ?? this.passwordHistory,
       attachments: attachments ?? this.attachments,
+      passkeys: passkeys ?? this.passkeys,
       extraFields: extraFields ?? this.extraFields,
       iconName: iconName ?? this.iconName,
       colorHex: colorHex ?? this.colorHex,
@@ -391,6 +439,8 @@ class VaultItemPayload {
         'customFields': customFields.map((e) => e.toJson()).toList(),
         'passwordHistory': passwordHistory.map((e) => e.toJson()).toList(),
         'attachments': attachments.map((e) => e.toJson()).toList(),
+        if (passkeys.isNotEmpty)
+          'passkeys': passkeys.map((e) => e.toJson()).toList(),
         'extraFields': extraFields,
         'iconName': iconName,
         'colorHex': colorHex,
@@ -426,6 +476,10 @@ class VaultItemPayload {
       attachments: (json['attachments'] as List<dynamic>? ?? const [])
           .whereType<Map<String, dynamic>>()
           .map(AttachmentMeta.fromJson)
+          .toList(),
+      passkeys: (json['passkeys'] as List<dynamic>? ?? const [])
+          .whereType<Map<String, dynamic>>()
+          .map(PasskeyCredential.fromJson)
           .toList(),
       extraFields: (json['extraFields'] as Map<String, dynamic>? ?? const {})
           .map((k, v) => MapEntry(k, v.toString())),

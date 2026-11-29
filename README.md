@@ -61,6 +61,7 @@ SafeCode 用于在本地加密保管个人敏感数字资产（网站/应用账�
 - **密码生成与 TOTP**：高强度随机密码/易记短语生成与强度评估；TOTP 动态口令生成、二维码扫描录入及实时倒计时。
 - **自动填充与内置浏览器**：支持 Android 系统级 `AutofillService`（透明底部抽屉式解锁与匹配弹窗、按 Android 包名或 HTTPS 网站域名匹配，原生应用可手动选择条目）与内置 WebView 浏览器一键填表，支持**单条密码独立控制是否允许自动填充**。
   - 外部网页填充需要 Android 9 或更新版本。请先在 SafeCode「设置 → 自动填充与偏好」授权默认浏览器，填充时校验该浏览器的签名，并匹配条目中保存的 HTTPS 网站域名。Chrome 还需在其「自动填充服务」设置中选择「使用其他服务自动填充」。
+- **Android 通行密钥（Android 14+）**：在「设置 → 自动填充与偏好 → 通行密钥」里启用系统提供程序，可在兼容浏览器和通过网站关联验证的原生应用中创建与使用 WebAuthn ES256 通行密钥。新创建的通行密钥可加密保存在保险库条目载荷内并随云同步与加密备份跨设备迁移（兼容早期仅本机硬件 Keystore 条目），本机通过 Android Keystore RSA-OAEP 硬件密钥封装保护，每次创建或登录均需系统生物识别或锁屏验证。在系统选择 SafeCode 后，从目标网站或应用的安全设置发起创建。浏览器来源使用 [公开的浏览器签名白名单](https://www.gstatic.com/gpm-passkeys-privileged-apps/apps.json) 中经筛选的发行签名，原生应用通过 [Digital Asset Links](https://developers.google.com/digital-asset-links/reference/rest/v1/assetlinks/check) 验证关联。当前支持同一 RP 域及其子域。
 - **安全中心**：本地检测弱密码、重复密码、长期未更新密码并给出安全评分；支持基于 HIBP Range API 的 **k-Anonymity 密码泄露检测**。
 - **迁移导入与加密备份**：
   - 支持 **SafeInCloud** 原生加密 `.db`（本地直接解密、防压缩炸弹与 XXE）、XML、CSV 导入向导。

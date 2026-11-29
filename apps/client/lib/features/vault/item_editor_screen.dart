@@ -976,6 +976,7 @@ class _ItemEditorScreenState extends ConsumerState<ItemEditorScreen> {
       customFields: customFields,
       passwordHistory: widget.existingItem?.payload.passwordHistory ?? const [],
       attachments: widget.existingItem?.payload.attachments ?? const [],
+      passkeys: widget.existingItem?.payload.passkeys ?? const [],
       colorHex: _colorHex,
       iconName: _iconName,
       importSourceId: widget.existingItem?.payload.importSourceId,

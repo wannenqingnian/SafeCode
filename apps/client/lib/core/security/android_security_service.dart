@@ -2,6 +2,8 @@ import 'dart:async';
 
 import 'package:flutter/services.dart';
 
+import '../vault/vault_models.dart';
+
 class AutofillRequestInfo {
   const AutofillRequestInfo({
     required this.packageName,
@@ -154,6 +156,107 @@ class AndroidSecurityService {
       await _channel.invokeMethod<void>('clearBiometric');
     } on MissingPluginException {
       // ignore
+    }
+  }
+
+  Future<void> openPasskeyProviderSettings() =>
+      _channel.invokeMethod<void>('openPasskeyProviderSettings');
+
+  Future<List<({String id, String rpId, String username, bool syncable})>?>
+  listDevicePasskeys() async {
+    try {
+      final rows = await _channel.invokeListMethod<Map<Object?, Object?>>(
+        'listDevicePasskeys',
+      );
+      return rows?.map((row) => (
+        id: row['id'] as String,
+        rpId: row['rpId'] as String,
+        username: row['username'] as String,
+        syncable: row['syncable'] == true,
+      )).toList();
+    } on MissingPluginException {
+      return null;
+    }
+  }
+
+  /// 读取 Android 端新创建、尚未落盘到加密保险库的通行密钥
+  Future<List<PasskeyCredential>> peekPendingPasskeys() async {
+    try {
+      final rows = await _channel.invokeListMethod<Map<Object?, Object?>>(
+        'peekPendingPasskeys',
+      );
+      if (rows == null) return const [];
+      return rows.map((row) {
+        final createdMs = (row['createdAt'] as num?)?.toInt() ?? 0;
+        return PasskeyCredential(
+          credentialId: row['id'] as String? ?? '',
+          rpId: row['rpId'] as String? ?? '',
+          userHandle: row['userHandle'] as String? ?? '',
+          username: row['username'] as String? ?? '',
+          privateKeyPkcs8: row['privateKeyPkcs8'] as String? ?? '',
+          createdAt: createdMs > 0
+              ? DateTime.fromMillisecondsSinceEpoch(createdMs, isUtc: true)
+              : DateTime.now().toUtc(),
+        );
+      }).where((e) =>
+          e.credentialId.isNotEmpty &&
+          e.rpId.isNotEmpty &&
+          e.privateKeyPkcs8.isNotEmpty).toList();
+    } on MissingPluginException {
+      return const [];
+    } catch (_) {
+      return const [];
+    }
+  }
+
+  /// 确认这些通行密钥已加密落盘进保险库，清除 Android 端临时待同步队列
+  Future<void> ackPendingPasskeys(List<String> ids) async {
+    if (ids.isEmpty) return;
+    try {
+      await _channel.invokeMethod<void>('ackPendingPasskeys', {'ids': ids});
+    } on MissingPluginException {
+      // ignore
+    } catch (_) {
+      // ignore
+    }
+  }
+
+  /// 将已解锁加密保险库中的可同步通行密钥推送到本机 Android 系统通行密钥提供程序
+  Future<int> syncPasskeysFromVault(List<PasskeyCredential> passkeys) async {
+    try {
+      final payload = passkeys.map((pk) => {
+        'id': pk.credentialId,
+        'rpId': pk.rpId,
+        'userHandle': pk.userHandle,
+        'username': pk.username,
+        'privateKeyPkcs8': pk.privateKeyPkcs8,
+        'createdAt': pk.createdAt.toUtc().millisecondsSinceEpoch,
+      }).toList();
+      final count = await _channel.invokeMethod<int>(
+        'syncPasskeysFromVault',
+        {'passkeys': payload},
+      );
+      return count ?? 0;
+    } on MissingPluginException {
+      return 0;
+    } catch (_) {
+      return 0;
+    }
+  }
+
+  Future<void> deleteDevicePasskey(String id) async {
+    try {
+      await _channel.invokeMethod<void>('deleteDevicePasskey', {'id': id});
+    } on MissingPluginException {
+      // ignore
+    }
+  }
+
+  Future<void> clearDevicePasskeys() async {
+    try {
+      await _channel.invokeMethod<void>('clearDevicePasskeys');
+    } on MissingPluginException {
+      // Device-local passkeys are available on Android only.
     }
   }
 

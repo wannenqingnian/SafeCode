@@ -332,7 +332,8 @@ class VaultSessionNotifier extends StateNotifier<VaultSessionState> {
     return false;
   }
 
-  Future<void> eraseAllLocalData() async {
+  Future<void> eraseAllLocalData({bool includeDevicePasskeys = false}) async {
+    if (includeDevicePasskeys) await _security.clearDevicePasskeys();
     _lockGeneration++;
     await _clearQuickUnlock();
     _idleTimer?.cancel();
@@ -636,6 +637,8 @@ class VaultSessionNotifier extends StateNotifier<VaultSessionState> {
     _syncUnlockedState();
   }
 
+  bool _passkeySyncInFlight = false;
+
   void _syncUnlockedState({
     String? pendingRecoveryCode,
     String? pendingPostSetupAction,
@@ -644,6 +647,7 @@ class VaultSessionNotifier extends StateNotifier<VaultSessionState> {
     bool? bioAvail,
     bool? bioEnrolled,
     List<String>? recentlyViewedIds,
+    bool syncPasskeys = true,
   }) {
     state = state.copyWith(
       status: VaultAuthStatus.unlocked,
@@ -661,6 +665,135 @@ class VaultSessionNotifier extends StateNotifier<VaultSessionState> {
       recentlyViewedIds: recentlyViewedIds ?? state.recentlyViewedIds,
       clearError: true,
     );
+    if (syncPasskeys) {
+      Future.microtask(reconcilePasskeysWithDevice);
+    }
+  }
+
+  /// 双向同步保险库与 Android 系统通行密钥提供程序：
+  /// 1. 将本机新创建的通行密钥拉取并加密保存到保险库（随后触发云同步）；
+  /// 2. 将保险库中所有有效通行密钥推送到本机系统提供程序（换机恢复后立即可用）。
+  Future<int> reconcilePasskeysWithDevice() async {
+    if (!_repo.isUnlocked || _passkeySyncInFlight) return 0;
+    _passkeySyncInFlight = true;
+    try {
+      final pending = await _security.peekPendingPasskeys();
+      var vaultChanged = false;
+      final ackedIds = <String>[];
+
+      if (pending.isNotEmpty) {
+        final activeItems = _repo
+            .listAllItems()
+            .where((i) => !i.isDeleted)
+            .toList();
+        final existingIds = <String>{
+          for (final item in activeItems)
+            for (final pk in item.payload.passkeys) pk.credentialId,
+        };
+
+        for (final pk in pending) {
+          if (existingIds.contains(pk.credentialId)) {
+            ackedIds.add(pk.credentialId);
+            continue;
+          }
+          // 优先挂载到同域名且未删除的网站账号条目，否则创建专属条目
+          VaultItem? target;
+          for (final item in activeItems) {
+            if (item.type != VaultItemType.websiteLogin) continue;
+            final matchesRp = item.payload.urls.any((raw) {
+              final u = raw.trim();
+              if (u.isEmpty) return false;
+              final uri = Uri.tryParse(u.contains('://') ? u : 'https://$u');
+              final host = uri?.host.toLowerCase() ?? '';
+              final bare = host.startsWith('www.') ? host.substring(4) : host;
+              return host == pk.rpId || bare == pk.rpId;
+            });
+            if (!matchesRp) continue;
+            if (target == null ||
+                item.payload.username.toLowerCase() ==
+                    pk.username.toLowerCase()) {
+              target = item;
+            }
+          }
+
+          if (target != null) {
+            final updated = target.copyWith(
+              payload: target.payload.copyWith(
+                passkeys: [...target.payload.passkeys, pk],
+              ),
+            );
+            await _repo.upsertItem(updated);
+            final idx = activeItems.indexWhere((e) => e.id == updated.id);
+            if (idx >= 0) activeItems[idx] = updated;
+          } else {
+            final created = await _repo.createItem(
+              type: VaultItemType.websiteLogin,
+              payload: VaultItemPayload(
+                title: pk.rpId,
+                username: pk.username,
+                urls: ['https://${pk.rpId}'],
+                passkeys: [pk],
+              ),
+              vaultId: state.activeVaultId,
+            );
+            activeItems.add(created);
+          }
+          existingIds.add(pk.credentialId);
+          ackedIds.add(pk.credentialId);
+          vaultChanged = true;
+        }
+        if (ackedIds.isNotEmpty) {
+          await _security.ackPendingPasskeys(ackedIds);
+        }
+      }
+
+      if (vaultChanged && mounted && _repo.isUnlocked) {
+        _syncUnlockedState(syncPasskeys: false);
+        _notifyMutated();
+      }
+
+      final allVaultPasskeys = <PasskeyCredential>[];
+      final seen = <String>{};
+      for (final item in _repo.listAllItems()) {
+        if (item.isDeleted) continue;
+        for (final pk in item.payload.passkeys) {
+          if (pk.credentialId.isNotEmpty && seen.add(pk.credentialId)) {
+            allVaultPasskeys.add(pk);
+          }
+        }
+      }
+      return await _security.syncPasskeysFromVault(allVaultPasskeys);
+    } finally {
+      _passkeySyncInFlight = false;
+    }
+  }
+
+  /// 从加密保险库和本机系统通行密钥提供程序中同步删除指定通行密钥
+  Future<void> deletePasskey(String credentialId) async {
+    var changed = false;
+    if (_repo.isUnlocked) {
+      for (final item in _repo.listAllItems()) {
+        if (item.isDeleted) continue;
+        final hasMatch = item.payload.passkeys.any(
+          (pk) => pk.credentialId == credentialId,
+        );
+        if (!hasMatch) continue;
+        final remaining = item.payload.passkeys
+            .where((pk) => pk.credentialId != credentialId)
+            .toList();
+        await _repo.upsertItem(
+          item.copyWith(
+            payload: item.payload.copyWith(passkeys: remaining),
+          ),
+        );
+        changed = true;
+      }
+    }
+    await _security.deleteDevicePasskey(credentialId);
+    if (changed && mounted && _repo.isUnlocked) {
+      _syncUnlockedState(syncPasskeys: false);
+      _notifyMutated();
+    }
   }
 
   Future<void> recordItemViewed(String itemId) async {
