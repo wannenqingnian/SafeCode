@@ -2,6 +2,13 @@
 
 > **重要提示：除 Android 端外，其余平台及组件（Windows / macOS / Linux / iOS / Web / 浏览器扩展 / 自托管同步服务端）均未经过实际测试。**
 
+## [v0.1.10] - 2026-11-30
+
+### 云端同步与自动填充优化
+- **自动后台同步协调器（`AutoSyncCoordinator`）**：在 `vault_providers.dart` 与 `home_shell.dart` 接入数据变更防抖自动同步与切回前台定时静默同步机制，可在不打断操作的前提下自动保持多端密文同步。
+- **云端附件去重增量同步**：在 `cloud_sync_engine.dart` 与 `vault_repository.dart` 扩展 `CloudAttachmentStorageAdapter` 能力，支持按 SHA-256 分块增量上传/下载加密附件，并新增 `cloud_sync_v2_test.dart` 覆盖同步逻辑。
+- **Android 浏览器自动填充兼容性增强**：在 `AutofillBrowserTrust.kt`、`SafeCodeAutofillService.kt` 与 `autofill_service.xml` 中支持 Android 8+ 默认浏览器与主流已知浏览器的 HTTPS 网页自动填充，同时保留按包名撤销/重新授权能力。
+
 ## [v0.1.9] - 2026-11-29
 
 ### 安全加固与签名校验

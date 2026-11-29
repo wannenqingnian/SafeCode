@@ -157,16 +157,44 @@ class AppGroupedSection extends StatelessWidget {
   const AppGroupedSection({
     super.key,
     this.title,
+    this.collapsible = false,
     required this.children,
   });
 
   final String? title;
+  final bool collapsible;
   final List<Widget> children;
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final dividerColor = theme.colorScheme.outlineVariant.withValues(alpha: 0.35);
+
+    final rows = [
+      for (var i = 0; i < children.length; i++) ...[
+        children[i],
+        if (i < children.length - 1)
+          Divider(
+            height: 1,
+            thickness: 0.7,
+            indent: 52,
+            endIndent: 16,
+            color: dividerColor,
+          ),
+      ],
+    ];
+    if (collapsible && title != null) {
+      return Card(
+        clipBehavior: Clip.antiAlias,
+        child: ExpansionTile(
+          key: PageStorageKey<String>('settings:$title'),
+          shape: const Border(),
+          collapsedShape: const Border(),
+          title: Text(title!),
+          children: rows,
+        ),
+      );
+    }
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -184,21 +212,7 @@ class AppGroupedSection extends StatelessWidget {
           ),
         Card(
           clipBehavior: Clip.antiAlias,
-          child: Column(
-            children: [
-              for (var i = 0; i < children.length; i++) ...[
-                children[i],
-                if (i < children.length - 1)
-                  Divider(
-                    height: 1,
-                    thickness: 0.7,
-                    indent: 52,
-                    endIndent: 16,
-                    color: dividerColor,
-                  ),
-              ],
-            ],
-          ),
+          child: Column(children: rows),
         ),
       ],
     );

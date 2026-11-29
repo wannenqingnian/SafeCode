@@ -151,7 +151,121 @@ class CloudSyncItemRecord {
       );
 }
 
-/// 解密后的云端同步快照（内部所有条目都已位于外层 AEAD 密文中）
+/// 同步快照中的保险库元数据记录
+class CloudSyncVaultRecord {
+  const CloudSyncVaultRecord({
+    required this.id,
+    required this.name,
+    required this.isDefault,
+    required this.createdAt,
+    required this.updatedAt,
+  });
+
+  final String id;
+  final String name;
+  final bool isDefault;
+  final DateTime createdAt;
+  final DateTime updatedAt;
+
+  factory CloudSyncVaultRecord.fromVaultSummary(VaultSummary v) =>
+      CloudSyncVaultRecord(
+        id: v.id,
+        name: v.name,
+        isDefault: v.isDefault,
+        createdAt: v.createdAt.toUtc(),
+        updatedAt: v.updatedAt.toUtc(),
+      );
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'name': name,
+        'isDefault': isDefault,
+        'createdAt': createdAt.toUtc().toIso8601String(),
+        'updatedAt': updatedAt.toUtc().toIso8601String(),
+      };
+
+  factory CloudSyncVaultRecord.fromJson(Map<String, dynamic> json) =>
+      CloudSyncVaultRecord(
+        id: json['id'] as String,
+        name: json['name'] as String? ?? '保险库',
+        isDefault: json['isDefault'] as bool? ?? false,
+        createdAt: DateTime.tryParse(json['createdAt'] as String? ?? '')
+                ?.toUtc() ??
+            DateTime.fromMillisecondsSinceEpoch(0, isUtc: true),
+        updatedAt: DateTime.tryParse(json['updatedAt'] as String? ?? '')
+                ?.toUtc() ??
+            DateTime.fromMillisecondsSinceEpoch(0, isUtc: true),
+      );
+}
+
+/// 同步快照中的文件夹记录
+class CloudSyncFolderRecord {
+  const CloudSyncFolderRecord({
+    required this.id,
+    required this.vaultId,
+    required this.name,
+    required this.createdAt,
+    this.parentId,
+  });
+
+  final String id;
+  final String vaultId;
+  final String? parentId;
+  final String name;
+  final DateTime createdAt;
+
+  factory CloudSyncFolderRecord.fromVaultFolder(VaultFolder f) =>
+      CloudSyncFolderRecord(
+        id: f.id,
+        vaultId: f.vaultId,
+        parentId: f.parentId,
+        name: f.name,
+        createdAt: f.createdAt.toUtc(),
+      );
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'vaultId': vaultId,
+        'parentId': parentId,
+        'name': name,
+        'createdAt': createdAt.toUtc().toIso8601String(),
+      };
+
+  factory CloudSyncFolderRecord.fromJson(Map<String, dynamic> json) =>
+      CloudSyncFolderRecord(
+        id: json['id'] as String,
+        vaultId: json['vaultId'] as String? ?? '',
+        parentId: json['parentId'] as String?,
+        name: json['name'] as String? ?? '未命名文件夹',
+        createdAt: DateTime.tryParse(json['createdAt'] as String? ?? '')
+                ?.toUtc() ??
+            DateTime.fromMillisecondsSinceEpoch(0, isUtc: true),
+      );
+}
+
+/// 同步快照中的附件内容哈希引用（附件密文本体按 sha256Hex 独立去重存储）
+class CloudSyncAttachmentRef {
+  const CloudSyncAttachmentRef({
+    required this.sha256Hex,
+    required this.byteSize,
+  });
+
+  final String sha256Hex;
+  final int byteSize;
+
+  Map<String, dynamic> toJson() => {
+        'sha256Hex': sha256Hex,
+        'byteSize': byteSize,
+      };
+
+  factory CloudSyncAttachmentRef.fromJson(Map<String, dynamic> json) =>
+      CloudSyncAttachmentRef(
+        sha256Hex: (json['sha256Hex'] as String? ?? '').toLowerCase(),
+        byteSize: json['byteSize'] as int? ?? 0,
+      );
+}
+
+/// 解密后的云端同步快照（内部所有条目、保险库、文件夹与附件引用均位于外层 AEAD 密文中）
 class CloudSyncSnapshot {
   const CloudSyncSnapshot({
     required this.vaultRevision,
@@ -159,6 +273,11 @@ class CloudSyncSnapshot {
     required this.updatedAt,
     required this.items,
     this.purgedItemIds = const {},
+    this.vaults = const [],
+    this.folders = const [],
+    this.deletedVaultIds = const {},
+    this.deletedFolderIds = const {},
+    this.attachments = const {},
   });
 
   final int vaultRevision;
@@ -166,29 +285,74 @@ class CloudSyncSnapshot {
   final DateTime updatedAt;
   final List<CloudSyncItemRecord> items;
   final Set<String> purgedItemIds;
+  final List<CloudSyncVaultRecord> vaults;
+  final List<CloudSyncFolderRecord> folders;
+  final Set<String> deletedVaultIds;
+  final Set<String> deletedFolderIds;
+  final Map<String, CloudSyncAttachmentRef> attachments;
 
   Map<String, dynamic> toJson() => {
-        'version': 1,
+        'version': 2,
         'vaultRevision': vaultRevision,
         'deviceId': deviceId,
         'updatedAt': updatedAt.toUtc().toIso8601String(),
         'items': items.map((e) => e.toJson()).toList(),
         'purgedItemIds': purgedItemIds.toList()..sort(),
+        'vaults': vaults.map((e) => e.toJson()).toList(),
+        'folders': folders.map((e) => e.toJson()).toList(),
+        'deletedVaultIds': deletedVaultIds.toList()..sort(),
+        'deletedFolderIds': deletedFolderIds.toList()..sort(),
+        'attachments': {
+          for (final entry in attachments.entries)
+            entry.key: entry.value.toJson(),
+        },
       };
 
-  factory CloudSyncSnapshot.fromJson(Map<String, dynamic> json) =>
-      CloudSyncSnapshot(
-        vaultRevision: json['vaultRevision'] as int? ?? 0,
-        deviceId: json['deviceId'] as String? ?? '',
-        updatedAt: DateTime.tryParse(json['updatedAt'] as String? ?? '')
-                ?.toUtc() ??
-            DateTime.fromMillisecondsSinceEpoch(0, isUtc: true),
-        items: (json['items'] as List<dynamic>? ?? const [])
-            .whereType<Map<String, dynamic>>()
-            .map(CloudSyncItemRecord.fromJson)
-            .toList(),
-        purgedItemIds: (json['purgedItemIds'] as List<dynamic>? ?? const []).cast<String>().toSet(),
-      );
+  factory CloudSyncSnapshot.fromJson(Map<String, dynamic> json) {
+    final rawAttachments =
+        json['attachments'] as Map<String, dynamic>? ?? const {};
+    final parsedAttachments = <String, CloudSyncAttachmentRef>{};
+    for (final entry in rawAttachments.entries) {
+      if (entry.value is Map<String, dynamic>) {
+        final ref = CloudSyncAttachmentRef.fromJson(
+          entry.value as Map<String, dynamic>,
+        );
+        if (ref.sha256Hex.isNotEmpty) {
+          parsedAttachments[entry.key] = ref;
+        }
+      }
+    }
+    return CloudSyncSnapshot(
+      vaultRevision: json['vaultRevision'] as int? ?? 0,
+      deviceId: json['deviceId'] as String? ?? '',
+      updatedAt:
+          DateTime.tryParse(json['updatedAt'] as String? ?? '')?.toUtc() ??
+              DateTime.fromMillisecondsSinceEpoch(0, isUtc: true),
+      items: (json['items'] as List<dynamic>? ?? const [])
+          .whereType<Map<String, dynamic>>()
+          .map(CloudSyncItemRecord.fromJson)
+          .toList(),
+      purgedItemIds: (json['purgedItemIds'] as List<dynamic>? ?? const [])
+          .cast<String>()
+          .toSet(),
+      vaults: (json['vaults'] as List<dynamic>? ?? const [])
+          .whereType<Map<String, dynamic>>()
+          .map(CloudSyncVaultRecord.fromJson)
+          .toList(),
+      folders: (json['folders'] as List<dynamic>? ?? const [])
+          .whereType<Map<String, dynamic>>()
+          .map(CloudSyncFolderRecord.fromJson)
+          .toList(),
+      deletedVaultIds: (json['deletedVaultIds'] as List<dynamic>? ?? const [])
+          .cast<String>()
+          .toSet(),
+      deletedFolderIds:
+          (json['deletedFolderIds'] as List<dynamic>? ?? const [])
+              .cast<String>()
+              .toSet(),
+      attachments: parsedAttachments,
+    );
+  }
 }
 
 /// 逐条三方合并结果
@@ -204,6 +368,10 @@ class CloudSyncMergeResult {
     required this.nextVaultRevision,
     required this.needsRemoteUpload,
     required this.purgedItemIds,
+    this.mergedVaults = const [],
+    this.mergedFolders = const [],
+    this.deletedVaultIds = const {},
+    this.deletedFolderIds = const {},
   });
 
   final List<CloudSyncItemRecord> mergedItems;
@@ -216,6 +384,10 @@ class CloudSyncMergeResult {
   final int nextVaultRevision;
   final bool needsRemoteUpload;
   final Set<String> purgedItemIds;
+  final List<CloudSyncVaultRecord> mergedVaults;
+  final List<CloudSyncFolderRecord> mergedFolders;
+  final Set<String> deletedVaultIds;
+  final Set<String> deletedFolderIds;
 }
 
 /// 多设备防覆盖逐条合并器：
@@ -233,11 +405,110 @@ class CloudSyncMerger {
     required int localHighestRevision,
     required DateTime? lastSyncAt,
     Set<String> localPurgedItemIds = const {},
+    List<CloudSyncVaultRecord> localVaults = const [],
+    List<CloudSyncFolderRecord> localFolders = const [],
+    Set<String> localDeletedVaultIds = const {},
+    Set<String> localDeletedFolderIds = const {},
   }) {
+    final localDefaultVaultId = localVaults
+        .where((v) => v.isDefault)
+        .map((v) => v.id)
+        .firstOrNull;
+    final remoteDefaultVaultId = (remoteSnapshot?.vaults ?? const [])
+        .where((v) => v.isDefault)
+        .map((v) => v.id)
+        .firstOrNull;
+
+    String remapRemoteVaultId(String vaultId) {
+      if (localDefaultVaultId != null &&
+          remoteDefaultVaultId != null &&
+          vaultId == remoteDefaultVaultId) {
+        return localDefaultVaultId;
+      }
+      return vaultId;
+    }
+
+    final deletedVaultIds = {
+      ...localDeletedVaultIds,
+      ...(remoteSnapshot?.deletedVaultIds ?? const <String>{}),
+    };
+    final deletedFolderIds = {
+      ...localDeletedFolderIds,
+      ...(remoteSnapshot?.deletedFolderIds ?? const <String>{}),
+    };
+
+    // 合并保险库列表（远端默认库自动映射到本机默认库，非默认库按原 ID 完整保留）
+    final mergedVaultMap = <String, CloudSyncVaultRecord>{};
+    for (final v in localVaults) {
+      if (!v.isDefault && deletedVaultIds.contains(v.id)) continue;
+      mergedVaultMap[v.id] = v;
+    }
+    for (final rv in (remoteSnapshot?.vaults ?? const <CloudSyncVaultRecord>[])) {
+      final mappedId = remapRemoteVaultId(rv.id);
+      if (!rv.isDefault && deletedVaultIds.contains(mappedId)) continue;
+      final existing = mergedVaultMap[mappedId];
+      if (existing == null) {
+        mergedVaultMap[mappedId] = CloudSyncVaultRecord(
+          id: mappedId,
+          name: rv.name,
+          isDefault: rv.isDefault,
+          createdAt: rv.createdAt,
+          updatedAt: rv.updatedAt,
+        );
+      } else if (rv.updatedAt.isAfter(existing.updatedAt)) {
+        mergedVaultMap[mappedId] = CloudSyncVaultRecord(
+          id: existing.id,
+          name: rv.name,
+          isDefault: existing.isDefault,
+          createdAt: existing.createdAt,
+          updatedAt: rv.updatedAt,
+        );
+      }
+    }
+    final mergedVaults = mergedVaultMap.values.toList();
+
+    // 合并文件夹树
+    final mergedFolderMap = <String, CloudSyncFolderRecord>{};
+    for (final f in localFolders) {
+      if (deletedFolderIds.contains(f.id) || deletedVaultIds.contains(f.vaultId)) {
+        continue;
+      }
+      mergedFolderMap[f.id] = f;
+    }
+    for (final rf in (remoteSnapshot?.folders ?? const <CloudSyncFolderRecord>[])) {
+      final mappedVaultId = remapRemoteVaultId(rf.vaultId);
+      if (deletedFolderIds.contains(rf.id) ||
+          deletedVaultIds.contains(mappedVaultId)) {
+        continue;
+      }
+      mergedFolderMap.putIfAbsent(
+        rf.id,
+        () => CloudSyncFolderRecord(
+          id: rf.id,
+          vaultId: mappedVaultId,
+          parentId: rf.parentId,
+          name: rf.name,
+          createdAt: rf.createdAt,
+        ),
+      );
+    }
+    final mergedFolders = mergedFolderMap.values.toList();
+
     final localMap = {for (final i in localItems) i.id: i};
     final remoteMap = {
       for (final i in (remoteSnapshot?.items ?? const <CloudSyncItemRecord>[]))
-        i.id: i,
+        i.id: CloudSyncItemRecord(
+          id: i.id,
+          vaultId: remapRemoteVaultId(i.vaultId),
+          type: i.type,
+          payload: i.payload,
+          revision: i.revision,
+          createdAt: i.createdAt,
+          updatedAt: i.updatedAt,
+          folderId: deletedFolderIds.contains(i.folderId) ? null : i.folderId,
+          isFavorite: i.isFavorite,
+          deletedAt: i.deletedAt,
+        ),
     };
 
     final allIds = {...localMap.keys, ...remoteMap.keys};
@@ -250,7 +521,20 @@ class CloudSyncMerger {
     var pulledUpdated = 0;
     var pushedCount = 0;
     var conflictCopies = 0;
+    final remoteVaultIds = (remoteSnapshot?.vaults ?? const [])
+        .map((v) => remapRemoteVaultId(v.id))
+        .toSet();
+    final remoteFolderIds =
+        (remoteSnapshot?.folders ?? const []).map((f) => f.id).toSet();
+    final hasStructuralDiff =
+        mergedVaultMap.keys.any((id) => !remoteVaultIds.contains(id)) ||
+            mergedFolderMap.keys.any((id) => !remoteFolderIds.contains(id)) ||
+            !(remoteSnapshot?.deletedVaultIds ?? const <String>{})
+                .containsAll(localDeletedVaultIds) ||
+            !(remoteSnapshot?.deletedFolderIds ?? const <String>{})
+                .containsAll(localDeletedFolderIds);
     var needsUpload = remoteSnapshot == null ||
+        hasStructuralDiff ||
         !remotePurgedItemIds.containsAll(localPurgedItemIds) ||
         remoteMap.keys.any(purgedItemIds.contains);
 
@@ -369,6 +653,10 @@ class CloudSyncMerger {
       nextVaultRevision: nextRev,
       needsRemoteUpload: needsUpload,
       purgedItemIds: purgedItemIds,
+      mergedVaults: mergedVaults,
+      mergedFolders: mergedFolders,
+      deletedVaultIds: deletedVaultIds,
+      deletedFolderIds: deletedFolderIds,
     );
   }
 
@@ -410,15 +698,22 @@ class CloudSyncMerger {
   }
 }
 
-/// 统一云盘存储适配器接口（Google Drive / OneDrive / WebDAV）
+/// 统一云盘存储适配器接口（Google Drive / OneDrive / WebDAV / Dropbox）
 abstract interface class CloudStorageAdapter {
   Future<void> testConnection();
   Future<RemoteEncryptedBlob?> download();
   Future<String?> upload(Uint8List bytes, {String? ifMatchEtag});
 }
 
+/// 可选附件密文块存储接口（按内容 SHA-256 哈希去重独立存储，单文件上限 25 MB）
+abstract interface class CloudAttachmentStorageAdapter {
+  Future<Uint8List?> downloadAttachment(String sha256Hex);
+  Future<void> uploadAttachment(String sha256Hex, Uint8List bytes);
+}
+
 /// WebDAV 云盘适配器（支持坚果云、Nextcloud、群晖 NAS、OwnCloud、AList 等）
-class WebDavStorageAdapter implements CloudStorageAdapter {
+class WebDavStorageAdapter
+    implements CloudStorageAdapter, CloudAttachmentStorageAdapter {
   WebDavStorageAdapter(this.config, {HttpClient? httpClient})
       : _injectedClient = httpClient;
 
@@ -566,6 +861,73 @@ class WebDavStorageAdapter implements CloudStorageAdapter {
         throw HttpException('WebDAV 上传失败: HTTP ${resp.statusCode}');
       }
       return resp.headers.value(HttpHeaders.etagHeader);
+    } finally {
+      if (_injectedClient == null) client.close(force: true);
+    }
+  }
+
+  Uri _resolveAttachmentUri(String sha256Hex) {
+    if (!RegExp(r'^[0-9a-f]{64}$').hasMatch(sha256Hex)) {
+      throw const FormatException('附件哈希标识无效');
+    }
+    final base = resolveTargetUri(config);
+    final segments = base.pathSegments.where((s) => s.isNotEmpty).toList();
+    final parentSegments =
+        segments.length >= 2 ? segments.sublist(0, segments.length - 1) : <String>[];
+    return base.replace(
+      pathSegments: [...parentSegments, 'attachments', '$sha256Hex.scatt'],
+    );
+  }
+
+  @override
+  Future<Uint8List?> downloadAttachment(String sha256Hex) async {
+    final target = _resolveAttachmentUri(sha256Hex);
+    final client = _openClient();
+    try {
+      final req = await client.getUrl(target);
+      req.followRedirects = false;
+      req.headers.set('Authorization', _basicAuthHeader());
+      final resp = await req.close().timeout(const Duration(seconds: 60));
+      if (resp.statusCode == 404) {
+        await _readAllBytes(resp, maxBytes: 2 * 1024 * 1024);
+        return null;
+      }
+      if (resp.statusCode != 200) {
+        await _readAllBytes(resp, maxBytes: 2 * 1024 * 1024);
+        throw HttpException('WebDAV 附件下载失败: HTTP ${resp.statusCode}');
+      }
+      return await _readAllBytes(resp, maxBytes: 40 * 1024 * 1024);
+    } finally {
+      if (_injectedClient == null) client.close(force: true);
+    }
+  }
+
+  @override
+  Future<void> uploadAttachment(String sha256Hex, Uint8List bytes) async {
+    final target = _resolveAttachmentUri(sha256Hex);
+    final client = _openClient();
+    try {
+      final segments = target.pathSegments;
+      for (var i = 1; i < segments.length; i++) {
+        final dirUri = target.replace(path: '/${segments.sublist(0, i).join('/')}');
+        try {
+          final mkReq = await client.openUrl('MKCOL', dirUri);
+          mkReq.followRedirects = false;
+          mkReq.headers.set('Authorization', _basicAuthHeader());
+          final mkResp = await mkReq.close().timeout(const Duration(seconds: 30));
+          await _readAllBytes(mkResp, maxBytes: 2 * 1024 * 1024);
+        } catch (_) {}
+      }
+      final req = await client.putUrl(target);
+      req.followRedirects = false;
+      req.headers.set('Authorization', _basicAuthHeader());
+      req.headers.contentType = ContentType.binary;
+      req.add(bytes);
+      final resp = await req.close().timeout(const Duration(seconds: 60));
+      await _readAllBytes(resp, maxBytes: 2 * 1024 * 1024);
+      if (resp.statusCode < 200 || resp.statusCode >= 300) {
+        throw HttpException('WebDAV 附件上传失败: HTTP ${resp.statusCode}');
+      }
     } finally {
       if (_injectedClient == null) client.close(force: true);
     }
@@ -954,6 +1316,9 @@ class CloudSyncReport {
     required this.syncedAt,
     this.upgradedFromLegacyV1 = false,
     this.legacyV1NeedsMasterPasswordUpgrade = false,
+    this.attachmentsUploaded = 0,
+    this.attachmentsDownloaded = 0,
+    this.skippedLargeAttachments = 0,
   });
 
   final int pulledNew;
@@ -965,6 +1330,9 @@ class CloudSyncReport {
   final DateTime syncedAt;
   final bool upgradedFromLegacyV1;
   final bool legacyV1NeedsMasterPasswordUpgrade;
+  final int attachmentsUploaded;
+  final int attachmentsDownloaded;
+  final int skippedLargeAttachments;
 }
 
 /// 端到端加密多云同步引擎（Pull -> Decrypt -> 逐条防覆盖合并 -> Encrypt -> ETag 并发安全上传）
@@ -1104,6 +1472,11 @@ class CloudSyncEngine {
           updatedAt: DateTime.now().toUtc(),
           items: old.items,
           purgedItemIds: old.purgedItemIds,
+          vaults: old.vaults,
+          folders: old.folders,
+          deletedVaultIds: old.deletedVaultIds,
+          deletedFolderIds: old.deletedFolderIds,
+          attachments: old.attachments,
         );
         await _encryptAndUpload(
           adapter, next, userKey: userKey, masterPassword: newPassword, ifMatchEtag: etag,
@@ -1188,33 +1561,70 @@ class CloudSyncEngine {
             .listAllItems()
             .map(CloudSyncItemRecord.fromVaultItem)
             .toList();
+        final localVaults = repo.vaults
+            .map(CloudSyncVaultRecord.fromVaultSummary)
+            .toList();
+        final localFolders = repo
+            .listFolders()
+            .map(CloudSyncFolderRecord.fromVaultFolder)
+            .toList();
         final nextRev = config.highestSeenRevision + 1;
-        final nextSnapshot = CloudSyncSnapshot(
-          vaultRevision: nextRev,
-          deviceId: config.deviceId.isEmpty ? 'safecode' : config.deviceId,
-          updatedAt: now,
-          items: localRecords,
-          purgedItemIds: await repo.listPurgedItemIds(),
+        final prepared = await _prepareV2Key(
+          masterPassword: masterPassword,
         );
-        await _encryptAndUpload(
-          adapter, nextSnapshot, userKey: userKey, masterPassword: masterPassword,
-        );
-        return CloudSyncReport(
-          pulledNew: 0,
-          pulledUpdated: 0,
-          pushedCount: localRecords.length,
-          conflictCopiesCreated: 0,
-          rollbackGuarded: false,
-          newVaultRevision: nextRev,
-          syncedAt: now,
-          upgradedFromLegacyV1: true,
-        );
+        try {
+          final attUpload = await _uploadMissingAttachments(
+            adapter: adapter,
+            syncKey: prepared.syncKey,
+            items: localRecords,
+            existingRefs: const {},
+          );
+          final nextSnapshot = CloudSyncSnapshot(
+            vaultRevision: nextRev,
+            deviceId: config.deviceId.isEmpty ? 'safecode' : config.deviceId,
+            updatedAt: now,
+            items: localRecords,
+            purgedItemIds: await repo.listPurgedItemIds(),
+            vaults: localVaults,
+            folders: localFolders,
+            deletedVaultIds: await repo.listDeletedVaultIds(),
+            deletedFolderIds: await repo.listDeletedFolderIds(),
+            attachments: attUpload.refs,
+          );
+          await _encryptAndUpload(
+            adapter,
+            nextSnapshot,
+            userKey: userKey,
+            masterPassword: masterPassword,
+            existingV2SyncKey: prepared.syncKey,
+            existingV2KdfParams: prepared.kdfParams,
+            existingV2WrappedSyncKey: prepared.wrappedSyncKey,
+          );
+          if (repo.isUnlocked) {
+            await repo.saveCachedCloudSyncKey(prepared.syncKey);
+          }
+          return CloudSyncReport(
+            pulledNew: 0,
+            pulledUpdated: 0,
+            pushedCount: localRecords.length,
+            conflictCopiesCreated: 0,
+            rollbackGuarded: false,
+            newVaultRevision: nextRev,
+            syncedAt: now,
+            upgradedFromLegacyV1: true,
+            attachmentsUploaded: attUpload.uploaded,
+            skippedLargeAttachments: attUpload.skippedLarge,
+          );
+        } finally {
+          cryptoEngine.zeroize(prepared.syncKey);
+        }
       }
 
       for (var attempt = 0; attempt < 3; attempt++) {
         // 1. 先拉取云端密文（绝不盲目覆盖）
         final remoteBlob = await adapter.download();
         _DecodedCloudEnvelope? decodedRemote;
+        Uint8List? freshSyncKey;
         try {
           if (remoteBlob != null && remoteBlob.bytes.isNotEmpty) {
             decodedRemote = await _decryptEnvelope(
@@ -1224,32 +1634,60 @@ class CloudSyncEngine {
             );
           }
 
-          // 2. 收集本地全部条目（含回收站墓碑）
+          // 2. 收集本地全部条目、保险库、文件夹与删除墓碑
           final localRecords = repo
               .listAllItems()
               .map(CloudSyncItemRecord.fromVaultItem)
               .toList();
-
-          // 3. 逐条防覆盖三方合并
+          final localVaults = repo.vaults
+              .map(CloudSyncVaultRecord.fromVaultSummary)
+              .toList();
+          final localFolders = repo
+              .listFolders()
+              .map(CloudSyncFolderRecord.fromVaultFolder)
+              .toList();
           final localPurged = await repo.listPurgedItemIds();
+          final localDeletedVaults = await repo.listDeletedVaultIds();
+          final localDeletedFolders = await repo.listDeletedFolderIds();
+
+          // 3. 逐条防覆盖三方合并（含保险库与文件夹结构）
           final merge = CloudSyncMerger.merge(
             localItems: localRecords,
             remoteSnapshot: decodedRemote?.snapshot,
             localHighestRevision: config.highestSeenRevision,
             lastSyncAt: config.lastSyncAt,
             localPurgedItemIds: localPurged,
+            localVaults: localVaults,
+            localFolders: localFolders,
+            localDeletedVaultIds: localDeletedVaults,
+            localDeletedFolderIds: localDeletedFolders,
           );
 
-          // 4. 若有需要上传的变更，或远端仍为旧版 V1 且当前持有主密码，则使用 ETag 乐观锁安全上传/升级为 V2
+          // 4. 若有需要上传的变更、待上传的附件，或远端仍为旧版 V1 且持有主密码，则安全上传
           final now = DateTime.now().toUtc();
           final needsV1Upgrade =
               (decodedRemote?.isLegacyV1 ?? false) && hasMasterPassword;
           final legacyNeedsPassword =
               (decodedRemote?.isLegacyV1 ?? false) && !hasMasterPassword;
-          final shouldUpload = merge.needsRemoteUpload || needsV1Upgrade;
-          final targetVaultRevision = needsV1Upgrade && !merge.needsRemoteUpload
-              ? merge.nextVaultRevision + 1
-              : merge.nextVaultRevision;
+
+          final remoteAttachmentRefs =
+              decodedRemote?.snapshot.attachments ?? const <String, CloudSyncAttachmentRef>{};
+          final hasUnuploadedLocalAttachment =
+              adapter is CloudAttachmentStorageAdapter &&
+                  merge.mergedItems.any((rec) =>
+                      rec.deletedAt == null &&
+                      rec.payload.attachments.any(
+                        (a) => !remoteAttachmentRefs.containsKey(a.id),
+                      ));
+
+          final shouldUpload = merge.needsRemoteUpload ||
+              needsV1Upgrade ||
+              hasUnuploadedLocalAttachment;
+          final targetVaultRevision =
+              (needsV1Upgrade || hasUnuploadedLocalAttachment) &&
+                      !merge.needsRemoteUpload
+                  ? merge.nextVaultRevision + 1
+                  : merge.nextVaultRevision;
 
           // 杜绝无主密码时偷偷回退写入单设备 V1 格式导致其他设备无法同步
           final needsNewV2Wrap = decodedRemote == null || decodedRemote.isLegacyV1;
@@ -1260,31 +1698,93 @@ class CloudSyncEngine {
             );
           }
 
-          if (shouldUpload) {
+          var effectiveSyncKey = decodedRemote?.v2SyncKey;
+          var effectiveKdfParams = decodedRemote?.v2KdfParams;
+          var effectiveWrappedSyncKey = decodedRemote?.v2WrappedSyncKey;
+          if (shouldUpload && effectiveSyncKey == null) {
+            final prepared = await _prepareV2Key(
+              masterPassword: masterPassword!,
+            );
+            freshSyncKey = prepared.syncKey;
+            effectiveSyncKey = prepared.syncKey;
+            effectiveKdfParams = prepared.kdfParams;
+            effectiveWrappedSyncKey = prepared.wrappedSyncKey;
+          }
+
+          var attachmentsUploaded = 0;
+          var skippedLargeAttachments = 0;
+          var mergedAttachmentRefs =
+              Map<String, CloudSyncAttachmentRef>.from(remoteAttachmentRefs);
+
+          if (shouldUpload && effectiveSyncKey != null) {
+            final attUpload = await _uploadMissingAttachments(
+              adapter: adapter,
+              syncKey: effectiveSyncKey,
+              items: merge.mergedItems,
+              existingRefs: mergedAttachmentRefs,
+            );
+            attachmentsUploaded = attUpload.uploaded;
+            skippedLargeAttachments = attUpload.skippedLarge;
+            mergedAttachmentRefs = attUpload.refs;
+
             final nextSnapshot = CloudSyncSnapshot(
               vaultRevision: targetVaultRevision,
               deviceId: config.deviceId.isEmpty ? 'safecode' : config.deviceId,
               updatedAt: now,
               items: merge.mergedItems,
               purgedItemIds: merge.purgedItemIds,
+              vaults: merge.mergedVaults,
+              folders: merge.mergedFolders,
+              deletedVaultIds: merge.deletedVaultIds,
+              deletedFolderIds: merge.deletedFolderIds,
+              attachments: mergedAttachmentRefs,
             );
             try {
               await _encryptAndUpload(
-                adapter, nextSnapshot,
+                adapter,
+                nextSnapshot,
                 userKey: userKey,
                 masterPassword: masterPassword,
-                existingV2SyncKey: decodedRemote?.v2SyncKey,
-                existingV2KdfParams: decodedRemote?.v2KdfParams,
-                existingV2WrappedSyncKey: decodedRemote?.v2WrappedSyncKey,
+                existingV2SyncKey: effectiveSyncKey,
+                existingV2KdfParams: effectiveKdfParams,
+                existingV2WrappedSyncKey: effectiveWrappedSyncKey,
                 ifMatchEtag: remoteBlob?.etag,
               );
+              if (freshSyncKey != null && repo.isUnlocked) {
+                await repo.saveCachedCloudSyncKey(freshSyncKey);
+              }
             } on CloudSyncPreconditionFailedException {
               if (attempt == 2) rethrow;
               continue; // 被其他设备抢先写入，立刻重新拉取合并
             }
           }
 
-          // 5. 将云端拉取/合并后的新条目写入本地加密库
+          // 5. 先应用保险库与文件夹结构（及删除墓碑），再写入条目，最后增量拉取缺失的附件本体
+          await repo.applyDeletedFolderIds(
+            merge.deletedFolderIds.difference(localDeletedFolders),
+          );
+          await repo.applyDeletedVaultIds(
+            merge.deletedVaultIds.difference(localDeletedVaults),
+          );
+          for (final v in merge.mergedVaults) {
+            if (v.isDefault) {
+              final localDef = repo.defaultVault;
+              if (localDef != null &&
+                  v.name != localDef.name &&
+                  v.updatedAt.isAfter(localDef.updatedAt)) {
+                await repo.renameVault(localDef.id, v.name);
+              }
+            } else {
+              await repo.ensureSyncedVault(
+                id: v.id,
+                name: v.name,
+                createdAt: v.createdAt,
+                updatedAt: v.updatedAt,
+              );
+            }
+          }
+          await _applyFoldersTopologically(merge.mergedFolders);
+
           final defaultVaultId = repo.defaultVault?.id ?? '';
           await repo.applyPurgedItems(merge.purgedItemIds.difference(localPurged));
           for (final rec in merge.itemsToSaveLocally) {
@@ -1294,8 +1794,18 @@ class CloudSyncEngine {
             await repo.upsertItem(rec.toVaultItem(overrideVaultId: targetVaultId));
           }
 
-          if (decodedRemote?.v2SyncKey != null) {
-            cryptoEngine.zeroize(decodedRemote!.v2SyncKey!);
+          var attachmentsDownloaded = 0;
+          if (effectiveSyncKey != null &&
+              adapter is CloudAttachmentStorageAdapter &&
+              mergedAttachmentRefs.isNotEmpty) {
+            final attAdapter = adapter as CloudAttachmentStorageAdapter;
+            attachmentsDownloaded = await _downloadMissingAttachments(
+              adapter: attAdapter,
+              syncKey: effectiveSyncKey,
+              items: merge.mergedItems,
+              refs: mergedAttachmentRefs,
+              defaultVaultId: defaultVaultId,
+            );
           }
 
           return CloudSyncReport(
@@ -1308,8 +1818,12 @@ class CloudSyncEngine {
             syncedAt: now,
             upgradedFromLegacyV1: needsV1Upgrade,
             legacyV1NeedsMasterPasswordUpgrade: legacyNeedsPassword,
+            attachmentsUploaded: attachmentsUploaded,
+            attachmentsDownloaded: attachmentsDownloaded,
+            skippedLargeAttachments: skippedLargeAttachments,
           );
         } finally {
+          if (freshSyncKey != null) cryptoEngine.zeroize(freshSyncKey);
           final key = decodedRemote?.v2SyncKey;
           if (key != null) cryptoEngine.zeroize(key);
         }
@@ -1320,7 +1834,197 @@ class CloudSyncEngine {
     }
   }
 
+  static const int maxSyncedAttachmentBytes = 25 * 1024 * 1024;
   static const _maxSnapshotBytes = 256 * 1024 * 1024;
+
+  static String _bytesToHex(Uint8List bytes) {
+    final sb = StringBuffer();
+    for (final b in bytes) {
+      sb.write(b.toRadixString(16).padLeft(2, '0'));
+    }
+    return sb.toString();
+  }
+
+  Future<({Uint8List syncKey, KdfParams kdfParams, String wrappedSyncKey})>
+      _prepareV2Key({required String masterPassword}) async {
+    final syncKey = cryptoEngine.generateRandomBytes(32);
+    final kdfParams = kdfParamsOverride ??
+        KdfParams(
+          memoryKiB: KdfParams.minProductionMemoryKiB,
+          iterations: KdfParams.minProductionIterations,
+          parallelism: 1,
+          salt: cryptoEngine.generateRandomBytes(32),
+        );
+    final material = await cryptoEngine.deriveMasterKeyMaterial(
+      masterPassword: masterPassword,
+      params: kdfParams,
+      enforceMinParams: enforceMinKdfParams,
+    );
+    try {
+      final wrapped = await cryptoEngine.wrapKey(
+        targetKey: syncKey,
+        wrappingKey: material.masterEncryptionKey,
+        aad: _syncKeyWrapAad,
+      );
+      return (
+        syncKey: syncKey,
+        kdfParams: kdfParams,
+        wrappedSyncKey: wrapped.toEncodedString(),
+      );
+    } catch (_) {
+      cryptoEngine.zeroize(syncKey);
+      rethrow;
+    } finally {
+      material.zeroize();
+    }
+  }
+
+  Future<void> _applyFoldersTopologically(
+    List<CloudSyncFolderRecord> folders,
+  ) async {
+    final remaining = List<CloudSyncFolderRecord>.from(folders);
+    final inserted = <String>{};
+    for (var pass = 0; pass < folders.length + 1 && remaining.isNotEmpty; pass++) {
+      var progressed = false;
+      final nextRemaining = <CloudSyncFolderRecord>[];
+      for (final f in remaining) {
+        final parentReady = f.parentId == null ||
+            inserted.contains(f.parentId) ||
+            repo.listFolders().any((existing) => existing.id == f.parentId);
+        if (parentReady) {
+          await repo.ensureSyncedFolder(
+            id: f.id,
+            vaultId: f.vaultId,
+            name: f.name,
+            parentId: f.parentId,
+          );
+          inserted.add(f.id);
+          progressed = true;
+        } else {
+          nextRemaining.add(f);
+        }
+      }
+      remaining
+        ..clear()
+        ..addAll(nextRemaining);
+      if (!progressed) break;
+    }
+    // 兜底：若存在孤立父指针，降级挂载到所属保险库根目录
+    for (final f in remaining) {
+      await repo.ensureSyncedFolder(
+        id: f.id,
+        vaultId: f.vaultId,
+        name: f.name,
+        parentId: null,
+      );
+    }
+  }
+
+  Future<
+      ({
+        Map<String, CloudSyncAttachmentRef> refs,
+        int uploaded,
+        int skippedLarge,
+      })> _uploadMissingAttachments({
+    required CloudStorageAdapter adapter,
+    required Uint8List syncKey,
+    required List<CloudSyncItemRecord> items,
+    required Map<String, CloudSyncAttachmentRef> existingRefs,
+  }) async {
+    final refs = Map<String, CloudSyncAttachmentRef>.from(existingRefs);
+    if (adapter is! CloudAttachmentStorageAdapter) {
+      return (refs: refs, uploaded: 0, skippedLarge: 0);
+    }
+    final attAdapter = adapter as CloudAttachmentStorageAdapter;
+    final uploadedHashes = refs.values.map((r) => r.sha256Hex).toSet();
+    var uploaded = 0;
+    var skippedLarge = 0;
+
+    for (final rec in items) {
+      if (rec.deletedAt != null) continue;
+      for (final meta in rec.payload.attachments) {
+        if (refs.containsKey(meta.id)) continue;
+        if (!await repo.hasAttachmentBlob(meta.id)) continue;
+        final plain = await repo.readAttachmentBytes(meta.id);
+        try {
+          if (plain.length > maxSyncedAttachmentBytes) {
+            skippedLarge++;
+            continue;
+          }
+          final sha256Hex = _bytesToHex(await cryptoEngine.sha256(plain));
+          if (!uploadedHashes.contains(sha256Hex)) {
+            final box = await cryptoEngine.encrypt(
+              key: syncKey,
+              plaintext: plain,
+              aad: Uint8List.fromList(
+                utf8.encode('safecode:cloud-att:v1:$sha256Hex'),
+              ),
+            );
+            final encBytes =
+                Uint8List.fromList(utf8.encode(box.toEncodedString()));
+            await attAdapter.uploadAttachment(sha256Hex, encBytes);
+            uploadedHashes.add(sha256Hex);
+            uploaded++;
+          }
+          refs[meta.id] = CloudSyncAttachmentRef(
+            sha256Hex: sha256Hex,
+            byteSize: plain.length,
+          );
+        } finally {
+          cryptoEngine.zeroize(plain);
+        }
+      }
+    }
+    return (refs: refs, uploaded: uploaded, skippedLarge: skippedLarge);
+  }
+
+  Future<int> _downloadMissingAttachments({
+    required CloudAttachmentStorageAdapter adapter,
+    required Uint8List syncKey,
+    required List<CloudSyncItemRecord> items,
+    required Map<String, CloudSyncAttachmentRef> refs,
+    required String defaultVaultId,
+  }) async {
+    var downloaded = 0;
+    for (final rec in items) {
+      if (rec.deletedAt != null) continue;
+      final targetVaultId = repo.vaults.any((v) => v.id == rec.vaultId)
+          ? rec.vaultId
+          : defaultVaultId;
+      for (final meta in rec.payload.attachments) {
+        if (await repo.hasAttachmentBlob(meta.id)) continue;
+        final ref = refs[meta.id];
+        if (ref == null || ref.sha256Hex.isEmpty) continue;
+        if (ref.byteSize > maxSyncedAttachmentBytes) continue;
+        final encBytes = await adapter.downloadAttachment(ref.sha256Hex);
+        if (encBytes == null || encBytes.isEmpty) continue;
+        final box = EncryptedBox.fromEncodedString(utf8.decode(encBytes));
+        final plain = await cryptoEngine.decrypt(
+          box: box,
+          key: syncKey,
+          aad: Uint8List.fromList(
+            utf8.encode('safecode:cloud-att:v1:${ref.sha256Hex}'),
+          ),
+        );
+        try {
+          final actualHash = _bytesToHex(await cryptoEngine.sha256(plain));
+          if (actualHash != ref.sha256Hex) {
+            throw const FormatException('云端附件完整性校验失败');
+          }
+          await repo.saveSyncedAttachment(
+            vaultId: targetVaultId,
+            itemId: rec.id,
+            meta: meta,
+            plaintextBytes: plain,
+          );
+          downloaded++;
+        } finally {
+          cryptoEngine.zeroize(plain);
+        }
+      }
+    }
+    return downloaded;
+  }
 
   Future<void> _encryptAndUpload(
     CloudStorageAdapter adapter,

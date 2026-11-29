@@ -32,6 +32,7 @@ class _SyncDevicesScreenState extends ConsumerState<SyncDevicesScreen> {
   late final TextEditingController _tokenCtrl;
   bool _allowLanHttp = false;
   bool _wifiOnlyAutoSync = true;
+  bool _autoSyncEnabled = true;
   bool _obscureWebdavPass = true;
   bool _busy = false;
   bool _restoreSucceeded = false;
@@ -55,6 +56,7 @@ class _SyncDevicesScreenState extends ConsumerState<SyncDevicesScreen> {
     _tokenCtrl = TextEditingController(text: cfg.accessToken);
     _allowLanHttp = cfg.allowInsecureLanHttp;
     _wifiOnlyAutoSync = cfg.wifiOnlyAutoSync;
+    _autoSyncEnabled = cfg.autoSyncEnabled;
   }
 
   @override
@@ -88,6 +90,7 @@ class _SyncDevicesScreenState extends ConsumerState<SyncDevicesScreen> {
       tokenExpiresAt: expiresAtOverride ?? prev.tokenExpiresAt,
       allowInsecureLanHttp: _allowLanHttp,
       wifiOnlyAutoSync: _wifiOnlyAutoSync,
+      autoSyncEnabled: _autoSyncEnabled,
       deviceId: prev.deviceId.isEmpty ? _uuid.v4() : prev.deviceId,
     );
   }
@@ -779,10 +782,23 @@ class _SyncDevicesScreenState extends ConsumerState<SyncDevicesScreen> {
                   const SizedBox(height: 8),
                   Card(
                     elevation: 0,
-                    child: SwitchListTile(
-                      title: const Text('仅通过 Wi-Fi 自动同步'),
-                      value: _wifiOnlyAutoSync,
-                      onChanged: (v) => setState(() => _wifiOnlyAutoSync = v),
+                    child: Column(
+                      children: [
+                        SwitchListTile(
+                          title: const Text('变更与切回前台自动同步'),
+                          subtitle: const Text('修改条目后自动静默同步，切回应用时自动拉取更新'),
+                          value: _autoSyncEnabled,
+                          onChanged: (v) =>
+                              setState(() => _autoSyncEnabled = v),
+                        ),
+                        const Divider(height: 1),
+                        SwitchListTile(
+                          title: const Text('仅通过 Wi-Fi 自动同步'),
+                          value: _wifiOnlyAutoSync,
+                          onChanged: (v) =>
+                              setState(() => _wifiOnlyAutoSync = v),
+                        ),
+                      ],
                     ),
                   ),
                 ],

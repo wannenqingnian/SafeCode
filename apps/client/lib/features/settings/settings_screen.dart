@@ -329,6 +329,7 @@ class SettingsScreen extends ConsumerWidget {
         padding: const EdgeInsets.fromLTRB(16, 4, 16, 112),
         children: [
           AppGroupedSection(
+            collapsible: true,
             title: '数据与同步',
             children: [
               ListTile(
@@ -406,6 +407,7 @@ class SettingsScreen extends ConsumerWidget {
             ],
           ),
           AppGroupedSection(
+            collapsible: true,
             title: '认证',
             children: [
               ListTile(
@@ -467,6 +469,7 @@ class SettingsScreen extends ConsumerWidget {
             ],
           ),
           AppGroupedSection(
+            collapsible: true,
             title: '锁定',
             children: [
               if (windows) ...[
@@ -536,6 +539,7 @@ class SettingsScreen extends ConsumerWidget {
             ],
           ),
           AppGroupedSection(
+            collapsible: true,
             title: '安全管理',
             children: [
               ListTile(
@@ -611,15 +615,16 @@ class SettingsScreen extends ConsumerWidget {
             ],
           ),
           AppGroupedSection(
+            collapsible: true,
             title: '自动填充与偏好',
             children: [
-              ListTile(
-                leading: const Icon(Icons.auto_fix_high_rounded),
-                title: const Text('系统自动填充'),
-                trailing: const Icon(Icons.open_in_new_rounded, size: 20),
-                onTap: () =>
-                    ref.read(androidSecurityProvider).openAutofillSettings(),
-              ),
+              if (Platform.isAndroid)
+                ListTile(
+                  leading: const Icon(Icons.auto_fix_high_rounded),
+                  title: const Text('系统自动填充'),
+                  trailing: const Icon(Icons.chevron_right_rounded),
+                  onTap: () => _showAutofillStatus(context, ref),
+                ),
               if (Platform.isAndroid)
                 ListTile(
                   leading: const Icon(Icons.verified_user_outlined),
@@ -667,6 +672,7 @@ class SettingsScreen extends ConsumerWidget {
             ],
           ),
           AppGroupedSection(
+            collapsible: true,
             title: '外观与语言',
             children: [
               SwitchListTile(
@@ -813,6 +819,7 @@ class SettingsScreen extends ConsumerWidget {
             ],
           ),
           AppGroupedSection(
+            collapsible: true,
             title: '关于与更新',
             children: [
               ListTile(
@@ -833,6 +840,20 @@ class SettingsScreen extends ConsumerWidget {
                   context: context,
                   applicationName: 'SafeCode',
                   applicationVersion: 'v${UpdateService.currentVersion}',
+                  children: [
+                    for (final (name, role, url) in const [
+                      ('KeePassDX', '参考登录字段识别和建议展示', 'https://github.com/Kunzisoft/KeePassDX'),
+                      ('Bitwarden Android', '参考表单分组和键盘内建议', 'https://github.com/bitwarden/android'),
+                      ('AndroidX Autofill', '用于构建安卓键盘内建议', 'https://developer.android.com/jetpack/androidx/releases/autofill'),
+                    ])
+                      ListTile(
+                        contentPadding: EdgeInsets.zero,
+                        title: Text(name),
+                        subtitle: Text(role),
+                        trailing: const Icon(Icons.open_in_new_rounded, size: 18),
+                        onTap: () => _openExternalUrl(context, ref, url),
+                      ),
+                  ],
                 ),
               ),
             ],
@@ -840,6 +861,59 @@ class SettingsScreen extends ConsumerWidget {
         ],
       ),
     );
+  }
+
+  Future<void> _showAutofillStatus(BuildContext context, WidgetRef ref) async {
+    final security = ref.read(androidSecurityProvider);
+    try {
+      final status = await security.getAutofillStatus();
+      if (!context.mounted) return;
+      await showDialog<void>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('系统自动填充'),
+          content: Text(status.supported
+              ? '${status.enabled ? '系统已启用 SafeCode。' : '请在系统设置里选择 SafeCode。'}\n'
+                '${status.browserTrusted ? '当前默认浏览器已授权。' : '当前默认浏览器尚未授权。'}\n\n'
+                'Chrome 需要在浏览器的「自动填充服务」中选用其他服务。'
+                '网页没有自动弹出建议时，可尝试长按登录框并选择「自动填充」。'
+              : '当前设备未提供 Android 系统自动填充。'),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('关闭')),
+            if (status.supported && !status.browserTrusted)
+              TextButton(
+                onPressed: () {
+                  Navigator.pop(ctx);
+                  security.confirmAutofillBrowser();
+                },
+                child: const Text('授权浏览器'),
+              ),
+            if (status.supported)
+              FilledButton(
+                onPressed: () async {
+                  Navigator.pop(ctx);
+                  try {
+                    await security.openAutofillSettings();
+                  } on PlatformException catch (e) {
+                    if (context.mounted) {
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        SnackBar(content: Text(e.message ?? '无法打开系统自动填充设置')),
+                      );
+                    }
+                  }
+                },
+                child: const Text('打开系统设置'),
+              ),
+          ],
+        ),
+      );
+    } on PlatformException catch (e) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(e.message ?? '无法读取自动填充状态')),
+        );
+      }
+    }
   }
 
   static String _colorToHex(Color color) {

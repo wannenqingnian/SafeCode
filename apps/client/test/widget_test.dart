@@ -11,6 +11,7 @@ import 'package:safecode/core/theme/liquid_glass.dart';
 import 'package:safecode/features/auth/setup_unlock_screen.dart';
 import 'package:safecode/features/autofill/autofill_picker_screen.dart';
 import 'package:safecode/features/generator/generator_screen.dart';
+import 'package:safecode/features/settings/settings_screen.dart';
 import 'package:safecode/features/sync/sync_devices_screen.dart';
 import 'package:safecode/features/vault/vault_list_screen.dart';
 
@@ -105,6 +106,32 @@ void main() {
     expect(find.textContaining('PIN 长度'), findsOneWidget);
   });
 
+  testWidgets('Settings groups collapse and About shows autofill sources', (tester) async {
+    await tester.pumpWidget(ProviderScope(
+      overrides: [vaultSessionProvider.overrideWith((_) => _TestVaultSessionNotifier([]))],
+      child: const MaterialApp(home: SettingsScreen()),
+    ));
+    await tester.pumpAndSettle();
+    final section = find.text('关于与更新');
+    await tester.scrollUntilVisible(section, 200, scrollable: find.byType(Scrollable).first);
+    await tester.pumpAndSettle();
+    expect(find.text('关于 SafeCode'), findsNothing);
+    await tester.tap(section);
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('关于 SafeCode'));
+    await tester.tap(find.text('关于 SafeCode'));
+    await tester.pumpAndSettle();
+    expect(find.text('KeePassDX'), findsOneWidget);
+    expect(find.text('Bitwarden Android'), findsOneWidget);
+    expect(find.text('AndroidX Autofill'), findsOneWidget);
+    Navigator.of(tester.element(find.text('KeePassDX'))).pop();
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(section);
+    await tester.tap(section);
+    await tester.pumpAndSettle();
+    expect(find.text('关于 SafeCode'), findsNothing);
+  });
+
   testWidgets('Website autofill matches the saved HTTPS host and excludes unrelated entries',
       (WidgetTester tester) async {
     final now = DateTime.now().toUtc();
@@ -137,6 +164,8 @@ void main() {
       ),
       for (final (id, url) in [
         ('Different subdomain', 'https://login.github.com'),
+        ('Different WWW host', 'https://www.github.com'),
+        ('Different port', 'https://github.com:8443'),
         ('Insecure URL', 'http://github.com'),
         ('Other website', 'https://example.com'),
       ])
@@ -146,6 +175,7 @@ void main() {
           type: VaultItemType.websiteLogin,
           payload: VaultItemPayload(
             title: id,
+            username: 'fixture-user',
             urls: [url],
             customFields: const [
               CustomField(id: 'browser', label: 'App', value: 'com.example.browser',
@@ -180,6 +210,8 @@ void main() {
     expect(find.text('Blocked GitHub'), findsNothing);
     expect(find.text('匹配此网站的账号 (1)'), findsOneWidget);
     expect(find.text('Different subdomain'), findsNothing);
+    expect(find.text('Different WWW host'), findsNothing);
+    expect(find.text('Different port'), findsNothing);
     expect(find.text('Insecure URL'), findsNothing);
     expect(find.text('Other website'), findsNothing);
     expect(find.text('已按单条设置隐藏 1 条关闭自动填充的密码'), findsOneWidget);

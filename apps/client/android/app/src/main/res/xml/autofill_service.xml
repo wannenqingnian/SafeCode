@@ -22,7 +22,16 @@
     <compatibility-package android:name="com.huawei.browser" android:maxLongVersionCode="10000000000" />
     <compatibility-package android:name="com.hihonor.baidu.browser" android:maxLongVersionCode="10000000000" />
     <compatibility-package android:name="com.heytap.browser" android:maxLongVersionCode="10000000000" />
+    <compatibility-package android:name="com.coloros.browser" android:maxLongVersionCode="10000000000" />
     <compatibility-package android:name="com.vivo.browser" android:maxLongVersionCode="10000000000" />
     <compatibility-package android:name="com.kiwibrowser.browser" android:maxLongVersionCode="10000000000" />
     <compatibility-package android:name="com.duckduckgo.mobile.android" android:maxLongVersionCode="10000000000" />
+    <compatibility-package android:name="com.mycompany.app.soulbrowser" android:maxLongVersionCode="10000000000" />
+    <compatibility-package android:name="org.mozilla.fenix" android:maxLongVersionCode="10000000000" />
+    <compatibility-package android:name="com.tencent.mtt" android:maxLongVersionCode="10000000000" />
+    <compatibility-package android:name="sogou.mobile.explorer" android:maxLongVersionCode="10000000000" />
+    <compatibility-package android:name="com.yandex.browser" android:maxLongVersionCode="10000000000" />
+    <compatibility-package android:name="com.mmbox.xbrowser" android:maxLongVersionCode="10000000000" />
+    <compatibility-package android:name="com.mmbox.xbrowser.pro" android:maxLongVersionCode="10000000000" />
+    <compatibility-package android:name="com.mi.globalbrowser" android:maxLongVersionCode="10000000000" />
 </autofill-service>

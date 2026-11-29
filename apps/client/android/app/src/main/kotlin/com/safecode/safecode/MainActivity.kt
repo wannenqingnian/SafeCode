@@ -1,6 +1,7 @@
 package com.safecode.safecode
 
 import android.app.Activity
+import android.app.assist.AssistStructure
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -12,6 +13,8 @@ import android.graphics.drawable.Drawable
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.os.PersistableBundle
 import android.provider.Settings
 import android.service.autofill.Dataset
@@ -124,17 +127,55 @@ open class MainActivity : FlutterFragmentActivity() {
     private fun captureAutofillIntent(intent: Intent?) {
         if (this !is AutofillAuthenticationActivity || intent?.action != ACTION_AUTOFILL) return
         clearPendingAutofill()
-        val caller = intent.getStringExtra("autofill_package_name") ?: return
-        val domain = intent.getStringExtra("autofill_web_domain")
-        if (!domain.isNullOrEmpty() && !AutofillBrowserTrust.isTrusted(this, caller)) return
-        pendingAutofillPackage = caller
-        pendingAutofillDomain = domain
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+        val structure = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            intent.getParcelableExtra(AutofillManager.EXTRA_ASSIST_STRUCTURE, AssistStructure::class.java)
+        } else {
+            intent.getParcelableExtra<AssistStructure>(AutofillManager.EXTRA_ASSIST_STRUCTURE)
+        } ?: return
+        val current = AutofillFormParser.parse(this, structure) ?: return
+        val requestedFields = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            AutofillTargets(
+                intent.getParcelableExtra("autofill_username_id", AutofillId::class.java),
+                intent.getParcelableExtra("autofill_password_id", AutofillId::class.java),
+            )
+        } else {
+            AutofillTargets(
+                intent.getParcelableExtra<AutofillId>("autofill_username_id"),
+                intent.getParcelableExtra<AutofillId>("autofill_password_id"),
+            )
+        }
+        if (current.packageName != intent.getStringExtra("autofill_package_name") ||
+            current.webAuthority != intent.getStringExtra("autofill_web_domain") ||
+            current.fields != requestedFields) return
+
+        pendingAutofillPackage = current.packageName
+        pendingAutofillDomain = current.webAuthority
+        pendingUsernameId = current.fields.username
+        pendingPasswordId = current.fields.password
+    }
+
+    protected fun hasPendingAutofill() = pendingUsernameId != null || pendingPasswordId != null
+
+    private fun writeSensitiveClipboard(text: String, clearAfterMs: Long? = null) {
+        val clipboard = applicationContext.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        val clip = ClipData.newPlainText("SafeCode", text)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            pendingUsernameId = intent.getParcelableExtra("autofill_username_id", AutofillId::class.java)
-            pendingPasswordId = intent.getParcelableExtra("autofill_password_id", AutofillId::class.java)
-        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            pendingUsernameId = intent.getParcelableExtra("autofill_username_id")
-            pendingPasswordId = intent.getParcelableExtra("autofill_password_id")
+            clip.description.extras = PersistableBundle().apply {
+                putBoolean("android.content.extra.IS_SENSITIVE", true)
+            }
+        }
+        clipboard.setPrimaryClip(clip)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && clearAfterMs != null) {
+            val timestamp = clipboard.primaryClipDescription?.timestamp
+            if (timestamp != null) Handler(Looper.getMainLooper()).postDelayed({
+                runCatching {
+                    if (clipboard.primaryClipDescription?.timestamp == timestamp) {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) clipboard.clearPrimaryClip()
+                        else clipboard.setPrimaryClip(ClipData.newPlainText("", ""))
+                    }
+                }
+            }, clearAfterMs)
         }
     }
 
@@ -157,14 +198,7 @@ open class MainActivity : FlutterFragmentActivity() {
                     }
                     "copySensitive" -> {
                         val text = call.argument<String>("text") ?: ""
-                        val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                        val clip = ClipData.newPlainText("SafeCode", text)
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                            clip.description.extras = PersistableBundle().apply {
-                                putBoolean("android.content.extra.IS_SENSITIVE", true)
-                            }
-                        }
-                        clipboard.setPrimaryClip(clip)
+                        writeSensitiveClipboard(text)
                         result.success(null)
                     }
                     "clearClipboard" -> {
@@ -200,12 +234,28 @@ open class MainActivity : FlutterFragmentActivity() {
                         AutofillBrowserTrust.confirm(this)
                         result.success(null)
                     }
+                    "getAutofillStatus" -> {
+                        val manager = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O)
+                            getSystemService(AutofillManager::class.java) else null
+                        result.success(mapOf(
+                            "supported" to (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+                                manager?.isAutofillSupported == true),
+                            "enabled" to (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+                                manager?.hasEnabledAutofillServices() == true),
+                            "browserTrusted" to AutofillBrowserTrust.isDefaultTrusted(this),
+                        ))
+                    }
                     "openAutofillSettings" -> {
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                             val intent = Intent(Settings.ACTION_REQUEST_SET_AUTOFILL_SERVICE).apply {
                                 data = Uri.parse("package:$packageName")
                             }
-                            startActivity(intent)
+                            try {
+                                startActivity(intent)
+                            } catch (_: android.content.ActivityNotFoundException) {
+                                result.error("AUTOFILL_SETTINGS_UNAVAILABLE", "系统未提供自动填充设置入口", null)
+                                return@setMethodCallHandler
+                            }
                         }
                         result.success(null)
                     }
@@ -350,7 +400,9 @@ open class MainActivity : FlutterFragmentActivity() {
                             result.success(
                                 mapOf(
                                     "packageName" to (pendingAutofillPackage ?: ""),
-                                    "webDomain" to (pendingAutofillDomain ?: "")
+                                    "webDomain" to (pendingAutofillDomain ?: ""),
+                                    "needsUsername" to (pendingUsernameId != null),
+                                    "needsPassword" to (pendingPasswordId != null)
                                 )
                             )
                         } else {
@@ -394,10 +446,7 @@ open class MainActivity : FlutterFragmentActivity() {
                                 }
                             }
                             if (!filledAny) {
-                                clearPendingAutofill()
-                                setResult(Activity.RESULT_CANCELED)
                                 result.success(false)
-                                finish()
                                 return@setMethodCallHandler
                             }
                             val replyIntent = Intent().apply {
@@ -405,6 +454,18 @@ open class MainActivity : FlutterFragmentActivity() {
                                     AutofillManager.EXTRA_AUTHENTICATION_RESULT,
                                     datasetBuilder.build()
                                 )
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                                    putExtra(AutofillManager.EXTRA_AUTHENTICATION_RESULT_EPHEMERAL_DATASET, true)
+                                }
+                            }
+                            if (pendingPasswordId != null && password.isNotEmpty()) {
+                                call.argument<String>("totpCode")?.takeIf {
+                                    it.matches(Regex("[0-9]{6,8}"))
+                                }?.let { code ->
+                                    runCatching {
+                                        writeSensitiveClipboard(code, call.argument<Number>("totpClearAfterMs")?.toLong())
+                                    }
+                                }
                             }
                             clearPendingAutofill()
                             setResult(Activity.RESULT_OK, replyIntent)

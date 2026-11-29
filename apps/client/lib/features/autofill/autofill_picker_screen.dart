@@ -25,6 +25,7 @@ class _AutofillPickerScreenState extends ConsumerState<AutofillPickerScreen> {
   String _query = '';
   bool _bindAppOnFill = false;
   bool _showAllEntries = false;
+  bool _filling = false;
 
   @override
   void initState() {
@@ -47,13 +48,13 @@ class _AutofillPickerScreenState extends ConsumerState<AutofillPickerScreen> {
       if (target == null) return false;
       return item.payload.urls.any((value) {
         final url = value.trim();
-        if (url.isEmpty) return false;
         final uri = Uri.tryParse(url.contains('://') ? url : 'https://$url');
         return uri != null &&
             uri.scheme == 'https' &&
             uri.userInfo.isEmpty &&
-            uri.port == target.port &&
-            uri.host.toLowerCase() == target.host.toLowerCase();
+            uri.host.isNotEmpty &&
+            uri.host.toLowerCase() == target.host.toLowerCase() &&
+            uri.port == target.port;
       });
     }
     if (pkg.isEmpty) return false;
@@ -91,26 +92,29 @@ class _AutofillPickerScreenState extends ConsumerState<AutofillPickerScreen> {
   }
 
   Future<void> _fillItem(VaultItem item, {required bool alreadyMatched}) async {
-    final security = ref.read(androidSecurityProvider);
-    final pkg = widget.request.packageName.trim();
-    final domain = widget.request.webDomain.trim().toLowerCase();
-    final isWebsite = domain.isNotEmpty;
+    if (_filling) return;
+    _filling = true;
+    try {
+      final security = ref.read(androidSecurityProvider);
+      final pkg = widget.request.packageName.trim();
+      final isWebsite = widget.request.webDomain.trim().isNotEmpty;
+      if (isWebsite && !_matchesRequest(item)) return;
+      if (!isWebsite) {
+        final allowed = await showDialog<bool>(
+          context: context,
+          builder: (context) => AlertDialog(
+            title: const Text('确认填充应用账号'),
+            content: Text('向应用 $pkg 填充「${item.payload.title}」的凭据？'),
+            actions: [
+              TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('取消')),
+              FilledButton(onPressed: () => Navigator.pop(context, true), child: const Text('填充')),
+            ],
+          ),
+        );
+        if (allowed != true || !mounted) return;
+      }
 
-    if (isWebsite && !_matchesRequest(item)) return;
-    if (!isWebsite) {
-      final allowed = await showDialog<bool>(
-        context: context,
-        builder: (context) => AlertDialog(
-          title: const Text('确认填充应用账号'),
-          content: Text('向应用 $pkg 填充「${item.payload.title}」的凭据？'),
-          actions: [
-            TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('取消')),
-            FilledButton(onPressed: () => Navigator.pop(context, true), child: const Text('填充')),
-          ],
-        ),
-      );
-      if (allowed != true || !mounted) return;
-      if (!alreadyMatched && _bindAppOnFill && pkg.isNotEmpty) {
+      if (!isWebsite && !alreadyMatched && _bindAppOnFill && pkg.isNotEmpty) {
         await ref.read(vaultSessionProvider.notifier).updateItem(
           item.copyWith(payload: item.payload.copyWith(customFields: [
             ...item.payload.customFields,
@@ -124,28 +128,33 @@ class _AutofillPickerScreenState extends ConsumerState<AutofillPickerScreen> {
           ])),
         );
       }
-    }
-
-    // 若开启「自动填充后复制动态口令」，且条目含有效 2FA，则自动计算并复制到剪贴板
-    if (ref.read(appThemeProvider).autofillCopyTotp &&
-        item.payload.totpUri.isNotEmpty) {
-      final cfg = TotpConfig.tryParse(item.payload.totpUri);
-      if (cfg != null) {
-        final code = await TotpEngine.generateCode(cfg);
-        await security.copySensitive(code);
+      final request = widget.request;
+      final username = item.payload.username.isNotEmpty
+          ? item.payload.username
+          : item.payload.email;
+      final totp = request.needsPassword &&
+              ref.read(appThemeProvider).autofillCopyTotp
+          ? TotpConfig.tryParse(item.payload.totpUri)
+          : null;
+      final filled = await security.completeAutofill(
+        username: request.needsUsername ? username : '',
+        password: request.needsPassword ? item.payload.password : '',
+        title: item.payload.title,
+        totpCode: totp == null ? null : await TotpEngine.generateCode(totp),
+      );
+      if (!mounted) return;
+      if (!filled) {
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+          content: Text('未能填充。请返回登录页，重新点击登录框。'),
+        ));
+        return;
       }
-    }
 
-    final username = item.payload.username.isNotEmpty
-        ? item.payload.username
-        : item.payload.email;
-    await security.completeAutofill(
-      username: username,
-      password: item.payload.password,
-      title: item.payload.title,
-    );
-    if (mounted && Navigator.of(context).canPop()) {
-      Navigator.of(context).pop();
+      if (mounted && Navigator.of(context).canPop()) {
+        Navigator.of(context).pop();
+      }
+    } finally {
+      _filling = false;
     }
   }
 
@@ -158,8 +167,14 @@ class _AutofillPickerScreenState extends ConsumerState<AutofillPickerScreen> {
         .items
         .where((i) => !i.isDeleted && !i.payload.isArchived)
         .toList();
-    final items = activeItems.where((i) => i.payload.allowAutofill).toList();
-    final disabledCount = activeItems.length - items.length;
+    final request = widget.request;
+    final allowedItems = activeItems.where((i) => i.payload.allowAutofill);
+    final disabledCount = activeItems.length - allowedItems.length;
+    final items = allowedItems.where((i) {
+      if (request.needsPassword) return i.payload.password.isNotEmpty;
+      return request.needsUsername &&
+          (i.payload.username.isNotEmpty || i.payload.email.isNotEmpty);
+    }).toList();
 
     final pkg = widget.request.packageName.trim();
     final targetApp = pkg.isNotEmpty ? security.findCachedApp(pkg) : null;

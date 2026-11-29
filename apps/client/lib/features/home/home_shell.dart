@@ -35,6 +35,7 @@ class _HomeShellState extends ConsumerState<HomeShell>
       _maybeShowRecoveryKeyDialog();
       _maybeRemindAboutPassword();
       _checkPendingAutofill();
+      ref.read(autoSyncProvider.notifier).syncOnResumeIfDue();
     });
   }
 
@@ -90,6 +91,7 @@ class _HomeShellState extends ConsumerState<HomeShell>
     } else if (state == AppLifecycleState.resumed) {
       notifier.onAppResumed();
       _checkPendingAutofill();
+      ref.read(autoSyncProvider.notifier).syncOnResumeIfDue();
     }
   }
 

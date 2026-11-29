@@ -668,14 +668,22 @@ class VaultSessionNotifier extends StateNotifier<VaultSessionState> {
     state = state.copyWith(recentlyViewedIds: updated);
   }
 
+  VoidCallback? onDataMutated;
+
+  void _notifyMutated() {
+    onDataMutated?.call();
+  }
+
   Future<void> toggleArchive(String id) async {
     await _repo.toggleArchive(id);
     refreshAll();
+    _notifyMutated();
   }
 
   Future<void> toggleAutofill(String id) async {
     await _repo.toggleAutofill(id);
     refreshAll();
+    _notifyMutated();
   }
 
   Future<VaultItem> createItem({
@@ -693,38 +701,45 @@ class VaultSessionNotifier extends StateNotifier<VaultSessionState> {
       folderId: folderId,
     );
     refreshAll();
+    _notifyMutated();
     return created;
   }
 
   Future<VaultItem> updateItem(VaultItem item) async {
     final updated = await _repo.upsertItem(item);
     refreshAll();
+    _notifyMutated();
     return updated;
   }
 
   Future<void> toggleFavorite(String id) async {
     await _repo.toggleFavorite(id);
     refreshAll();
+    _notifyMutated();
   }
 
   Future<void> softDelete(String id) async {
     await _repo.softDeleteItem(id);
     refreshAll();
+    _notifyMutated();
   }
 
   Future<void> restore(String id) async {
     await _repo.restoreItem(id);
     refreshAll();
+    _notifyMutated();
   }
 
   Future<void> permanentlyDelete(String id) async {
     await _repo.permanentlyDeleteItem(id);
     refreshAll();
+    _notifyMutated();
   }
 
   Future<void> emptyTrash() async {
     await _repo.emptyTrash(vaultId: state.activeVaultId);
     refreshAll();
+    _notifyMutated();
   }
 
   @override
@@ -734,12 +749,127 @@ class VaultSessionNotifier extends StateNotifier<VaultSessionState> {
   }
 }
 
+class AutoSyncState {
+  const AutoSyncState({
+    this.isSyncing = false,
+    this.lastAutoSyncedAt,
+    this.lastError,
+  });
+
+  final bool isSyncing;
+  final DateTime? lastAutoSyncedAt;
+  final String? lastError;
+
+  AutoSyncState copyWith({
+    bool? isSyncing,
+    DateTime? lastAutoSyncedAt,
+    String? lastError,
+    bool clearError = false,
+  }) =>
+      AutoSyncState(
+        isSyncing: isSyncing ?? this.isSyncing,
+        lastAutoSyncedAt: lastAutoSyncedAt ?? this.lastAutoSyncedAt,
+        lastError: clearError ? null : (lastError ?? this.lastError),
+      );
+}
+
+/// 变更防抖与前台切回自动后台同步协调器
+class AutoSyncCoordinator extends StateNotifier<AutoSyncState> {
+  AutoSyncCoordinator(this._ref) : super(const AutoSyncState());
+
+  final Ref _ref;
+  Timer? _debounceTimer;
+  bool _running = false;
+
+  void scheduleDebouncedSync({
+    Duration delay = const Duration(seconds: 6),
+  }) {
+    final cfg = _ref.read(appThemeProvider).syncConfig;
+    if (!cfg.autoSyncEnabled ||
+        cfg.provider == CloudSyncProvider.none ||
+        !cfg.isConfigured) {
+      return;
+    }
+    _debounceTimer?.cancel();
+    _debounceTimer = Timer(delay, () {
+      runSilentSyncNow();
+    });
+  }
+
+  Future<void> syncOnResumeIfDue({
+    Duration minInterval = const Duration(minutes: 3),
+  }) async {
+    final cfg = _ref.read(appThemeProvider).syncConfig;
+    if (!cfg.autoSyncEnabled ||
+        cfg.provider == CloudSyncProvider.none ||
+        !cfg.isConfigured) {
+      return;
+    }
+    final last = cfg.lastSyncAt ?? state.lastAutoSyncedAt;
+    if (last != null &&
+        DateTime.now().toUtc().difference(last.toUtc()) < minInterval) {
+      return;
+    }
+    await runSilentSyncNow();
+  }
+
+  Future<void> runSilentSyncNow() async {
+    if (_running) return;
+    final session = _ref.read(vaultSessionProvider);
+    if (session.status != VaultAuthStatus.unlocked) return;
+    final cfg = _ref.read(appThemeProvider).syncConfig;
+    if (!cfg.autoSyncEnabled ||
+        cfg.provider == CloudSyncProvider.none ||
+        !cfg.isConfigured) {
+      return;
+    }
+
+    _running = true;
+    state = state.copyWith(isSyncing: true, clearError: true);
+    try {
+      final engine = _ref.read(cloudSyncEngineProvider);
+      final report = await engine.syncNow(cfg);
+      await _ref.read(appThemeProvider.notifier).setSyncConfig(
+            cfg.copyWith(
+              lastSyncAt: report.syncedAt,
+              highestSeenRevision: report.newVaultRevision,
+            ),
+          );
+      _ref.read(vaultSessionProvider.notifier).refreshAll();
+      state = state.copyWith(
+        isSyncing: false,
+        lastAutoSyncedAt: report.syncedAt,
+        clearError: true,
+      );
+    } catch (e) {
+      // 后台自动同步失败静默记录状态，不打断当前操作
+      state = state.copyWith(isSyncing: false, lastError: e.toString());
+    } finally {
+      _running = false;
+    }
+  }
+
+  @override
+  void dispose() {
+    _debounceTimer?.cancel();
+    super.dispose();
+  }
+}
+
+final autoSyncProvider =
+    StateNotifierProvider<AutoSyncCoordinator, AutoSyncState>((ref) {
+  return AutoSyncCoordinator(ref);
+});
+
 final vaultSessionProvider =
     StateNotifierProvider<VaultSessionNotifier, VaultSessionState>((ref) {
   final notifier = VaultSessionNotifier(
     ref.watch(vaultRepositoryProvider),
     ref.watch(androidSecurityProvider),
   );
+  notifier.onDataMutated = () {
+    ref.read(autoSyncProvider.notifier).scheduleDebouncedSync();
+  };
   ref.listen(appThemeProvider.select((theme) => theme.clientSecurity),
       (_, settings) => notifier.updateClientSecurity(settings), fireImmediately: true);
   return notifier;

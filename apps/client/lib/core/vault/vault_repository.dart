@@ -1272,6 +1272,159 @@ class VaultRepository {
     _vaults.removeWhere((v) => v.id == vaultId);
     _foldersById.removeWhere((_, f) => f.vaultId == vaultId);
     _itemsById.removeWhere((_, item) => item.vaultId == vaultId);
+    await _recordSyncTombstone(_metaDeletedVaultIds, vaultId);
+  }
+
+  static const _metaDeletedVaultIds = 'sync_deleted_vault_ids';
+  static const _metaDeletedFolderIds = 'sync_deleted_folder_ids';
+
+  Future<Set<String>> _readSyncTombstones(String metaKey) async {
+    _assertUnlocked();
+    final db = await database.open();
+    final rows = await db.query(
+      'local_meta',
+      columns: ['value'],
+      where: 'key = ?',
+      whereArgs: [metaKey],
+      limit: 1,
+    );
+    if (rows.isEmpty) return <String>{};
+    final raw = rows.first['value'] as String?;
+    if (raw == null || raw.isEmpty) return <String>{};
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is List) {
+        return decoded.whereType<String>().toSet();
+      }
+    } catch (_) {}
+    return <String>{};
+  }
+
+  Future<void> _writeSyncTombstones(String metaKey, Set<String> ids) async {
+    final db = await database.open();
+    final sorted = ids.toList()..sort();
+    await db.insert(
+      'local_meta',
+      {'key': metaKey, 'value': jsonEncode(sorted)},
+      conflictAlgorithm: ConflictAlgorithm.replace,
+    );
+  }
+
+  Future<void> _recordSyncTombstone(String metaKey, String id) async {
+    final ids = await _readSyncTombstones(metaKey);
+    if (ids.add(id)) {
+      await _writeSyncTombstones(metaKey, ids);
+    }
+  }
+
+  Future<Set<String>> listDeletedVaultIds() =>
+      _readSyncTombstones(_metaDeletedVaultIds);
+
+  Future<Set<String>> listDeletedFolderIds() =>
+      _readSyncTombstones(_metaDeletedFolderIds);
+
+  Future<void> applyDeletedVaultIds(Iterable<String> ids) async {
+    _assertUnlocked();
+    if (ids.isEmpty) return;
+    final existing = await listDeletedVaultIds();
+    var changed = false;
+    for (final id in ids) {
+      if (existing.add(id)) changed = true;
+      final target = _vaults.where((v) => v.id == id).firstOrNull;
+      if (target != null && !target.isDefault && _vaults.length > 1) {
+        await deleteVault(id);
+      }
+    }
+    if (changed) {
+      await _writeSyncTombstones(_metaDeletedVaultIds, existing);
+    }
+  }
+
+  Future<void> applyDeletedFolderIds(Iterable<String> ids) async {
+    _assertUnlocked();
+    if (ids.isEmpty) return;
+    final existing = await listDeletedFolderIds();
+    var changed = false;
+    for (final id in ids) {
+      if (existing.add(id)) changed = true;
+      if (_foldersById.containsKey(id)) {
+        await deleteFolder(id);
+      }
+    }
+    if (changed) {
+      await _writeSyncTombstones(_metaDeletedFolderIds, existing);
+    }
+  }
+
+  /// 云同步专用：按远端指定 ID 创建或更新非默认保险库，保留原始 ID 以保证多设备一致性
+  Future<VaultSummary> ensureSyncedVault({
+    required String id,
+    required String name,
+    DateTime? createdAt,
+    DateTime? updatedAt,
+  }) async {
+    _assertUnlocked();
+    final trimmed = name.trim().isEmpty ? '已同步保险库' : name.trim();
+    final existingIdx = _vaults.indexWhere((v) => v.id == id);
+    if (existingIdx >= 0) {
+      final existing = _vaults[existingIdx];
+      if (trimmed != existing.name &&
+          (updatedAt == null || updatedAt.isAfter(existing.updatedAt))) {
+        await renameVault(id, trimmed);
+      }
+      return _vaults.firstWhere((v) => v.id == id);
+    }
+    final vaultKey = crypto.generateRandomBytes(32);
+    try {
+      final db = await database.open();
+      final vault = await _insertVault(db, id, trimmed, vaultKey);
+      _vaultKeys[id] = vaultKey;
+      _vaults.add(vault);
+      return vault;
+    } catch (_) {
+      crypto.zeroize(vaultKey);
+      rethrow;
+    }
+  }
+
+  /// 云同步专用：按远端指定 ID 创建或更新文件夹（需先保证所属保险库已存在）
+  Future<VaultFolder?> ensureSyncedFolder({
+    required String id,
+    required String vaultId,
+    required String name,
+    String? parentId,
+  }) async {
+    _assertUnlocked();
+    final vaultKey = _vaultKeys[vaultId];
+    if (vaultKey == null) return null;
+    final trimmed = name.trim().isEmpty ? '未命名文件夹' : name.trim();
+    final existing = _foldersById[id];
+    if (existing != null) {
+      if (existing.name != trimmed) {
+        await renameFolder(id, trimmed);
+      }
+      if (existing.parentId != parentId) {
+        final db = await database.open();
+        await db.update(
+          'folders',
+          {'parent_id': parentId},
+          where: 'id = ?',
+          whereArgs: [id],
+        );
+        _foldersById[id] = VaultFolder(
+          id: existing.id,
+          vaultId: existing.vaultId,
+          parentId: parentId,
+          name: _foldersById[id]?.name ?? trimmed,
+          createdAt: existing.createdAt,
+        );
+      }
+      return _foldersById[id];
+    }
+    final db = await database.open();
+    final folder = await _insertFolder(db, id, vaultId, vaultKey, trimmed, parentId);
+    _foldersById[folder.id] = folder;
+    return folder;
   }
 
   // ==================== 文件夹与标签管理 ====================
@@ -1353,6 +1506,7 @@ class VaultRepository {
     final db = await database.open();
     await db.delete('folders', where: 'id = ?', whereArgs: [folderId]);
     _foldersById.remove(folderId);
+    await _recordSyncTombstone(_metaDeletedFolderIds, folderId);
     // 将属于该文件夹的条目移出文件夹
     final affected =
         _itemsById.values.where((i) => i.folderId == folderId).toList();
@@ -1519,6 +1673,73 @@ class VaultRepository {
         box: box,
         key: attKey,
         aad: _aad('att_blob:$vaultId:$itemId:$attachmentId'),
+      );
+    } finally {
+      crypto.zeroize(attKey);
+    }
+  }
+
+  /// 检查本地 SQLite 是否已缓存指定附件的加密本体
+  Future<bool> hasAttachmentBlob(String attachmentId) async {
+    _assertUnlocked();
+    final db = await database.open();
+    final rows = await db.query(
+      'attachments',
+      columns: ['id'],
+      where: 'id = ?',
+      whereArgs: [attachmentId],
+      limit: 1,
+    );
+    return rows.isNotEmpty;
+  }
+
+  /// 云同步专用：将远端拉取并解密后的附件本体按原 attachmentId 重新使用本地保险库密钥加密落盘
+  Future<void> saveSyncedAttachment({
+    required String vaultId,
+    required String itemId,
+    required AttachmentMeta meta,
+    required Uint8List plaintextBytes,
+  }) async {
+    _assertUnlocked();
+    final vaultKey = _vaultKeys[vaultId];
+    if (vaultKey == null) throw StateError('所属保险库未解锁');
+    if (!_itemsById.containsKey(itemId)) return;
+
+    final attKey = crypto.generateRandomBytes(32);
+    try {
+      final wrappedKey = await crypto.wrapKey(
+        targetKey: attKey,
+        wrappingKey: vaultKey,
+        aad: _aad('att_key:$vaultId:$itemId:${meta.id}'),
+      );
+      final encBlobBox = await crypto.encrypt(
+        plaintext: plaintextBytes,
+        key: attKey,
+        aad: _aad('att_blob:$vaultId:$itemId:${meta.id}'),
+      );
+      final encodedBlob =
+          Uint8List.fromList(utf8.encode(encBlobBox.toEncodedString()));
+      final shaHex = base64Encode(await crypto.sha256(encodedBlob));
+      final encMeta = await crypto.encrypt(
+        plaintext: Uint8List.fromList(utf8.encode(jsonEncode(meta.toJson()))),
+        key: attKey,
+        aad: _aad('att_meta:$vaultId:$itemId:${meta.id}'),
+      );
+      final db = await database.open();
+      await db.insert(
+        'attachments',
+        {
+          'id': meta.id,
+          'vault_id': vaultId,
+          'item_id': itemId,
+          'encrypted_key': wrappedKey.toEncodedString(),
+          'encrypted_meta': encMeta.toEncodedString(),
+          'encrypted_blob': encodedBlob,
+          'ciphertext_sha256': shaHex,
+          'byte_size': plaintextBytes.length,
+          'created_at': meta.createdAt.toUtc().millisecondsSinceEpoch,
+        },
+        conflictAlgorithm: ConflictAlgorithm.replace,
       );
     } finally {
       crypto.zeroize(attKey);

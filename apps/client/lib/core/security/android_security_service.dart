@@ -6,10 +6,14 @@ class AutofillRequestInfo {
   const AutofillRequestInfo({
     required this.packageName,
     required this.webDomain,
+    this.needsUsername = true,
+    this.needsPassword = false,
   });
 
   final String packageName;
   final String webDomain;
+  final bool needsUsername;
+  final bool needsPassword;
 
   bool get isValid => packageName.isNotEmpty || webDomain.isNotEmpty;
 }
@@ -153,6 +157,15 @@ class AndroidSecurityService {
     }
   }
 
+  Future<({bool supported, bool enabled, bool browserTrusted})> getAutofillStatus() async {
+    final raw = await _channel.invokeMapMethod<String, bool>('getAutofillStatus');
+    return (
+      supported: raw?['supported'] == true,
+      enabled: raw?['enabled'] == true,
+      browserTrusted: raw?['browserTrusted'] == true,
+    );
+  }
+
   Future<void> openAutofillSettings() async {
     try {
       await _channel.invokeMethod<void>('openAutofillSettings');
@@ -275,6 +288,8 @@ class AndroidSecurityService {
       final info = AutofillRequestInfo(
         packageName: (raw['packageName'] ?? '').toString().trim(),
         webDomain: (raw['webDomain'] ?? '').toString().trim(),
+        needsUsername: raw['needsUsername'] == true,
+        needsPassword: raw['needsPassword'] == true,
       );
       return info.isValid ? info : null;
     } on MissingPluginException {
@@ -286,12 +301,16 @@ class AndroidSecurityService {
     required String username,
     required String password,
     required String title,
+    String? totpCode,
   }) async {
     try {
       return (await _channel.invokeMethod<bool>('completeAutofill', {
             'username': username,
             'password': password,
             'title': title,
+            'totpCode': ?totpCode,
+            if (totpCode != null && autoClearClipboard)
+              'totpClearAfterMs': defaultClearAfter.inMilliseconds,
           })) ??
           false;
     } on MissingPluginException {

@@ -3,7 +3,6 @@ package com.safecode.safecode
 import android.app.PendingIntent
 import android.app.assist.AssistStructure
 import android.content.Intent
-import android.net.Uri
 import android.os.Build
 import android.os.CancellationSignal
 import android.service.autofill.AutofillService
@@ -11,14 +10,13 @@ import android.service.autofill.Dataset
 import android.service.autofill.FillCallback
 import android.service.autofill.FillRequest
 import android.service.autofill.FillResponse
+import android.service.autofill.InlinePresentation
 import android.service.autofill.SaveCallback
-import android.service.autofill.SaveInfo
 import android.service.autofill.SaveRequest
-import android.text.InputType
-import android.view.View
-import android.view.autofill.AutofillId
 import android.widget.RemoteViews
 import androidx.annotation.RequiresApi
+import androidx.autofill.inline.UiVersions
+import androidx.autofill.inline.v1.InlineSuggestionUi
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
@@ -31,66 +29,6 @@ class SafeCodeAutofillService : AutofillService() {
 
     private companion object {
         val requestId = AtomicInteger()
-
-        val KNOWN_BROWSER_PACKAGES = setOf(
-            "com.android.chrome",
-            "com.chrome.beta",
-            "com.chrome.dev",
-            "com.chrome.canary",
-            "com.microsoft.emmx",
-            "org.mozilla.firefox",
-            "org.mozilla.firefox_beta",
-            "org.mozilla.fenix",
-            "com.brave.browser",
-            "com.opera.browser",
-            "com.opera.mini.native",
-            "com.vivaldi.browser",
-            "com.sec.android.app.sbrowser",
-            "mark.via",
-            "mark.via.gp",
-            "com.quark.browser",
-            "com.UCMobile",
-            "com.android.browser",
-            "com.huawei.browser",
-            "com.hihonor.baidu.browser",
-            "com.heytap.browser",
-            "com.coloros.browser",
-            "com.vivo.browser",
-            "com.kiwibrowser.browser",
-            "com.duckduckgo.mobile.android",
-            "com.yandex.browser",
-            "com.tencent.mtt",
-            "sogou.mobile.explorer",
-        )
-
-        val PASSWORD_KEYWORDS = listOf(
-            "password", "passwd", "pwd", "passcode", "密码", "口令",
-        )
-
-        val USERNAME_KEYWORDS = listOf(
-            "user", "username", "uname", "account", "acct", "phone", "mobile",
-            "tel", "email", "mail", "login", "userid", "passport",
-            "账号", "帐号", "用户名", "手机", "邮箱", "登录",
-        )
-
-        val SEARCH_KEYWORDS = listOf(
-            "search", "query", "keyword", "filter", "搜索", "查找", "筛选",
-        )
-    }
-
-    private data class ParsedForm(
-        val domain: String? = null,
-        val scheme: String? = null,
-        val web: Boolean = false,
-        var usernameId: AutofillId? = null,
-        var passwordId: AutofillId? = null,
-        val editableTextIds: MutableList<AutofillId> = mutableListOf(),
-        var focusedEditableId: AutofillId? = null,
-        var focused: Boolean = false,
-        var focusedField: Boolean = false,
-    ) {
-        val hasExplicitFields get() = usernameId != null || passwordId != null
-        val hasAnyFields get() = hasExplicitFields || focusedEditableId != null
     }
 
     override fun onFillRequest(
@@ -98,56 +36,18 @@ class SafeCodeAutofillService : AutofillService() {
         cancellationSignal: CancellationSignal,
         callback: FillCallback
     ) {
-        val context = request.fillContexts.lastOrNull() ?: run {
-            callback.onSuccess(null)
-            return
-        }
-        val structure = context.structure
-        val caller = structure.activityComponent?.packageName
-        if (caller.isNullOrBlank() || caller == packageName) {
-            callback.onSuccess(null)
-            return
-        }
-
-        val forms = mutableListOf<ParsedForm>()
-        for (i in 0 until structure.windowNodeCount) {
-            val root = ParsedForm()
-            forms.add(root)
-            traverseNode(structure.getWindowNodeAt(i).rootViewNode, root, forms)
-        }
-
-        // 若某表单仅有密码框而无显式用户名框，自动将密码框前的可编辑文本框识别为用户名框
-        for (f in forms) {
-            if (f.passwordId != null && f.usernameId == null && f.editableTextIds.isNotEmpty()) {
-                f.usernameId = f.editableTextIds.last()
-            }
-        }
-
-        val focused = forms.filter { it.focused }
-        val parsed = focused.firstOrNull { it.focusedField && it.hasAnyFields }
-            ?: focused.firstOrNull { it.hasExplicitFields }
-
-        if (parsed == null || !parsed.hasAnyFields) {
+        val structure = request.fillContexts.lastOrNull()?.structure
+        val target = structure?.let { AutofillFormParser.parse(this, it, cancellationSignal) }
+        if (cancellationSignal.isCanceled) return
+        if (target == null) {
             callback.onSuccess(null)
             return
         }
 
-        val isBrowser = caller in KNOWN_BROWSER_PACKAGES || AutofillBrowserTrust.isDefault(this, caller)
-        val safeDomain = parsed.domain?.takeIf {
-            parsed.scheme == "https" && AutofillBrowserTrust.isTrusted(this, caller)
-        }
-        if ((isBrowser || parsed.web || forms.any { it.web }) && safeDomain == null) {
-            callback.onSuccess(null)
-            return
-        }
-
-        val usernameId = parsed.usernameId ?: if (parsed.passwordId == null) parsed.focusedEditableId else null
-        val passwordId = parsed.passwordId
+        val (caller, safeDomain, targets) = target
+        val usernameId = targets.username
+        val passwordId = targets.password
         val ids = listOfNotNull(usernameId, passwordId).distinct()
-        if (ids.isEmpty()) {
-            callback.onSuccess(null)
-            return
-        }
 
         val appLabel = caller.let { pkg ->
             try {
@@ -170,9 +70,9 @@ class SafeCodeAutofillService : AutofillService() {
             passwordId?.let { putExtra("autofill_password_id", it) }
         }
         val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            PendingIntent.FLAG_MUTABLE or PendingIntent.FLAG_ONE_SHOT
+            PendingIntent.FLAG_MUTABLE
         } else {
-            PendingIntent.FLAG_ONE_SHOT
+            0
         }
         val pendingIntent = PendingIntent.getActivity(
             this,
@@ -184,167 +84,36 @@ class SafeCodeAutofillService : AutofillService() {
         // 使用 Dataset 级认证，与 MainActivity 返回的 Dataset 精确匹配，避免 Android 11+ 忽略 FillResponse 级返回
         @Suppress("DEPRECATION")
         val datasetBuilder = Dataset.Builder(presentation)
+        val inline = inlinePresentation(request, pendingIntent)
         for (id in ids) {
-            datasetBuilder.setValue(id, null)
+            @Suppress("DEPRECATION")
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && inline != null) {
+                datasetBuilder.setValue(id, null, null, presentation, inline)
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                datasetBuilder.setValue(id, null, null as java.util.regex.Pattern?, presentation)
+            } else {
+                datasetBuilder.setValue(id, null)
+            }
         }
         datasetBuilder.setAuthentication(pendingIntent.intentSender)
-
-        val responseBuilder = FillResponse.Builder()
-            .addDataset(datasetBuilder.build())
-
-        // 注册 SaveInfo 以支持新账号保存提醒（仅在识别到显式登录字段时注册）
-        if (parsed.hasExplicitFields && !isBrowser) {
-            val saveTypes = when {
-                usernameId != null && passwordId != null ->
-                    SaveInfo.SAVE_DATA_TYPE_USERNAME or SaveInfo.SAVE_DATA_TYPE_PASSWORD
-                passwordId != null -> SaveInfo.SAVE_DATA_TYPE_PASSWORD
-                else -> SaveInfo.SAVE_DATA_TYPE_USERNAME
-            }
-            responseBuilder.setSaveInfo(
-                SaveInfo.Builder(saveTypes, ids.toTypedArray()).build()
-            )
-        }
-
-        callback.onSuccess(responseBuilder.build())
+        callback.onSuccess(FillResponse.Builder().addDataset(datasetBuilder.build()).build())
     }
 
     override fun onSaveRequest(request: SaveRequest, callback: SaveCallback) {
-        // 零知识保护：未解锁状态不直接明文落盘，确认系统回调并提示用户在 SafeCode 内保存
-        callback.onSuccess()
+        callback.onFailure("请在 SafeCode 中保存账号")
     }
 
-    private fun traverseNode(
-        node: AssistStructure.ViewNode,
-        parent: ParsedForm,
-        forms: MutableList<ParsedForm>,
-    ) {
-        val html = node.htmlInfo
-        val tag = html?.tag?.lowercase()
-        val rawDomain = node.webDomain
-        val source = rawDomain?.takeIf { it.isNotBlank() }?.let {
-            Uri.parse(if (it.contains("://")) it else "https://$it")
-        }
-        val ownScheme = when {
-            Build.VERSION.SDK_INT >= Build.VERSION_CODES.P -> node.webScheme
-                ?: source?.scheme?.takeIf { rawDomain?.contains("://") == true }
-            else -> null
-        }?.lowercase()
-        val domain = if (source != null && source.userInfo == null &&
-            source.path.isNullOrEmpty() && source.query == null && source.fragment == null &&
-            (source.port == -1 || source.port in 1..65535)
-        ) {
-            source.host?.lowercase(java.util.Locale.ROOT)
-                ?.takeIf { it.matches(Regex("[a-z0-9.-]+")) && !it.endsWith(".") }
-                ?.let { if (source.port == -1 || source.port == 443) it else "$it:${source.port}" }
-        } else {
-            null
-        }
-        val newOrigin = (source != null && (!parent.web || domain != parent.domain)) ||
-            (ownScheme != null && ownScheme != parent.scheme)
-        val out = if (newOrigin || tag == "form" || tag == "iframe" ||
-            (html != null && !parent.web)
-        ) {
-            ParsedForm(
-                domain = if (source != null || tag == "iframe" || newOrigin) domain else parent.domain,
-                scheme = if (source != null || tag == "iframe" || newOrigin) {
-                    ownScheme ?: parent.scheme.takeIf { tag != "iframe" && domain != null && parent.domain == domain }
-                } else parent.scheme,
-                web = true,
-            ).also(forms::add)
-        } else {
-            parent
-        }
-
-        if (node.isFocused) out.focused = true
-
-        val autofillId = node.autofillId
-        val isEditableNode = autofillId != null &&
-            node.visibility == View.VISIBLE &&
-            node.isEnabled &&
-            (node.autofillType == View.AUTOFILL_TYPE_TEXT ||
-                tag == "input" ||
-                node.inputType != InputType.TYPE_NULL ||
-                node.className?.contains("EditText", ignoreCase = true) == true)
-
-        if (isEditableNode && autofillId != null) {
-            val attributes = html?.attributes.orEmpty().associate {
-                it.first.lowercase() to it.second.orEmpty().lowercase()
-            }
-            val htmlType = attributes["type"].orEmpty()
-            val nonTextHtmlTypes = setOf(
-                "hidden", "submit", "button", "checkbox", "radio", "file",
-                "image", "reset", "range", "color", "date", "time", "search",
-            )
-            if (htmlType !in nonTextHtmlTypes) {
-                val hints = (node.autofillHints.orEmpty().toList() +
-                    attributes["autocomplete"].orEmpty().split(Regex("\\s+")))
-                    .map { it.lowercase() }
-                    .filter { it.isNotBlank() }
-
-                val descriptors = listOfNotNull(
-                    node.idEntry,
-                    node.hint,
-                    node.contentDescription?.toString(),
-                    attributes["id"],
-                    attributes["name"],
-                    attributes["placeholder"],
-                    attributes["aria-label"],
-                ).joinToString(" ").lowercase()
-
-                val inputClass = node.inputType and InputType.TYPE_MASK_CLASS
-                val variation = node.inputType and InputType.TYPE_MASK_VARIATION
-                val isSearchField = SEARCH_KEYWORDS.any(descriptors::contains)
-
-                val isPassword = htmlType == "password" ||
-                    "current-password" in hints ||
-                    View.AUTOFILL_HINT_PASSWORD in hints ||
-                    (inputClass == InputType.TYPE_CLASS_TEXT && variation in listOf(
-                        InputType.TYPE_TEXT_VARIATION_PASSWORD,
-                        InputType.TYPE_TEXT_VARIATION_WEB_PASSWORD,
-                        InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD,
-                    )) ||
-                    (inputClass == InputType.TYPE_CLASS_NUMBER &&
-                        variation == InputType.TYPE_NUMBER_VARIATION_PASSWORD) ||
-                    PASSWORD_KEYWORDS.any(descriptors::contains)
-
-                val isUsername = hints.any {
-                    it in listOf(
-                        "username", "email", "emailaddress", "tel", "phone",
-                        View.AUTOFILL_HINT_USERNAME,
-                        View.AUTOFILL_HINT_EMAIL_ADDRESS,
-                        View.AUTOFILL_HINT_PHONE,
-                    )
-                } ||
-                    htmlType in listOf("email", "tel") ||
-                    (inputClass == InputType.TYPE_CLASS_TEXT && variation in listOf(
-                        InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS,
-                        InputType.TYPE_TEXT_VARIATION_WEB_EMAIL_ADDRESS,
-                    )) ||
-                    inputClass == InputType.TYPE_CLASS_PHONE ||
-                    USERNAME_KEYWORDS.any(descriptors::contains)
-
-                if (hints.none { it in listOf("new-password", "one-time-code") }) {
-                    if (isPassword && (out.passwordId == null || node.isFocused)) {
-                        out.passwordId = autofillId
-                        out.focusedField = out.focusedField || node.isFocused
-                    } else if (!isPassword && isUsername && !isSearchField &&
-                        (out.usernameId == null || node.isFocused)
-                    ) {
-                        out.usernameId = autofillId
-                        out.focusedField = out.focusedField || node.isFocused
-                    } else if (!isPassword && !isSearchField) {
-                        out.editableTextIds.add(autofillId)
-                        if (node.isFocused) {
-                            out.focusedEditableId = autofillId
-                            out.focusedField = true
-                        }
-                    }
-                }
-            }
-        }
-
-        for (i in 0 until node.childCount) {
-            traverseNode(node.getChildAt(i), out, forms)
-        }
+    private fun inlinePresentation(request: FillRequest, action: PendingIntent): InlinePresentation? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return null
+        val inlineRequest = request.inlineSuggestionsRequest ?: return null
+        if (inlineRequest.maxSuggestionCount == 0) return null
+        val spec = inlineRequest.inlinePresentationSpecs.firstOrNull {
+            UiVersions.getVersions(it.style).contains(UiVersions.INLINE_UI_VERSION_1)
+        } ?: return null
+        val content = InlineSuggestionUi.newContentBuilder(action)
+            .setTitle("SafeCode")
+            .setContentDescription("使用 SafeCode 填充")
+            .build()
+        return InlinePresentation(content.slice, spec, Build.VERSION.SDK_INT == Build.VERSION_CODES.R)
     }
 }

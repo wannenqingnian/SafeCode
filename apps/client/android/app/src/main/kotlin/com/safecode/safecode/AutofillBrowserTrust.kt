@@ -38,30 +38,38 @@ internal object AutofillBrowserTrust {
     fun isDefault(context: Context, pkg: String) = defaultBrowser(context) == pkg
 
     fun isTrusted(context: Context, pkg: String): Boolean =
-        Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && isDefault(context, pkg) &&
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && isDefault(context, pkg) &&
             signingIdentity(context, pkg)?.let { it == prefs(context).getString("identity", null) } == true
+
+    fun isDefaultTrusted(context: Context): Boolean =
+        defaultBrowser(context)?.let { isTrusted(context, it) } == true
 
     fun confirm(activity: MainActivity) {
         val pkg = defaultBrowser(activity)
         val identity = pkg?.let { signingIdentity(activity, it) }
         val dialog = AlertDialog.Builder(activity).setTitle("网站自动填充")
-            .setNeutralButton("撤销授权") { _, _ -> prefs(activity).edit().remove("identity").apply() }
+            .setNeutralButton("撤销授权") { _, _ ->
+                prefs(activity).edit().remove("identity").apply()
+            }
             .setNegativeButton("取消", null)
-        if (pkg != null && identity != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+        if (pkg != null && identity != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val pm = activity.packageManager
             val label = try {
                 pm.getApplicationLabel(pm.getApplicationInfo(pkg, 0))
             } catch (_: PackageManager.NameNotFoundException) {
                 pkg
             }
-            dialog.setMessage("允许默认浏览器 $label（$pkg）提供 HTTPS 网站身份并接收匹配的账号密码？仅授权你信任的浏览器。")
+            val status = if (isTrusted(activity, pkg)) "已授权" else "尚未授权"
+            dialog.setMessage("$label（$pkg）$status。授权后，SafeCode 会核对浏览器签名，并在 HTTPS 地址与条目网址匹配时提供填充。")
                 .setPositiveButton("授权") { _, _ ->
                     if (isDefault(activity, pkg) && signingIdentity(activity, pkg) == identity) {
-                        prefs(activity).edit().putString("identity", identity).apply()
+                        prefs(activity).edit()
+                            .putString("identity", identity)
+                            .apply()
                     }
                 }
         } else {
-            dialog.setMessage("请在系统中设置默认浏览器。网站自动填充需要 Android 9 或更新版本。")
+            dialog.setMessage("请在系统中设置默认浏览器。网站自动填充需要 Android 8 或更新版本。")
         }
         dialog.show()
     }
