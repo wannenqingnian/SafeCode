@@ -4,7 +4,7 @@ import { decryptJson, encryptJson, generateSecurePassword } from '../crypto.js';
 import { matchCredentialUrl } from '../domain.js';
 import { sealQuickUnlock, openQuickUnlock } from '../quick_storage.js';
 
-test('Anti-phishing URL matcher blocks HTTP downgrade and matches exact/eTLD+1 domains', () => {
+test('Anti-phishing URL matcher requires the exact HTTPS origin', () => {
   assert.equal(
     matchCredentialUrl('https://github.com/login', 'https://github.com').matched,
     true
@@ -19,8 +19,11 @@ test('Anti-phishing URL matcher blocks HTTP downgrade and matches exact/eTLD+1 d
   );
   assert.equal(
     matchCredentialUrl('https://accounts.google.com', 'https://mail.google.com').matched,
-    true
+    false
   );
+  assert.equal(matchCredentialUrl('https://github.com:8443', 'github.com').matched, false);
+  assert.equal(matchCredentialUrl('https://github.com', 'https://user@github.com').matched, false);
+  assert.equal(matchCredentialUrl('https://github.com:443', 'github.com').matched, true);
 });
 
 test('Web Crypto AES-256-GCM encrypt/decrypt round-trip and wrong-password rejection', async () => {

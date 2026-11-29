@@ -1,9 +1,12 @@
+import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:safecode/core/crypto/crypto_engine.dart';
 import 'package:safecode/core/security/session_quick_unlock.dart';
+import 'package:safecode/core/sync/sync_client.dart';
+import 'package:safecode/core/sync/sync_config_store.dart';
 import 'package:safecode/core/vault/vault_database.dart';
 import 'package:safecode/core/vault/vault_repository.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
@@ -12,6 +15,32 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
   setUp(() => FlutterSecureStorage.setMockInitialValues({}));
+
+  test('Legacy cloud secrets migrate out of SQLite without losing configuration', () async {
+    sqfliteFfiInit();
+    final database = VaultDatabase(
+      customPath: inMemoryDatabasePath,
+      databaseFactoryOverride: databaseFactoryFfi,
+    );
+    addTearDown(database.close);
+    final db = await database.open();
+    const key = 'cloud_sync_config_v1';
+    const config = SyncConfig(
+      provider: CloudSyncProvider.webdav,
+      serverUrl: 'https://example.invalid/dav',
+      password: 'webdav-fixture',
+      accessToken: 'access-fixture',
+      refreshToken: 'refresh-fixture',
+    );
+    await db.insert('local_meta', {'key': key, 'value': jsonEncode(config.toJson())});
+    final store = SyncConfigStore(database);
+    expect((await store.load())?.toJson(), config.toJson());
+    final rows = await db.query('local_meta', where: 'key = ?', whereArgs: [key]);
+    expect(rows.single['value'], 'secure_storage_v1');
+    expect((await SyncConfigStore(database).load())?.toJson(), config.toJson());
+    await store.clear();
+    await expectLater(store.load(), throwsStateError);
+  });
 
   test('The reminder becomes due again without a change to the quick unlock record', () async {
     sqfliteFfiInit();
@@ -59,27 +88,31 @@ void main() {
       await first.configure(
         settings: const ClientSecuritySettings(
           passwordPrefix: true,
-          hello: true,
         ),
         userKey: key,
         password: '🦋bcd-rest-of-fixture',
       );
 
+      const storage = FlutterSecureStorage();
+      const storageKey = 'safecode.quick_unlock.v1';
+      final oldRecord = jsonDecode((await storage.read(key: storageKey))!) as Map;
+      oldRecord['helloKey'] = base64Encode(key);
+      await storage.write(key: storageKey, value: jsonEncode(oldRecord));
+
       final reopened = QuickUnlockStore(crypto);
       await reopened.load('vault-A');
+      expect((await storage.read(key: storageKey))!, isNot(contains('helloKey')));
       expect(reopened.hasPrefix, isTrue);
       expect(await reopened.usePrefix('🦋bcd'), key);
-      expect(await reopened.useVerifiedHello(), key);
 
       final differentVault = QuickUnlockStore(crypto);
       await differentVault.load('vault-B');
       expect(differentVault.hasPrefix, isFalse);
-      expect(await differentVault.useVerifiedHello(), isNull);
     },
   );
 
   test(
-    'Prefix attempt limit survives closing the app and keeps Hello available',
+    'Prefix attempt limit survives closing the app',
     () async {
       final crypto = DartCryptoEngine();
       final key = Uint8List.fromList(List.generate(32, (i) => i));
@@ -88,7 +121,6 @@ void main() {
       await first.configure(
         settings: const ClientSecuritySettings(
           passwordPrefix: true,
-          hello: true,
         ),
         userKey: key,
         password: 'abcd-attempt-fixture',
@@ -103,7 +135,6 @@ void main() {
       await reopened.load('vault-A');
       expect(reopened.hasPrefix, isFalse);
       expect(await reopened.usePrefix('abcd'), isNull);
-      expect(await reopened.useVerifiedHello(), key);
     },
   );
 }

@@ -94,14 +94,23 @@ class _SyncDevicesScreenState extends ConsumerState<SyncDevicesScreen> {
 
   Future<void> _saveConfig() async {
     final cfg = _buildCurrentConfig();
-    await ref.read(appThemeProvider.notifier).setSyncConfig(cfg);
-    if (mounted) {
-      setState(() {
-        _isError = false;
-        _statusMsg = _provider == CloudSyncProvider.none
-            ? '已切换为本地离线模式'
-            : '已保存 ${_provider.displayName} 同步配置';
-      });
+    try {
+      await ref.read(appThemeProvider.notifier).setSyncConfig(cfg);
+      if (mounted) {
+        setState(() {
+          _isError = false;
+          _statusMsg = _provider == CloudSyncProvider.none
+              ? '已切换为本地离线模式'
+              : '已保存 ${_provider.displayName} 同步配置';
+        });
+      }
+    } catch (_) {
+      if (mounted) {
+        setState(() {
+          _isError = true;
+          _statusMsg = '无法将同步配置保存到系统安全存储';
+        });
+      }
     }
   }
 
@@ -213,18 +222,26 @@ class _SyncDevicesScreenState extends ConsumerState<SyncDevicesScreen> {
       accessTokenOverride: '',
       refreshTokenOverride: '',
     );
-    await ref.read(appThemeProvider.notifier).setSyncConfig(updated);
-    if (mounted) {
-      setState(() {
-        _isError = false;
-        _statusMsg = '已退出 ${_provider.displayName} 登录';
-      });
+    try {
+      await ref.read(appThemeProvider.notifier).setSyncConfig(updated);
+      if (mounted) {
+        setState(() {
+          _isError = false;
+          _statusMsg = '已退出 ${_provider.displayName} 登录';
+        });
+      }
+    } catch (_) {
+      if (mounted) {
+        setState(() {
+          _isError = true;
+          _statusMsg = '无法清除系统安全存储中的旧同步凭据';
+        });
+      }
     }
   }
 
   Future<void> _testConnection() async {
     final cfg = _buildCurrentConfig();
-    await ref.read(appThemeProvider.notifier).setSyncConfig(cfg);
     setState(() {
       _busy = true;
       _statusMsg = null;
@@ -343,6 +360,7 @@ class _SyncDevicesScreenState extends ConsumerState<SyncDevicesScreen> {
 
   Future<void> _syncNow({
     String? masterPasswordOverride,
+    String? previousCloudPassword,
     bool forceOverwriteRemote = false,
   }) async {
     final cfg = _buildCurrentConfig();
@@ -354,9 +372,11 @@ class _SyncDevicesScreenState extends ConsumerState<SyncDevicesScreen> {
       _lastFailureKind = null;
     });
     try {
+      await ref.read(appThemeProvider.notifier).setSyncConfig(cfg);
       final report = await ref.read(cloudSyncEngineProvider).syncNow(
             cfg,
             masterPasswordOverride: masterPasswordOverride,
+            previousCloudPassword: previousCloudPassword,
             forceOverwriteRemote: forceOverwriteRemote,
           );
       await ref.read(appThemeProvider.notifier).setSyncConfig(
@@ -400,6 +420,22 @@ class _SyncDevicesScreenState extends ConsumerState<SyncDevicesScreen> {
       }
     } on CloudSyncDecryptException catch (e) {
       if (!mounted) return;
+      if (e.kind == CloudSyncFailureKind.previousCloudPasswordRequired &&
+          previousCloudPassword == null) {
+        setState(() => _busy = false);
+        final old = await _promptSyncMasterPassword(
+          title: '更新云端加密',
+          hint: e.message,
+        );
+        if (old != null && mounted) {
+          await _syncNow(
+            masterPasswordOverride: masterPasswordOverride,
+            previousCloudPassword: old,
+          );
+          return;
+        }
+        if (!mounted) return;
+      }
       if (e.kind == CloudSyncFailureKind.needMasterPasswordForUpload ||
           e.kind == CloudSyncFailureKind.needMasterPasswordForDecrypt) {
         setState(() => _busy = false);
@@ -410,6 +446,7 @@ class _SyncDevicesScreenState extends ConsumerState<SyncDevicesScreen> {
         if (pwd != null && mounted) {
           await _syncNow(
             masterPasswordOverride: pwd,
+            previousCloudPassword: previousCloudPassword,
             forceOverwriteRemote: forceOverwriteRemote,
           );
         } else if (mounted) {
@@ -820,8 +857,9 @@ class _SyncDevicesScreenState extends ConsumerState<SyncDevicesScreen> {
                             if (_lastFailureKind ==
                                     CloudSyncFailureKind.wrongMasterPassword ||
                                 _lastFailureKind ==
-                                    CloudSyncFailureKind
-                                        .needMasterPasswordForDecrypt)
+                                    CloudSyncFailureKind.previousCloudPasswordRequired ||
+                                _lastFailureKind ==
+                                    CloudSyncFailureKind.needMasterPasswordForDecrypt)
                               SizedBox(
                                 height: 42,
                                 child: OutlinedButton.icon(
@@ -834,9 +872,12 @@ class _SyncDevicesScreenState extends ConsumerState<SyncDevicesScreen> {
                                             hint: '请输入创建该云端备份时所用的 SafeCode 主密码：',
                                           );
                                           if (pwd != null && mounted) {
-                                            await _syncNow(
-                                              masterPasswordOverride: pwd,
-                                            );
+                                            if (_lastFailureKind ==
+                                                CloudSyncFailureKind.previousCloudPasswordRequired) {
+                                              await _syncNow(previousCloudPassword: pwd);
+                                            } else {
+                                              await _syncNow(masterPasswordOverride: pwd);
+                                            }
                                           }
                                         },
                                   icon: const Icon(Icons.key_rounded, size: 18),
@@ -849,8 +890,9 @@ class _SyncDevicesScreenState extends ConsumerState<SyncDevicesScreen> {
                                     _lastFailureKind ==
                                         CloudSyncFailureKind.corruptedRemote ||
                                     _lastFailureKind ==
-                                        CloudSyncFailureKind
-                                            .wrongMasterPassword)) ...[
+                                        CloudSyncFailureKind.previousCloudPasswordRequired ||
+                                    _lastFailureKind ==
+                                        CloudSyncFailureKind.wrongMasterPassword)) ...[
                               const SizedBox(height: 8),
                               SizedBox(
                                 height: 42,

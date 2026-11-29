@@ -29,6 +29,7 @@ enum GeneralImportSource {
 
 /// 通用导入导出与本地加密备份服务 (.safecode.bak)
 class GeneralImporterExporter {
+  static const maxEncryptedBackupBytes = VaultRepository.maxEncryptedBackupBytes;
   GeneralImporterExporter({
     required this.repo,
     required this.crypto,
@@ -80,7 +81,11 @@ class GeneralImporterExporter {
         'kdf': kdf.toJson(),
         'box': box.toJson(),
       };
-      return Uint8List.fromList(utf8.encode(jsonEncode(envelope)));
+      final encoded = utf8.encode(jsonEncode(envelope));
+      if (encoded.length > maxEncryptedBackupBytes) {
+        throw const FormatException('备份文件超过 256 MB');
+      }
+      return encoded;
     } finally {
       material.zeroize();
       if (plainBytes != null) crypto.zeroize(plainBytes);
@@ -94,6 +99,9 @@ class GeneralImporterExporter {
     required String targetVaultId,
     bool enforceMinKdfParams = true,
   }) async {
+    if (backupBytes.length > maxEncryptedBackupBytes) {
+      throw const FormatException('备份文件超过 256 MB');
+    }
     final decoded = jsonDecode(utf8.decode(backupBytes));
     if (decoded is! Map<String, dynamic>) {
       throw const FormatException('不是有效的 SafeCode 加密备份文件');

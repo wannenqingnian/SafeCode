@@ -58,7 +58,15 @@ class _ImportExportScreenState extends ConsumerState<ImportExportScreen> {
     try {
       final files = await FilePicker.pickFiles(type: FileType.any);
       if (files.isEmpty || !mounted) return;
-      final bytes = await files.first.readAsBytes();
+      final bytesBuilder = BytesBuilder(copy: false);
+      await for (final chunk in files.first.readAsByteStream()) {
+        if (chunk.length > GeneralImporterExporter.maxEncryptedBackupBytes -
+            bytesBuilder.length) {
+          throw const FormatException('备份文件超过 256 MB');
+        }
+        bytesBuilder.add(chunk);
+      }
+      final bytes = bytesBuilder.takeBytes();
       final envelope = jsonDecode(utf8.decode(bytes)) as Map<String, dynamic>;
       final magic = envelope['magic'];
       if (!mounted) return;

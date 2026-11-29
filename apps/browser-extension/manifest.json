@@ -1,11 +1,13 @@
 {
   "manifest_version": 3,
+  "minimum_chrome_version": "106",
   "name": "SafeCode Password Manager",
   "version": "0.1.0",
-  "description": "零知识端到端加密密码管理器浏览器扩展（支持防钓鱼域名严格匹配、Shadow DOM 安全填充与 WebDAV 同步）",
+  "description": "零知识端到端加密密码管理器浏览器扩展（支持防钓鱼域名严格匹配、网站来源校验与 WebDAV 同步）",
   "permissions": [
     "storage",
     "activeTab",
+    "webNavigation",
     "alarms",
     "clipboardWrite"
   ],
@@ -22,7 +24,7 @@
   },
   "content_scripts": [
     {
-      "matches": ["https://*/*", "http://localhost/*", "http://127.0.0.1/*"],
+      "matches": ["https://*/*"],
       "js": ["content.js"],
       "run_at": "document_idle"
     }

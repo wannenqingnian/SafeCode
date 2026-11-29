@@ -685,6 +685,45 @@ void main() {
       repoB.lock();
       await repoB.unlockWithUserKey(userKeyB);
       expect(await repoB.listPurgedItemIds(), {id});
+
+      const newPassword = 'new-master-password-fixture';
+      final oldRemote = jsonDecode(utf8.decode(cloudBytes!)) as Map<String, dynamic>;
+      final rotateConfig = cfg.copyWith(highestSeenRevision: deleted.newVaultRevision);
+      await expectLater(
+        repoA.changeMasterPassword(
+          currentPassword: sharedMasterPwd,
+          newPassword: newPassword,
+          enforceMinKdfParams: false,
+          rotateCloudPassword: () async {
+            throw const CloudSyncPreconditionFailedException();
+          },
+        ),
+        throwsA(isA<CloudSyncPreconditionFailedException>()),
+      );
+      expect(repoA.sessionMasterPassword, sharedMasterPwd);
+      await repoA.changeMasterPassword(
+        currentPassword: sharedMasterPwd,
+        newPassword: newPassword,
+        enforceMinKdfParams: false,
+        rotateCloudPassword: () => engineA.rotateMasterPassword(
+          rotateConfig, previousPassword: sharedMasterPwd, newPassword: newPassword,
+        ),
+      );
+      final rotated = jsonDecode(utf8.decode(cloudBytes!)) as Map<String, dynamic>;
+      expect(rotated['wrappedSyncKey'], isNot(oldRemote['wrappedSyncKey']));
+      await expectLater(
+        engineB.syncNow(cfg, masterPasswordOverride: sharedMasterPwd),
+        throwsA(isA<CloudSyncDecryptException>().having(
+          (e) => e.kind, 'kind', CloudSyncFailureKind.wrongMasterPassword,
+        )),
+      );
+      await engineB.syncNow(cfg, masterPasswordOverride: newPassword);
+      expect(await repoB.listPurgedItemIds(), {id});
+      await engineA.rotateMasterPassword(
+        rotateConfig, previousPassword: sharedMasterPwd, newPassword: newPassword,
+      );
+      expect(jsonDecode(utf8.decode(cloudBytes!)), rotated);
+
     } finally {
       await server.close(force: true);
       repoA.lock();

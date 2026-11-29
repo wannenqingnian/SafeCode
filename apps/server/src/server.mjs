@@ -48,14 +48,22 @@ export function createSyncServer({ dataFile = null, enrollmentKey = '' } = {}) {
     res.end(body);
   }
 
-  async function readJson(req) {
+  async function readJson(req, maxBytes) {
+    if (Number(req.headers['content-length']) > maxBytes) {
+      throw Object.assign(new Error(), { status: 413 });
+    }
     const chunks = [];
-    for await (const chunk of req) chunks.push(chunk);
+    let size = 0;
+    for await (const chunk of req.iterator({ destroyOnReturn: false })) {
+      size += chunk.length;
+      if (size > maxBytes) throw Object.assign(new Error(), { status: 413 });
+      chunks.push(chunk);
+    }
     const raw = Buffer.concat(chunks).toString('utf8');
     return raw ? JSON.parse(raw) : {};
   }
 
-  return http.createServer(async (req, res) => {
+  return http.createServer({ requestTimeout: 60000, headersTimeout: 10000 }, async (req, res) => {
     try {
       const url = new URL(req.url || '/', 'http://127.0.0.1');
 
@@ -65,7 +73,7 @@ export function createSyncServer({ dataFile = null, enrollmentKey = '' } = {}) {
 
       if (req.method === 'POST' && url.pathname === '/api/v1/auth/register') {
         if (!enrollmentHash) return sendJson(res, 503, { error: 'enrollment_not_configured' });
-        const body = await readJson(req);
+        const body = await readJson(req, 8 * 1024);
         if (typeof body?.authKey !== 'string' || !crypto.timingSafeEqual(
           Buffer.from(digest(body.authKey), 'hex'), Buffer.from(enrollmentHash, 'hex'),
         )) return sendJson(res, 401, { error: 'unauthorized' });
@@ -97,7 +105,7 @@ export function createSyncServer({ dataFile = null, enrollmentKey = '' } = {}) {
       }
 
       if (req.method === 'POST' && url.pathname === '/api/v1/sync/push') {
-        const body = await readJson(req);
+        const body = await readJson(req, 16 * 1024 * 1024);
         const baseRev = Number(body.base_revision ?? 0);
         if (baseRev !== state.revision) {
           return sendJson(res, 409, {
@@ -129,7 +137,12 @@ export function createSyncServer({ dataFile = null, enrollmentKey = '' } = {}) {
 
       sendJson(res, 404, { error: 'not_found' });
     } catch (err) {
-      sendJson(res, 500, { error: String(err) });
+      if (err.status === 413) {
+        res.setHeader('Connection', 'close');
+        return sendJson(res, 413, { error: 'request_too_large' });
+      }
+      if (err instanceof SyntaxError) return sendJson(res, 400, { error: 'invalid_json' });
+      sendJson(res, 500, { error: 'internal_error' });
     }
   });
 }

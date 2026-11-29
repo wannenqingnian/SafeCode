@@ -3,7 +3,6 @@ package com.safecode.safecode
 import android.app.PendingIntent
 import android.app.assist.AssistStructure
 import android.content.Intent
-import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.CancellationSignal
@@ -24,7 +23,7 @@ import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Android 系统级自动填充服务（AutofillService）：
- * 同时支持原生应用、内嵌 WebView 登录页与主流浏览器网站表单自动填充，
+ * 同时支持原生应用、已授权默认浏览器的 HTTPS 网站表单自动填充，
  * 使用 Dataset 级认证以兼容 Android 8~16 单击即填。
  */
 @RequiresApi(Build.VERSION_CODES.O)
@@ -63,8 +62,6 @@ class SafeCodeAutofillService : AutofillService() {
             "com.tencent.mtt",
             "sogou.mobile.explorer",
         )
-
-        val BLOCKED_SCHEMES = setOf("javascript", "file", "data", "about", "content", "blob")
 
         val PASSWORD_KEYWORDS = listOf(
             "password", "passwd", "pwd", "passcode", "密码", "口令",
@@ -107,7 +104,7 @@ class SafeCodeAutofillService : AutofillService() {
         }
         val structure = context.structure
         val caller = structure.activityComponent?.packageName
-        if (caller == packageName) {
+        if (caller.isNullOrBlank() || caller == packageName) {
             callback.onSuccess(null)
             return
         }
@@ -127,27 +124,19 @@ class SafeCodeAutofillService : AutofillService() {
         }
 
         val focused = forms.filter { it.focused }
-        val parsed = focused.firstOrNull { it.focusedField && it.hasExplicitFields }
+        val parsed = focused.firstOrNull { it.focusedField && it.hasAnyFields }
             ?: focused.firstOrNull { it.hasExplicitFields }
-            ?: forms.firstOrNull { it.hasExplicitFields }
-            ?: focused.firstOrNull { it.focusedEditableId != null }
-            ?: forms.firstOrNull { it.focusedEditableId != null }
 
         if (parsed == null || !parsed.hasAnyFields) {
             callback.onSuccess(null)
             return
         }
 
-        val isBrowser = isBrowserApp(caller)
-        // 浏览器必须能解析出合法域名且不能是危险协议；普通应用（含内嵌 WebView）允许按包名或域名填充
-        val safeDomain = if (parsed.domain != null &&
-            (parsed.scheme == null || parsed.scheme !in BLOCKED_SCHEMES)
-        ) {
-            parsed.domain
-        } else {
-            null
+        val isBrowser = caller in KNOWN_BROWSER_PACKAGES || AutofillBrowserTrust.isDefault(this, caller)
+        val safeDomain = parsed.domain?.takeIf {
+            parsed.scheme == "https" && AutofillBrowserTrust.isTrusted(this, caller)
         }
-        if (isBrowser && safeDomain == null) {
+        if ((isBrowser || parsed.web || forms.any { it.web }) && safeDomain == null) {
             callback.onSuccess(null)
             return
         }
@@ -160,7 +149,7 @@ class SafeCodeAutofillService : AutofillService() {
             return
         }
 
-        val appLabel = caller?.let { pkg ->
+        val appLabel = caller.let { pkg ->
             try {
                 val ai = packageManager.getApplicationInfo(pkg, 0)
                 packageManager.getApplicationLabel(ai)?.toString()?.trim()?.ifEmpty { pkg }
@@ -176,7 +165,7 @@ class SafeCodeAutofillService : AutofillService() {
         val authIntent = Intent(this, AutofillAuthenticationActivity::class.java).apply {
             action = MainActivity.ACTION_AUTOFILL
             safeDomain?.let { putExtra("autofill_web_domain", it) }
-            caller?.let { putExtra("autofill_package_name", it) }
+            putExtra("autofill_package_name", caller)
             usernameId?.let { putExtra("autofill_username_id", it) }
             passwordId?.let { putExtra("autofill_password_id", it) }
         }
@@ -224,17 +213,6 @@ class SafeCodeAutofillService : AutofillService() {
         callback.onSuccess()
     }
 
-    @Suppress("DEPRECATION")
-    private fun isBrowserApp(caller: String?): Boolean {
-        if (caller.isNullOrBlank()) return false
-        if (caller in KNOWN_BROWSER_PACKAGES) return true
-        val browserIntent = Intent(Intent.ACTION_VIEW, Uri.parse("https://safecode.invalid"))
-            .addCategory(Intent.CATEGORY_BROWSABLE)
-        val resolved = packageManager.resolveActivity(browserIntent, PackageManager.MATCH_DEFAULT_ONLY)
-            ?.activityInfo?.packageName
-        return resolved == caller
-    }
-
     private fun traverseNode(
         node: AssistStructure.ViewNode,
         parent: ParsedForm,
@@ -247,24 +225,29 @@ class SafeCodeAutofillService : AutofillService() {
             Uri.parse(if (it.contains("://")) it else "https://$it")
         }
         val ownScheme = when {
-            rawDomain?.contains("://") == true -> source?.scheme
             Build.VERSION.SDK_INT >= Build.VERSION_CODES.P -> node.webScheme
+                ?: source?.scheme?.takeIf { rawDomain?.contains("://") == true }
             else -> null
         }?.lowercase()
-        val domain = if (source != null && source.userInfo == null) {
-            source.host?.lowercase()?.takeIf { it.isNotBlank() }
+        val domain = if (source != null && source.userInfo == null &&
+            source.path.isNullOrEmpty() && source.query == null && source.fragment == null &&
+            (source.port == -1 || source.port in 1..65535)
+        ) {
+            source.host?.lowercase(java.util.Locale.ROOT)
+                ?.takeIf { it.matches(Regex("[a-z0-9.-]+")) && !it.endsWith(".") }
+                ?.let { if (source.port == -1 || source.port == 443) it else "$it:${source.port}" }
         } else {
             null
         }
-        val newOrigin = source != null && (!parent.web || domain != parent.domain ||
-            (ownScheme != null && ownScheme != parent.scheme))
+        val newOrigin = (source != null && (!parent.web || domain != parent.domain)) ||
+            (ownScheme != null && ownScheme != parent.scheme)
         val out = if (newOrigin || tag == "form" || tag == "iframe" ||
             (html != null && !parent.web)
         ) {
             ParsedForm(
-                domain = if (source != null) domain else parent.domain,
-                scheme = if (source != null) {
-                    ownScheme ?: parent.scheme.takeIf { parent.domain == domain }
+                domain = if (source != null || tag == "iframe" || newOrigin) domain else parent.domain,
+                scheme = if (source != null || tag == "iframe" || newOrigin) {
+                    ownScheme ?: parent.scheme.takeIf { tag != "iframe" && domain != null && parent.domain == domain }
                 } else parent.scheme,
                 web = true,
             ).also(forms::add)

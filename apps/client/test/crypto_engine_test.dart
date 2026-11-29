@@ -62,6 +62,28 @@ void main() {
       );
     });
 
+    test('Rejects oversized Argon2id parameters before deriving a key', () async {
+      for (final (memory, iterations, lanes) in [
+        (256 * 1024 + 1, 1, 1),
+        (1024, 11, 1),
+        (1024, 1, 9),
+      ]) {
+        await expectLater(
+          engine.deriveMasterKeyMaterial(
+            masterPassword: 'fixture',
+            params: KdfParams(
+              memoryKiB: memory,
+              iterations: iterations,
+              parallelism: lanes,
+              salt: Uint8List(32),
+            ),
+            enforceMinParams: false,
+          ),
+          throwsFormatException,
+        );
+      }
+    });
+
     test('XChaCha20-Poly1305 & AES-256-GCM round-trip, tamper & AAD detection',
         () async {
       final key = engine.generateRandomBytes(32);

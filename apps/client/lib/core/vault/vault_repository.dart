@@ -47,7 +47,10 @@ class VaultRepository {
   static const _metaRecentTemplates = 'recent_templates';
   static const _metaFailedUnlockCount = 'failed_unlock_count';
   static const _metaRecentlyViewedIds = 'recently_viewed_ids';
+  static const maxEncryptedBackupBytes = 256 * 1024 * 1024;
+
   static const _metaWrappedCloudSyncKey = 'wrapped_cloud_sync_key';
+  static const _metaCloudRotationPending = 'cloud_password_rotation_pending';
   static const _metaPasswordReminder = 'password_reminder_at';
   static const _metaWrappedAutoBackupKey = 'wrapped_auto_backup_key';
 
@@ -132,7 +135,8 @@ class VaultRepository {
       limit: 1,
     );
     if (rows.isEmpty) return 'password';
-    return (rows.first['value'] as String?) ?? 'password';
+    final method = rows.first['value'];
+    return method == 'prefix' || method == 'biometric' ? method as String : 'password';
   }
 
   /// 持久化记住用户上次使用的解锁方式
@@ -315,11 +319,15 @@ class VaultRepository {
       final file = File(p.join(backupDir.path, 'auto_backup_$ts.scbak'));
       final temp = File('${file.path}.${_uuid.v4()}.tmp');
       try {
-        await temp.writeAsString(jsonEncode({
+        final encoded = utf8.encode(jsonEncode({
           'magic': 'SAFECODE_AUTOBACKUP_V2',
           'kdf': jsonDecode(meta[_metaKdfParams]!),
           'box': box.toJson(),
-        }), flush: true);
+        }));
+        if (encoded.length > maxEncryptedBackupBytes) {
+          throw const FormatException('备份文件超过 256 MB');
+        }
+        await temp.writeAsBytes(encoded, flush: true);
         await temp.rename(file.path);
       } finally {
         if (await temp.exists()) await temp.delete();
@@ -845,33 +853,40 @@ class VaultRepository {
     );
   }
 
-  /// 修改主密码（仅用新 MEK 重新封装 UserKey，无需重加密全部条目）
-  Future<void> changeMasterPassword({
-    required String currentPassword,
-    required String newPassword,
-    bool enforceMinKdfParams = true,
-  }) async {
-    _assertUnlocked();
-    if (newPassword.length < 8) {
-      throw const SafeCodeCryptoException(
-        CryptoErrorCode.invalidPassword,
-        '新主密码长度不能少于 8 位',
-      );
-    }
+  Future<bool> cloudPasswordRotationPending() async =>
+      (await _readMetaMap(await database.open())).containsKey(_metaCloudRotationPending);
+
+  Future<void> finishCloudPasswordRotation() async {
     final db = await database.open();
-    final meta = await _readMetaMap(db);
-    final oldKdf = KdfParams.fromJson(
-      jsonDecode(meta[_metaKdfParams]!) as Map<String, dynamic>,
+    await db.delete('local_meta', where: 'key = ?', whereArgs: [_metaCloudRotationPending]);
+  }
+
+  Future<void> verifyMasterPassword(String password) async {
+    _assertUnlocked();
+    final meta = await _readMetaMap(await database.open());
+    await _verifyMasterPassword(
+      password,
+      KdfParams.fromJson(jsonDecode(meta[_metaKdfParams]!) as Map<String, dynamic>),
+      meta[_metaWrappedUserKey]!,
+      enforceMinKdfParams: true,
     );
+  }
+
+  Future<void> _verifyMasterPassword(
+    String password,
+    KdfParams kdf,
+    String wrappedUserKey, {
+    required bool enforceMinKdfParams,
+  }) async {
     final oldMaterial = await crypto.deriveMasterKeyMaterial(
-      masterPassword: currentPassword,
-      params: oldKdf,
+      masterPassword: password,
+      params: kdf,
       enforceMinParams: enforceMinKdfParams,
     );
     try {
       // 验证当前密码正确
       final checkKey = await crypto.unwrapKey(
-        wrappedKey: EncryptedBox.fromEncodedString(meta[_metaWrappedUserKey]!),
+        wrappedKey: EncryptedBox.fromEncodedString(wrappedUserKey),
         wrappingKey: oldMaterial.masterEncryptionKey,
         aad: _aad('user_key'),
       );
@@ -884,6 +899,32 @@ class VaultRepository {
     } finally {
       oldMaterial.zeroize();
     }
+  }
+
+  /// 修改主密码（仅用新 MEK 重新封装 UserKey，无需重加密全部条目）
+  Future<void> changeMasterPassword({
+    required String currentPassword,
+    required String newPassword,
+    bool enforceMinKdfParams = true,
+    Future<void> Function()? rotateCloudPassword,
+  }) async {
+    _assertUnlocked();
+    if (newPassword == currentPassword) {
+      throw const FormatException('新主密码应与当前主密码不同');
+    }
+    if (newPassword.length < 8) {
+      throw const SafeCodeCryptoException(
+        CryptoErrorCode.invalidPassword,
+        '新主密码长度不能少于 8 位',
+      );
+    }
+    final db = await database.open();
+    final meta = await _readMetaMap(db);
+    final oldKdf = KdfParams.fromJson(
+      jsonDecode(meta[_metaKdfParams]!) as Map<String, dynamic>,
+    );
+    await _verifyMasterPassword(currentPassword, oldKdf, meta[_metaWrappedUserKey]!,
+        enforceMinKdfParams: enforceMinKdfParams);
 
     final newKdf = KdfParams(
       memoryKiB: oldKdf.memoryKiB,
@@ -904,7 +945,13 @@ class VaultRepository {
       );
       final newAuthCheck = await crypto.sha256(newMaterial.authKey);
 
+      if (rotateCloudPassword != null) await rotateCloudPassword();
+      _assertUnlocked();
       await db.transaction((txn) async {
+        final latest = await _readMetaMap(txn);
+        if (latest[_metaWrappedUserKey] != meta[_metaWrappedUserKey]) {
+          throw StateError('主密码已被其他操作修改，请重试');
+        }
         await _cacheAutoBackupKey(txn, newMaterial.masterEncryptionKey, _userKey!);
         await txn.insert(
           'local_meta',
@@ -936,6 +983,7 @@ class VaultRepository {
     required String recoveryCode,
     required String newMasterPassword,
     bool enforceMinKdfParams = true,
+    bool rotateCloudPasswordAfterRecovery = false,
   }) async {
     if (newMasterPassword.length < 8) {
       throw const SafeCodeCryptoException(
@@ -986,6 +1034,10 @@ class VaultRepository {
       final newAuthCheck = await crypto.sha256(newMaterial.authKey);
 
       await db.transaction((txn) async {
+        if (rotateCloudPasswordAfterRecovery) {
+          await txn.insert('local_meta', {'key': _metaCloudRotationPending, 'value': '1'},
+              conflictAlgorithm: ConflictAlgorithm.replace);
+        }
         await _cacheAutoBackupKey(txn, newMaterial!.masterEncryptionKey, recoveredUserKey!);
         await txn.insert(
           'local_meta',
@@ -1009,6 +1061,7 @@ class VaultRepository {
 
       lock();
       _userKey = Uint8List.fromList(recoveredUserKey);
+      _sessionMasterPassword = newMasterPassword;
       await _loadAllData(db);
     } finally {
       crypto.zeroize(rawRecoveryKey);
@@ -1892,7 +1945,7 @@ class VaultRepository {
     }
   }
 
-  Future<Map<String, String>> _readMetaMap(Database db) async {
+  Future<Map<String, String>> _readMetaMap(DatabaseExecutor db) async {
     final rows = await db.query('local_meta');
     return {
       for (final row in rows) row['key'] as String: row['value'] as String,

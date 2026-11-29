@@ -5,6 +5,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.drawable.Drawable
@@ -31,6 +32,28 @@ import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 
 open class MainActivity : FlutterFragmentActivity() {
+    @Suppress("DEPRECATION")
+    private fun isTrustedApkUpdate(file: File): Boolean = try {
+        val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P)
+            PackageManager.GET_SIGNING_CERTIFICATES else PackageManager.GET_SIGNATURES
+        val installed = packageManager.getPackageInfo(packageName, flags)
+        val candidate = packageManager.getPackageArchiveInfo(file.path, flags)
+        if (candidate == null || candidate.packageName != packageName) {
+            false
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            val current = installed.signingInfo?.apkContentsSigners?.toSet().orEmpty()
+            val next = candidate.signingInfo?.apkContentsSigners?.toSet().orEmpty()
+            candidate.longVersionCode > installed.longVersionCode &&
+                current.isNotEmpty() && current == next
+        } else {
+            val current = installed.signatures?.toSet().orEmpty()
+            val next = candidate.signatures?.toSet().orEmpty()
+            candidate.versionCode > installed.versionCode && current.isNotEmpty() && current == next
+        }
+    } catch (_: Exception) {
+        false
+    }
+
     companion object {
         private const val SECURITY_CHANNEL = "com.safecode.safecode/security"
         internal const val ACTION_AUTOFILL = "com.safecode.safecode.ACTION_AUTOFILL"
@@ -100,8 +123,12 @@ open class MainActivity : FlutterFragmentActivity() {
     @Suppress("DEPRECATION")
     private fun captureAutofillIntent(intent: Intent?) {
         if (this !is AutofillAuthenticationActivity || intent?.action != ACTION_AUTOFILL) return
-        pendingAutofillPackage = intent.getStringExtra("autofill_package_name")
-        pendingAutofillDomain = intent.getStringExtra("autofill_web_domain")
+        clearPendingAutofill()
+        val caller = intent.getStringExtra("autofill_package_name") ?: return
+        val domain = intent.getStringExtra("autofill_web_domain")
+        if (!domain.isNullOrEmpty() && !AutofillBrowserTrust.isTrusted(this, caller)) return
+        pendingAutofillPackage = caller
+        pendingAutofillDomain = domain
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             pendingUsernameId = intent.getParcelableExtra("autofill_username_id", AutofillId::class.java)
             pendingPasswordId = intent.getParcelableExtra("autofill_password_id", AutofillId::class.java)
@@ -169,6 +196,10 @@ open class MainActivity : FlutterFragmentActivity() {
                             onError = { msg -> result.error("BIO_UNLOCK_ERR", msg, null) }
                         )
                     }
+                    "confirmAutofillBrowser" -> {
+                        AutofillBrowserTrust.confirm(this)
+                        result.success(null)
+                    }
                     "openAutofillSettings" -> {
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                             val intent = Intent(Settings.ACTION_REQUEST_SET_AUTOFILL_SERVICE).apply {
@@ -190,9 +221,12 @@ open class MainActivity : FlutterFragmentActivity() {
                     }
                     "installApk" -> {
                         val path = call.argument<String>("path") ?: ""
-                        val apkFile = File(path)
-                        if (path.isEmpty() || !apkFile.exists()) {
-                            result.error("APK_NOT_FOUND", "安装包文件不存在", null)
+                        val apkFile = try { File(path).canonicalFile } catch (_: Exception) { null }
+                        val updates = File(cacheDir, "updates").canonicalFile
+                        if (apkFile == null || apkFile.parentFile?.parentFile != updates ||
+                            !apkFile.name.endsWith(".apk", ignoreCase = true) ||
+                            !apkFile.isFile || !isTrustedApkUpdate(apkFile)) {
+                            result.error("APK_UNTRUSTED", "安装包签名、应用标识或版本不符合更新要求", null)
                             return@setMethodCallHandler
                         }
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
@@ -324,6 +358,14 @@ open class MainActivity : FlutterFragmentActivity() {
                         }
                     }
                     "completeAutofill" -> {
+                        if (!pendingAutofillDomain.isNullOrEmpty() &&
+                            pendingAutofillPackage?.let { AutofillBrowserTrust.isTrusted(this, it) } != true) {
+                            clearPendingAutofill()
+                            setResult(Activity.RESULT_CANCELED)
+                            result.success(false)
+                            finish()
+                            return@setMethodCallHandler
+                        }
                         val username = call.argument<String>("username") ?: ""
                         val password = call.argument<String>("password") ?: ""
                         val title = call.argument<String>("title") ?: "SafeCode"
@@ -340,13 +382,8 @@ open class MainActivity : FlutterFragmentActivity() {
                             val datasetBuilder = Dataset.Builder(presentation)
                             var filledAny = false
                             pendingUsernameId?.let { id ->
-                                val value = when {
-                                    username.isNotEmpty() -> username
-                                    pendingPasswordId == null && password.isNotEmpty() -> password
-                                    else -> ""
-                                }
-                                if (value.isNotEmpty()) {
-                                    datasetBuilder.setValue(id, AutofillValue.forText(value))
+                                if (username.isNotEmpty()) {
+                                    datasetBuilder.setValue(id, AutofillValue.forText(username))
                                     filledAny = true
                                 }
                             }

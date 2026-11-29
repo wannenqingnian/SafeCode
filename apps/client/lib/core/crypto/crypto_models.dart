@@ -78,11 +78,15 @@ class KdfParams {
         '不支持的 KDF 算法: $algo',
       );
     }
+    final encodedSalt = json['salt'] as String;
+    if (encodedSalt.length > 88) {
+      throw const FormatException('Argon2id 盐长度超出支持范围');
+    }
     return KdfParams(
       memoryKiB: json['memoryKiB'] as int,
       iterations: json['iterations'] as int,
       parallelism: json['parallelism'] as int,
-      salt: Uint8List.fromList(base64Decode(json['salt'] as String)),
+      salt: Uint8List.fromList(base64Decode(encodedSalt)),
     );
   }
 }

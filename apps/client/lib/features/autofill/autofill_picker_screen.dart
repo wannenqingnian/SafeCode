@@ -23,7 +23,7 @@ class AutofillPickerScreen extends ConsumerStatefulWidget {
 class _AutofillPickerScreenState extends ConsumerState<AutofillPickerScreen> {
   static const _uuid = Uuid();
   String _query = '';
-  bool _bindAppOnFill = true;
+  bool _bindAppOnFill = false;
   bool _showAllEntries = false;
 
   @override
@@ -39,13 +39,12 @@ class _AutofillPickerScreenState extends ConsumerState<AutofillPickerScreen> {
     }
   }
 
-  static String _stripWww(String host) =>
-      host.toLowerCase().replaceFirst(RegExp(r'^www\.'), '');
-
   bool _matchesRequest(VaultItem item) {
     final pkg = widget.request.packageName.trim().toLowerCase();
     final domain = widget.request.webDomain.trim().toLowerCase();
     if (domain.isNotEmpty) {
+      final target = Uri.tryParse('https://$domain');
+      if (target == null) return false;
       return item.payload.urls.any((value) {
         final url = value.trim();
         if (url.isEmpty) return false;
@@ -53,8 +52,8 @@ class _AutofillPickerScreenState extends ConsumerState<AutofillPickerScreen> {
         return uri != null &&
             uri.scheme == 'https' &&
             uri.userInfo.isEmpty &&
-            uri.port == 443 &&
-            _stripWww(uri.host) == _stripWww(domain);
+            uri.port == target.port &&
+            uri.host.toLowerCase() == target.host.toLowerCase();
       });
     }
     if (pkg.isEmpty) return false;
@@ -97,49 +96,33 @@ class _AutofillPickerScreenState extends ConsumerState<AutofillPickerScreen> {
     final domain = widget.request.webDomain.trim().toLowerCase();
     final isWebsite = domain.isNotEmpty;
 
-    // 若用户从“全部条目”中手动选择了未绑定的条目，且开启自动绑定，则自动写入应用包名或网址便于下次按包名/域名直接命中
-    if (!alreadyMatched && _bindAppOnFill) {
-      if (isWebsite) {
-        final normalizedUrl = 'https://$domain';
-        final hasUrl = item.payload.urls.any((u) {
-          final uri = Uri.tryParse(u.contains('://') ? u : 'https://$u');
-          return uri != null && _stripWww(uri.host) == _stripWww(domain);
-        });
-        if (!hasUrl) {
-          await ref.read(vaultSessionProvider.notifier).updateItem(
-                item.copyWith(
-                  payload: item.payload.copyWith(
-                    urls: [...item.payload.urls, normalizedUrl],
-                  ),
-                ),
-              );
-        }
-      } else if (pkg.isNotEmpty) {
-        final appInfo = security.findCachedApp(pkg);
-        final display = appInfo?.displayValue ?? pkg;
-        final hasApp = item.payload.customFields.any(
-          (cf) =>
-              cf.fieldType == 'app' &&
-              InstalledAppInfo.extractPackageName(cf.value).toLowerCase() ==
-                  pkg.toLowerCase(),
-        );
-        if (!hasApp) {
-          final updatedFields = [
+    if (isWebsite && !_matchesRequest(item)) return;
+    if (!isWebsite) {
+      final allowed = await showDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: const Text('确认填充应用账号'),
+          content: Text('向应用 $pkg 填充「${item.payload.title}」的凭据？'),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('取消')),
+            FilledButton(onPressed: () => Navigator.pop(context, true), child: const Text('填充')),
+          ],
+        ),
+      );
+      if (allowed != true || !mounted) return;
+      if (!alreadyMatched && _bindAppOnFill && pkg.isNotEmpty) {
+        await ref.read(vaultSessionProvider.notifier).updateItem(
+          item.copyWith(payload: item.payload.copyWith(customFields: [
             ...item.payload.customFields,
             CustomField(
               id: _uuid.v4(),
               label: '应用程序',
-              value: display,
+              value: security.findCachedApp(pkg)?.displayValue ?? pkg,
               isProtected: false,
               fieldType: 'app',
             ),
-          ];
-          await ref.read(vaultSessionProvider.notifier).updateItem(
-                item.copyWith(
-                  payload: item.payload.copyWith(customFields: updatedFields),
-                ),
-              );
-        }
+          ])),
+        );
       }
     }
 
@@ -173,7 +156,7 @@ class _AutofillPickerScreenState extends ConsumerState<AutofillPickerScreen> {
     final activeItems = ref
         .watch(vaultSessionProvider)
         .items
-        .where((i) => !i.isDeleted)
+        .where((i) => !i.isDeleted && !i.payload.isArchived)
         .toList();
     final items = activeItems.where((i) => i.payload.allowAutofill).toList();
     final disabledCount = activeItems.length - items.length;
@@ -189,7 +172,7 @@ class _AutofillPickerScreenState extends ConsumerState<AutofillPickerScreen> {
     final filtered = items.where((i) => _matchesSearch(i, q)).toList();
 
     final matched = filtered.where(_matchesRequest).toList();
-    final others = (!_showAllEntries && q.isEmpty)
+    final others = (isWebsite || (!_showAllEntries && q.isEmpty))
         ? const <VaultItem>[]
         : filtered.where((i) => !_matchesRequest(i)).toList();
 
@@ -354,18 +337,16 @@ class _AutofillPickerScreenState extends ConsumerState<AutofillPickerScreen> {
                               ),
                             ),
                           ),
-                        if ((isWebsite || pkg.isNotEmpty) &&
+                        if (!isWebsite && pkg.isNotEmpty &&
                             _showAllEntries &&
                             others.isNotEmpty)
                           CheckboxListTile(
                             dense: true,
                             value: _bindAppOnFill,
                             onChanged: (v) =>
-                                setState(() => _bindAppOnFill = v ?? true),
+                                setState(() => _bindAppOnFill = v ?? false),
                             title: Text(
-                              isWebsite
-                                  ? '填充后自动将此网站域名绑定到所选条目'
-                                  : '填充后自动将此应用包名绑定到所选条目',
+                              '填充后将此应用包名绑定到所选条目',
                               style: theme.textTheme.bodySmall,
                             ),
                           ),
@@ -420,7 +401,7 @@ class _AutofillPickerScreenState extends ConsumerState<AutofillPickerScreen> {
                                             theme.colorScheme.onSurfaceVariant,
                                       ),
                                     ),
-                                    if (!_showAllEntries && items.isNotEmpty) ...[
+                                    if (!isWebsite && !_showAllEntries && items.isNotEmpty) ...[
                                       const SizedBox(height: 16),
                                       Center(
                                         child: FilledButton.tonalIcon(
@@ -520,7 +501,7 @@ class _AutofillPickerScreenState extends ConsumerState<AutofillPickerScreen> {
                                           ),
                                         ),
                                     ],
-                                    if (!_showAllEntries &&
+                                    if (!isWebsite && !_showAllEntries &&
                                         q.isEmpty &&
                                         items.length > matched.length)
                                       Padding(

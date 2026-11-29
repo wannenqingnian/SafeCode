@@ -130,6 +130,13 @@ class DartCryptoEngine implements CryptoEngine {
     String accountId = '',
     bool enforceMinParams = true,
   }) async {
+    if (params.memoryKiB > 256 * 1024 ||
+        params.iterations < 1 || params.iterations > 10 ||
+        params.parallelism < 1 || params.parallelism > 8 ||
+        params.memoryKiB < 8 * params.parallelism ||
+        params.salt.length < 8 || params.salt.length > 64) {
+      throw const FormatException('Argon2id 参数超出支持范围');
+    }
     if (enforceMinParams &&
         (params.memoryKiB < KdfParams.minProductionMemoryKiB ||
             params.iterations < KdfParams.minProductionIterations ||

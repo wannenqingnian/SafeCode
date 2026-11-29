@@ -29,6 +29,7 @@ class VaultDatabase {
         version: schemaVersion,
         onConfigure: (db) async {
           await db.execute('PRAGMA foreign_keys = ON;');
+          await db.execute('PRAGMA secure_delete = ON;');
         },
         onCreate: (db, version) async {
           await _createSchemaV3(db);
@@ -48,7 +49,6 @@ class VaultDatabase {
           }
           if (oldVersion < 4) {
             await _createPurgedItems(db);
-            await db.execute('PRAGMA secure_delete = ON;');
             await db.delete('local_meta', where: 'key = ?', whereArgs: ['pin_wrapped_user_key']);
             await db.update('local_meta', {'value': 'password'},
                 where: 'key = ? AND value = ?', whereArgs: ['preferred_unlock_method', 'pin']);

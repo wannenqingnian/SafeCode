@@ -18,6 +18,7 @@ import '../security/security_center_service.dart';
 import '../security/session_quick_unlock.dart';
 import '../sync/cloud_sync_engine.dart';
 import '../sync/sync_client.dart';
+import '../sync/sync_config_store.dart';
 import '../vault/vault_database.dart';
 import '../vault/vault_models.dart';
 import '../vault/vault_repository.dart';
@@ -177,18 +178,12 @@ class VaultSessionNotifier extends StateNotifier<VaultSessionState> {
 
   bool get canUseQuickPrefix =>
       !_windowsSessionLocked && _clientSecurity.passwordPrefix && _quickUnlock.hasPrefix;
-  bool get canUseWindowsHello =>
-      isWindows && !_windowsSessionLocked && _clientSecurity.hello && _quickUnlock.hasHello;
-
   String? get automaticAuthentication {
     if (!_automaticAuthPending || _windowsSessionLocked || state.status != VaultAuthStatus.locked) {
       return null;
     }
     if (state.preferredUnlockMethod == 'biometric' && state.biometricEnrolled) {
       return 'biometric';
-    }
-    if (state.preferredUnlockMethod == 'hello' && canUseWindowsHello && _clientSecurity.autoHello) {
-      return 'hello';
     }
     return null;
   }
@@ -344,6 +339,11 @@ class VaultSessionNotifier extends StateNotifier<VaultSessionState> {
     _backgroundedAt = null;
     await _security.clearBiometric();
     await _repo.eraseAllLocalData();
+    try {
+      await SyncConfigStore(_repo.database).clear();
+    } catch (_) {
+      // The vault and its configuration marker have already been erased.
+    }
     state = VaultSessionState(
       status: VaultAuthStatus.uninitialized,
       biometricAvailable: state.biometricAvailable,
@@ -373,9 +373,7 @@ class VaultSessionNotifier extends StateNotifier<VaultSessionState> {
   }
 
   void updateClientSecurity(ClientSecuritySettings settings) {
-    final helloChanged = _clientSecurity.hello != settings.hello;
     _clientSecurity = settings;
-    if (helloChanged) _lockGeneration++;
     _refreshUnlockOptions();
   }
 
@@ -384,12 +382,8 @@ class VaultSessionNotifier extends StateNotifier<VaultSessionState> {
         (_repo.sessionMasterPassword?.runes.length ?? 0) < 8) {
       throw StateError('请先用至少八个字符的完整主密码解锁，再启用快捷解锁。');
     }
-    if (settings.hello != _clientSecurity.hello ||
-        settings.passwordPrefix != _clientSecurity.passwordPrefix) {
+    if (settings.passwordPrefix != _clientSecurity.passwordPrefix) {
       await _saveQuickUnlock(settings, _repo.sessionMasterPassword);
-      if (settings.hello && !_clientSecurity.hello) {
-        await setPreferredUnlockMethod('hello');
-      }
     }
   }
 
@@ -397,7 +391,7 @@ class VaultSessionNotifier extends StateNotifier<VaultSessionState> {
     _automaticAuthPending = false;
     try {
       await _repo.updatePasswordReminder();
-      if (_clientSecurity.passwordPrefix || (isWindows && _clientSecurity.hello)) {
+      if (_clientSecurity.passwordPrefix) {
         await _saveQuickUnlock(_clientSecurity, password);
       }
     } catch (_) {
@@ -407,14 +401,14 @@ class VaultSessionNotifier extends StateNotifier<VaultSessionState> {
 
   Future<void> _saveQuickUnlock(ClientSecuritySettings settings, String? password) async {
     await _quickUnlock.load(await _repo.quickUnlockIdentity());
-    if (!settings.passwordPrefix && !(isWindows && settings.hello)) {
+    if (!settings.passwordPrefix) {
       await _quickUnlock.clear();
       return;
     }
     final key = _repo.exportCurrentUserKeyCopy();
     try {
       await _quickUnlock.configure(
-        settings: isWindows ? settings : settings.copyWith(hello: false),
+        settings: settings,
         userKey: key,
         password: password,
       );
@@ -433,7 +427,7 @@ class VaultSessionNotifier extends StateNotifier<VaultSessionState> {
 
   Future<bool> takePasswordReminder() async {
     if (state.status != VaultAuthStatus.unlocked ||
-        !const ['prefix', 'hello', 'biometric'].contains(state.preferredUnlockMethod)) {
+        !const ['prefix', 'biometric'].contains(state.preferredUnlockMethod)) {
       return false;
     }
     return _repo.updatePasswordReminder(dueAfterDays: _clientSecurity.reverifyDays);
@@ -464,9 +458,11 @@ class VaultSessionNotifier extends StateNotifier<VaultSessionState> {
   Future<void> changeMasterPassword({
     required String currentPassword,
     required String newPassword,
+    required Future<void> Function() rotateCloudPassword,
   }) async {
     await _repo.changeMasterPassword(
       currentPassword: currentPassword, newPassword: newPassword,
+      rotateCloudPassword: rotateCloudPassword,
     );
     _lockGeneration++;
     await _recordFullPassword(newPassword);
@@ -494,26 +490,6 @@ class VaultSessionNotifier extends StateNotifier<VaultSessionState> {
       if (mounted) state = state.copyWith(errorMessage: '系统安全存储不可用，请使用完整主密码');
       return false;
     }
-  }
-
-  Future<bool> unlockWithWindowsHello() async {
-    if (state.status != VaultAuthStatus.locked || !canUseWindowsHello) return false;
-    _automaticAuthPending = false;
-    final generation = _lockGeneration;
-    try {
-      if (await WindowsSecurity.verifyHello() &&
-          mounted && generation == _lockGeneration &&
-          canUseWindowsHello && state.status == VaultAuthStatus.locked) {
-        final key = await _quickUnlock.useVerifiedHello();
-        if (key != null) return await _unlockWithQuickKey(key, generation, 'hello');
-      }
-    } catch (_) {
-      // A canceled system prompt or unavailable secure store falls back to password.
-    }
-    if (mounted && generation == _lockGeneration) {
-      state = state.copyWith(errorMessage: 'Windows Hello 未完成，请重试或使用主密码');
-    }
-    return false;
   }
 
   bool _unlockWasInterrupted(int generation) {
@@ -564,13 +540,15 @@ class VaultSessionNotifier extends StateNotifier<VaultSessionState> {
 
   Future<bool> recoverWithRecoveryKey(
     String recoveryCode,
-    String newPassword,
-  ) async {
+    String newPassword, {
+    required bool rotateCloudPasswordAfterRecovery,
+  }) async {
     state = state.copyWith(clearError: true);
     try {
       await _repo.recoverWithRecoveryKey(
         recoveryCode: recoveryCode,
         newMasterPassword: newPassword,
+        rotateCloudPasswordAfterRecovery: rotateCloudPasswordAfterRecovery,
       );
       await _security.clearBiometric();
       _lockGeneration++;
@@ -892,31 +870,25 @@ class AppThemeState {
 
 class AppThemeNotifier extends StateNotifier<AppThemeState> {
   AppThemeNotifier(this._security, this._db) : super(const AppThemeState()) {
-    _loadPersistedSettings();
+    _settingsLoaded = _loadPersistedSettings();
   }
 
   final AndroidSecurityService _security;
   final VaultDatabase _db;
-  static const _syncConfigMetaKey = 'cloud_sync_config_v1';
+  late final Future<void> _settingsLoaded;
+  Future<void> _syncWrite = Future.value();
   static const _prefsMetaKey = 'app_preferences_v1';
 
   Future<void> _loadPersistedSettings() async {
     try {
       final db = await _db.open();
-      final syncRows = await db.query(
-        'local_meta',
-        where: 'key = ?',
-        whereArgs: [_syncConfigMetaKey],
-        limit: 1,
-      );
       SyncConfig? loadedSync;
-      if (syncRows.isNotEmpty) {
-        final raw = syncRows.first['value'] as String?;
-        if (raw != null && raw.isNotEmpty) {
-          loadedSync =
-              SyncConfig.fromJson(jsonDecode(raw) as Map<String, dynamic>);
-        }
+      try {
+        loadedSync = await SyncConfigStore(_db).load();
+      } catch (_) {
+        // Leave legacy data in place if migration cannot reach secure storage.
       }
+      if (!mounted) return;
       final prefRows = await db.query(
         'local_meta',
         where: 'key = ?',
@@ -1120,18 +1092,20 @@ class AppThemeNotifier extends StateNotifier<AppThemeState> {
     _savePrefs();
   }
 
-  Future<void> setSyncConfig(SyncConfig config) async {
-    state = state.copyWith(syncConfig: config);
-    try {
-      final db = await _db.open();
-      await db.insert(
-        'local_meta',
-        {'key': _syncConfigMetaKey, 'value': jsonEncode(config.toJson())},
-        conflictAlgorithm: ConflictAlgorithm.replace,
-      );
-    } catch (_) {
-      // ignore in memory-only test
-    }
+  Future<void> setSyncConfig(SyncConfig config) {
+    final write = _syncWrite.then((_) async {
+      await _settingsLoaded;
+      await SyncConfigStore(_db).save(config);
+      if (mounted) state = state.copyWith(syncConfig: config);
+    });
+    _syncWrite = write.catchError((Object _, StackTrace _) {});
+    return write;
+  }
+
+  Future<SyncConfig> loadSyncConfig() async {
+    await _settingsLoaded;
+    await _syncWrite;
+    return await SyncConfigStore(_db).load() ?? const SyncConfig();
   }
 
   Future<void> setScreenSecure(bool enabled) async {

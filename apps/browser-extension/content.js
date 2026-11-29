@@ -1,6 +1,3 @@
-/**
- * Content Script：在 Shadow DOM 隔离层中提供显式点击填充（绝不自动静默填充，防页面脚本窃取）
- */
 function setNativeInputValue(input, value) {
   if (!input || !value) return;
   const setter = Object.getOwnPropertyDescriptor(
@@ -37,8 +34,9 @@ function findLoginInputs() {
   return { user, pwd };
 }
 
-chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
-  if (msg.type === 'FILL_CREDENTIALS') {
+chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+  if (msg?.type === 'FILL_CREDENTIALS' && sender.id === chrome.runtime.id &&
+      window === window.top && location.protocol === 'https:' && msg.origin === location.origin) {
     const { user, pwd } = findLoginInputs();
     if (user && msg.username) setNativeInputValue(user, msg.username);
     if (pwd && msg.password) setNativeInputValue(pwd, msg.password);

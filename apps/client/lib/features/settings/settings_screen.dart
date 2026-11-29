@@ -13,10 +13,6 @@ import '../import_export/import_export_screen.dart';
 import '../sync/sync_devices_screen.dart';
 import '../vault/vault_manage_screen.dart';
 
-final _windowsHelloAvailable = FutureProvider.autoDispose<bool>(
-  (ref) => WindowsSecurity.helloAvailable(),
-);
-
 class SettingsScreen extends ConsumerWidget {
   const SettingsScreen({super.key});
 
@@ -96,10 +92,22 @@ class SettingsScreen extends ConsumerWidget {
     );
     if (ok == true && context.mounted) {
       try {
+        final currentPassword = oldCtrl.text;
+        final newPassword = newCtrl.text;
+        final theme = ref.read(appThemeProvider.notifier);
+        final cloud = ref.read(cloudSyncEngineProvider);
         await ref.read(vaultSessionProvider.notifier).changeMasterPassword(
-              currentPassword: oldCtrl.text,
-              newPassword: newCtrl.text,
-            );
+          currentPassword: currentPassword,
+          newPassword: newPassword,
+          rotateCloudPassword: () async {
+            final config = await theme.loadSyncConfig();
+            if (config.provider != CloudSyncProvider.none) {
+              await cloud.rotateMasterPassword(
+                config, previousPassword: currentPassword, newPassword: newPassword,
+              );
+            }
+          },
+        );
         if (context.mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
             const SnackBar(content: Text('主密码已更新')),
@@ -314,7 +322,6 @@ class SettingsScreen extends ConsumerWidget {
     final sessionNotifier = ref.read(vaultSessionProvider.notifier);
     final windows = VaultSessionNotifier.isWindows;
     final security = themeState.clientSecurity;
-    final helloAvailable = windows && (ref.watch(_windowsHelloAvailable).valueOrNull ?? false);
 
     return Scaffold(
       appBar: AppBar(title: const Text('设置')),
@@ -416,37 +423,22 @@ class SettingsScreen extends ConsumerWidget {
                   },
                 ),
               ),
-              if (windows) ...[
-                SwitchListTile(
-                  secondary: const Icon(Icons.fingerprint_rounded),
-                  title: const Text('使用 Windows Hello 解锁'),
-                  subtitle: !helloAvailable
-                      ? const Text('需要 Windows 11，并在系统登录选项中设置 Windows Hello')
-                      : const Text('使用 Windows 登录验证解锁保险库'),
-                  value: security.hello,
-                  onChanged: !helloAvailable && !security.hello ? null : (v) {
-                    _saveUnlockOptions(context, ref, security.copyWith(hello: v));
-                  },
+              if (windows)
+                const ListTile(
+                  leading: Icon(Icons.fingerprint_rounded),
+                  title: Text('Windows Hello 暂停使用'),
+                  subtitle: Text('请使用主密码或已启用的快捷解锁。'),
                 ),
-                SwitchListTile(
-                  title: const Text('自动启动 Windows Hello'),
-                  value: security.autoHello,
-                  onChanged: !security.hello || !helloAvailable ? null : (v) {
-                    themeNotifier.setClientSecurity(security.copyWith(autoHello: v));
-                  },
-                ),
-              ],
               ListTile(
                 leading: const Icon(Icons.event_repeat_outlined),
                 title: const Text('主密码提醒间隔'),
-                subtitle: const Text('快捷解锁、指纹或 Windows Hello 解锁后仅提醒'),
+                subtitle: const Text('快捷解锁或指纹解锁后仅提醒'),
                 trailing: DropdownButton<int>(
                   value: security.reverifyDays,
                   items: ClientSecuritySettings.intervals
                       .map((days) => DropdownMenuItem(value: days, child: Text('$days 天')))
                       .toList(),
-                  onChanged: !security.passwordPrefix && !session.biometricEnrolled &&
-                      !(windows && security.hello) ? null : (v) {
+                  onChanged: !security.passwordPrefix && !session.biometricEnrolled ? null : (v) {
                     if (v != null) themeNotifier.setClientSecurity(security.copyWith(reverifyDays: v));
                   },
                 ),
@@ -628,6 +620,12 @@ class SettingsScreen extends ConsumerWidget {
                 onTap: () =>
                     ref.read(androidSecurityProvider).openAutofillSettings(),
               ),
+              if (Platform.isAndroid)
+                ListTile(
+                  leading: const Icon(Icons.verified_user_outlined),
+                  title: const Text('授权默认浏览器填充网站账号'),
+                  onTap: () => ref.read(androidSecurityProvider).confirmAutofillBrowser(),
+                ),
               SwitchListTile(
                 secondary: const Icon(Icons.pin_outlined),
                 title: const Text('填充后自动复制动态口令'),
@@ -997,7 +995,7 @@ class SettingsScreen extends ConsumerWidget {
             await ref.read(androidSecurityProvider).openExternalUrl(url);
         if (opened) return;
       } else if (Platform.isWindows) {
-        await Process.start('cmd', ['/c', 'start', '', url]);
+        await Process.start('explorer.exe', [url]);
         return;
       } else if (Platform.isMacOS) {
         await Process.start('open', [url]);
@@ -1012,27 +1010,6 @@ class SettingsScreen extends ConsumerWidget {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('未能唤起系统浏览器，已复制下载链接')),
       );
-    }
-  }
-
-  Future<void> _openLocalInstaller(BuildContext context, File file) async {
-    try {
-      if (Platform.isWindows) {
-        await Process.start('cmd', ['/c', 'start', '', file.path]);
-        return;
-      } else if (Platform.isMacOS) {
-        await Process.start('open', [file.path]);
-        return;
-      } else if (Platform.isLinux) {
-        await Process.start('xdg-open', [file.path]);
-        return;
-      }
-    } catch (e) {
-      if (context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('打开安装包失败：$e')),
-        );
-      }
     }
   }
 
@@ -1169,30 +1146,11 @@ class SettingsScreen extends ConsumerWidget {
         context: context,
         builder: (ctx) => AlertDialog(
           title: const Text('下载失败'),
-          content: Text('安装包下载失败：$error\n您也可以复制链接后使用浏览器下载。'),
+          content: Text('安装包下载失败：$error'),
           actions: [
             TextButton(
               onPressed: () => Navigator.of(ctx).pop(),
               child: const Text('关闭'),
-            ),
-            TextButton(
-              onPressed: () async {
-                await Clipboard.setData(ClipboardData(text: asset.downloadUrl));
-                if (ctx.mounted) {
-                  Navigator.of(ctx).pop();
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(content: Text('已复制下载链接')),
-                  );
-                }
-              },
-              child: const Text('复制链接'),
-            ),
-            FilledButton(
-              onPressed: () {
-                Navigator.of(ctx).pop();
-                _openExternalUrl(context, ref, asset.downloadUrl);
-              },
-              child: const Text('浏览器下载'),
             ),
           ],
         ),
@@ -1223,17 +1181,14 @@ class SettingsScreen extends ConsumerWidget {
               },
               child: const Text('打开所在文件夹'),
             ),
-          FilledButton(
-            onPressed: () {
-              Navigator.of(ctx).pop();
-              if (Platform.isAndroid) {
+          if (Platform.isAndroid)
+            FilledButton(
+              onPressed: () {
+                Navigator.of(ctx).pop();
                 _installAndroidApk(context, ref, file);
-              } else {
-                _openLocalInstaller(context, file);
-              }
-            },
-            child: Text(Platform.isAndroid ? '立即安装' : '立即打开安装'),
-          ),
+              },
+              child: const Text('立即安装'),
+            ),
         ],
       ),
     );

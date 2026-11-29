@@ -12,7 +12,10 @@ on:
         default: 'v0.1.0'
 
 permissions:
-  contents: write
+  contents: read
+
+env:
+  RELEASE_VERSION: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
 
 jobs:
   build-android:
@@ -20,6 +23,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ env.RELEASE_VERSION }}
 
       - uses: actions/setup-java@v4
         with:
@@ -40,15 +45,25 @@ jobs:
 
       - name: Build Android arm64-v8a Release APK
         working-directory: apps/client
-        run: flutter build apk --release --target-platform android-arm64 --split-per-abi
+        env:
+          SAFECODE_ANDROID_KEYSTORE_BASE64: ${{ secrets.SAFECODE_ANDROID_KEYSTORE_BASE64 }}
+          SAFECODE_ANDROID_STORE_PASSWORD: ${{ secrets.SAFECODE_ANDROID_STORE_PASSWORD }}
+          SAFECODE_ANDROID_KEY_ALIAS: ${{ secrets.SAFECODE_ANDROID_KEY_ALIAS }}
+          SAFECODE_ANDROID_KEY_PASSWORD: ${{ secrets.SAFECODE_ANDROID_KEY_PASSWORD }}
+        shell: bash
+        run: |
+          umask 077
+          export SAFECODE_ANDROID_KEYSTORE="$RUNNER_TEMP/safecode-release.jks"
+          trap 'rm -f "$SAFECODE_ANDROID_KEYSTORE"' EXIT
+          printf '%s' "$SAFECODE_ANDROID_KEYSTORE_BASE64" | base64 --decode > "$SAFECODE_ANDROID_KEYSTORE"
+          test -s "$SAFECODE_ANDROID_KEYSTORE"
+          flutter build apk --release --target-platform android-arm64 --split-per-abi
 
       - name: Prepare Android release artifact
         shell: bash
         run: |
-          VERSION="${GITHUB_REF_NAME}"
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            VERSION="${{ github.event.inputs.tag }}"
-          fi
+          VERSION="$RELEASE_VERSION"
+          [[ "$VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
           mkdir -p dist
           cp apps/client/build/app/outputs/flutter-apk/app-arm64-v8a-release.apk \
              "dist/SafeCode-${VERSION}-android-arm64.apk"
@@ -63,6 +78,8 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ env.RELEASE_VERSION }}
 
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -87,7 +104,8 @@ jobs:
       - name: Package Windows Portable ZIP & Setup Installer
         shell: pwsh
         run: |
-          $version = if ("${{ github.event_name }}" -eq "workflow_dispatch") { "${{ github.event.inputs.tag }}" } else { "${{ github.ref_name }}" }
+          $version = $env:RELEASE_VERSION
+          if ($version -cnotmatch '^v[0-9]+\.[0-9]+\.[0-9]+$') { throw 'Invalid release tag' }
           New-Item -ItemType Directory -Path dist -Force | Out-Null
           Compress-Archive -Path "apps/client/build/windows/x64/runner/Release/*" `
             -DestinationPath "dist/SafeCode-$version-windows-x64-portable.zip" -Force
@@ -112,6 +130,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ env.RELEASE_VERSION }}
 
       - name: Install Linux GTK build dependencies
         run: |
@@ -141,10 +161,8 @@ jobs:
       - name: Package Linux x64 tarball
         shell: bash
         run: |
-          VERSION="${GITHUB_REF_NAME}"
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            VERSION="${{ github.event.inputs.tag }}"
-          fi
+          VERSION="$RELEASE_VERSION"
+          [[ "$VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
           mkdir -p dist
           tar -czf "dist/SafeCode-${VERSION}-linux-x64.tar.gz" \
             -C apps/client/build/linux/x64/release/bundle .
@@ -159,6 +177,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ env.RELEASE_VERSION }}
 
       - uses: actions/setup-node@v4
         with:
@@ -172,10 +192,8 @@ jobs:
       - name: Zip browser extension
         shell: bash
         run: |
-          VERSION="${GITHUB_REF_NAME}"
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            VERSION="${{ github.event.inputs.tag }}"
-          fi
+          VERSION="$RELEASE_VERSION"
+          [[ "$VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
           mkdir -p dist
           (cd apps/browser-extension && zip -r "../../dist/SafeCode-${VERSION}-browser-extension-mv3.zip" . -x "tests/*" "node_modules/*")
 
@@ -186,6 +204,8 @@ jobs:
 
   publish-release:
     name: Publish GitHub Release
+    permissions:
+      contents: write
     needs: [build-android, build-windows, build-linux, build-extension]
     runs-on: ubuntu-latest
     steps:

@@ -1,5 +1,8 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:cryptography/dart.dart';
 
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
@@ -9,11 +12,13 @@ class UpdateAsset {
     required this.name,
     required this.downloadUrl,
     required this.sizeBytes,
+    this.digest = '',
   });
 
   final String name;
   final String downloadUrl;
   final int sizeBytes;
+  final String digest;
 
   String get formattedSize {
     if (sizeBytes <= 0) return '';
@@ -49,7 +54,7 @@ class UpdateCheckResult {
 class UpdateService {
   UpdateService({HttpClient? httpClient}) : _injectedClient = httpClient;
 
-  static const String currentVersion = '0.1.8';
+  static const String currentVersion = '0.1.9';
   static const String repoOwner = 'wannenqingnian';
   static const String repoName = 'SafeCode';
   static const String releasesPageUrl =
@@ -58,6 +63,45 @@ class UpdateService {
       'https://api.github.com/repos/$repoOwner/$repoName/releases/latest';
 
   final HttpClient? _injectedClient;
+
+  static const _maxAssetBytes = 512 * 1024 * 1024;
+  static final _tagPattern = RegExp(r'^[vV]?[0-9]{1,8}(?:\.[0-9]{1,8}){2}$');
+  static final _assetPattern = RegExp(
+    r'^SafeCode-[a-zA-Z0-9][a-zA-Z0-9._-]{0,90}\.(?:apk|exe|zip|tar\.gz|dmg|appimage)$',
+    caseSensitive: false,
+  );
+  static final _digestPattern = RegExp(r'^sha256:[a-fA-F0-9]{64}$');
+
+  static bool _secureUri(Uri uri) => uri.scheme == 'https' &&
+      uri.port == 443 && uri.userInfo.isEmpty && !uri.hasFragment;
+
+  static bool _validAsset(UpdateAsset asset, {String? tag}) {
+    final uri = Uri.tryParse(asset.downloadUrl);
+    if (!_assetPattern.hasMatch(asset.name) || asset.name.contains('..') ||
+        !_digestPattern.hasMatch(asset.digest) ||
+        asset.sizeBytes < 1 || asset.sizeBytes > _maxAssetBytes || uri == null ||
+        !_secureUri(uri) || uri.host != 'github.com' || uri.hasQuery) {
+      return false;
+    }
+    final parts = uri.pathSegments;
+    return parts.length == 6 && parts[0] == repoOwner && parts[1] == repoName &&
+        parts[2] == 'releases' && parts[3] == 'download' &&
+        _tagPattern.hasMatch(parts[4]) && (tag == null || parts[4] == tag) &&
+        parts[5] == asset.name;
+  }
+
+  static Future<Uint8List> _boundedMetadata(HttpClientResponse response) async {
+    final result = BytesBuilder(copy: false);
+    final elapsed = Stopwatch()..start();
+    await for (final chunk in response.timeout(const Duration(seconds: 12))) {
+      if (chunk.length > 2 * 1024 * 1024 - result.length ||
+          elapsed.elapsed > const Duration(seconds: 30)) {
+        throw const FormatException('更新信息超过读取限制');
+      }
+      result.add(chunk);
+    }
+    return result.takeBytes();
+  }
 
   /// 比较两个语义化版本号，返回 >0 表示 [latest] 更新，0 表示相同，<0 表示更旧
   static int compareVersions(String current, String latest) {
@@ -119,8 +163,8 @@ class UpdateService {
   }) {
     final tagName = (json['tag_name'] as String? ?? '').trim();
     final latestVersion = tagName.replaceFirst(RegExp(r'^[vV]'), '');
-    final htmlUrl =
-        (json['html_url'] as String? ?? releasesPageUrl).trim();
+    final validTag = _tagPattern.hasMatch(tagName);
+    final htmlUrl = validTag ? '$releasesPageUrl/tag/$tagName' : releasesPageUrl;
     final body = (json['body'] as String? ?? '').trim();
     final publishedAt =
         DateTime.tryParse(json['published_at'] as String? ?? '');
@@ -132,18 +176,19 @@ class UpdateService {
           (a) => UpdateAsset(
             name: (a['name'] as String? ?? '').trim(),
             downloadUrl: (a['browser_download_url'] as String? ?? '').trim(),
-            sizeBytes: (a['size'] as num?)?.toInt() ?? 0,
+            sizeBytes: (a['size'] as int?) ?? 0,
+            digest: a['digest'] as String? ?? '',
           ),
         )
-        .where((a) => a.name.isNotEmpty && a.downloadUrl.isNotEmpty)
+        .where((a) => validTag && _validAsset(a, tag: tagName))
         .toList();
 
-    final hasUpdate = latestVersion.isNotEmpty &&
+    final hasUpdate = validTag &&
         compareVersions(current, latestVersion) > 0;
 
     return UpdateCheckResult(
       currentVersion: current,
-      latestVersion: latestVersion.isEmpty ? current : latestVersion,
+      latestVersion: validTag ? latestVersion : current,
       hasUpdate: hasUpdate,
       releaseUrl: htmlUrl,
       releaseNotes: body,
@@ -164,10 +209,10 @@ class UpdateService {
         (HttpClient()..connectionTimeout = const Duration(seconds: 10));
     try {
       final req = await client.getUrl(Uri.parse(latestReleaseApiUrl));
+      req.followRedirects = false;
       req.headers.set('User-Agent', 'SafeCode/$current');
       req.headers.set('Accept', 'application/vnd.github+json');
       final resp = await req.close().timeout(const Duration(seconds: 12));
-      final bodyStr = await resp.transform(utf8.decoder).join();
 
       if (resp.statusCode == 404) {
         return UpdateCheckResult(
@@ -184,7 +229,7 @@ class UpdateService {
           uri: Uri.parse(latestReleaseApiUrl),
         );
       }
-      final decoded = jsonDecode(bodyStr);
+      final decoded = jsonDecode(utf8.decode(await _boundedMetadata(resp)));
       if (decoded is! Map<String, dynamic>) {
         throw const FormatException('更新接口返回格式异常');
       }
@@ -203,6 +248,9 @@ class UpdateService {
     bool Function()? isCancelled,
     Directory? targetDirOverride,
   }) async {
+    if (!_validAsset(asset)) {
+      throw const FormatException('安装包没有可信的下载地址、大小或 SHA-256 摘要');
+    }
     Directory targetDir;
     if (targetDirOverride != null) {
       targetDir = targetDirOverride;
@@ -216,49 +264,69 @@ class UpdateService {
     if (!await targetDir.exists()) {
       await targetDir.create(recursive: true);
     }
-    final safeName = asset.name.replaceAll(RegExp(r'[\\/:*?"<>|]'), '_');
-    final destFile = File(p.join(targetDir.path, safeName));
+    final downloadDir = await targetDir.createTemp('SafeCode-update-');
+    final destFile = File(p.join(downloadDir.path, asset.name));
     final tempFile = File('${destFile.path}.downloading');
 
     final client = _injectedClient ??
         (HttpClient()..connectionTimeout = const Duration(seconds: 20));
     try {
-      final req = await client.getUrl(Uri.parse(asset.downloadUrl));
-      req.headers.set('User-Agent', 'SafeCode/$currentVersion');
-      final resp = await req.close().timeout(const Duration(seconds: 30));
-      if (resp.statusCode < 200 || resp.statusCode >= 300) {
-        await resp.drain<void>();
-        throw HttpException(
-          '安装包下载失败 (HTTP ${resp.statusCode})',
-          uri: Uri.parse(asset.downloadUrl),
-        );
+      var url = Uri.parse(asset.downloadUrl);
+      final elapsed = Stopwatch()..start();
+      HttpClientResponse resp;
+      for (var redirects = 0;; redirects++) {
+        final req = await client.getUrl(url);
+        req.followRedirects = false;
+        req.headers.set('User-Agent', 'SafeCode/$currentVersion');
+        resp = await req.close().timeout(const Duration(seconds: 30));
+        if (!resp.isRedirect) break;
+        final location = resp.headers.value(HttpHeaders.locationHeader);
+        final next = location == null ? null : url.resolve(location);
+        final subscription = resp.listen(null);
+        await subscription.cancel();
+        if (redirects >= 3 || next == null || !_secureUri(next) ||
+            (next.host != 'release-assets.githubusercontent.com' &&
+             next.host != 'objects.githubusercontent.com')) {
+          throw const FormatException('安装包下载重定向来源无效');
+        }
+        url = next;
       }
-      final total = resp.contentLength > 0 ? resp.contentLength : asset.sizeBytes;
+      final total = asset.sizeBytes;
+      if (resp.statusCode != 200 ||
+          (resp.contentLength >= 0 && resp.contentLength != total)) {
+        final subscription = resp.listen(null);
+        await subscription.cancel();
+        throw const FormatException('安装包服务器响应或文件大小无效');
+      }
       var received = 0;
-      final sink = tempFile.openWrite();
+      final hash = const DartSha256().newHashSink();
+      final file = await tempFile.open(mode: FileMode.write);
       try {
-        await for (final chunk in resp) {
+        await for (final chunk in resp.timeout(const Duration(seconds: 30))) {
           if (isCancelled?.call() == true) {
             throw const UpdateDownloadCancelledException();
           }
-          sink.add(chunk);
+          if (chunk.length > total - received ||
+              elapsed.elapsed > const Duration(minutes: 20)) {
+            throw const FormatException('安装包超过下载限制');
+          }
+          await file.writeFrom(chunk);
+          hash.add(chunk);
           received += chunk.length;
           onProgress?.call(received, total);
         }
-        await sink.flush();
       } finally {
-        await sink.close();
+        await file.close();
       }
-      if (await destFile.exists()) {
-        await destFile.delete();
+      hash.close();
+      final digest = (await hash.hash()).bytes.map((b) => b.toRadixString(16).padLeft(2, '0')).join();
+      if (received != total || 'sha256:$digest' != asset.digest.toLowerCase()) {
+        throw const FormatException('安装包 SHA-256 校验失败');
       }
       return await tempFile.rename(destFile.path);
     } catch (_) {
-      if (await tempFile.exists()) {
-        try {
-          await tempFile.delete();
-        } catch (_) {}
-      }
+      if (await tempFile.exists()) await tempFile.delete();
+      await downloadDir.delete();
       rethrow;
     } finally {
       if (_injectedClient == null) {

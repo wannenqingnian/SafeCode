@@ -1,3 +1,5 @@
+import { httpsOrigin } from './domain.js';
+
 const unlockView = document.getElementById('unlock-view');
 const vaultView = document.getElementById('vault-view');
 const pwdInput = document.getElementById('master-pwd');
@@ -29,11 +31,14 @@ async function refresh() {
   vaultView.style.display = 'block';
 
   const tab = await getActiveTab();
-  const res = await chrome.runtime.sendMessage({
-    type: 'MATCH_FOR_URL',
-    url: tab?.url || '',
-  });
-  matchesBox.innerHTML = '';
+  const origin = httpsOrigin(tab?.url);
+  const frame = origin && Number.isInteger(tab?.id)
+    ? await chrome.webNavigation.getFrame({ tabId: tab.id, frameId: 0 }).catch(() => null)
+    : null;
+  const res = frame?.documentId && httpsOrigin(frame.url) === origin
+    ? await chrome.runtime.sendMessage({ type: 'MATCH_FOR_URL', url: frame.url })
+    : { matches: [] };
+  matchesBox.replaceChildren();
   if (!res.matches || res.matches.length === 0) {
     matchesBox.innerHTML = '<div class="muted">当前网站暂无匹配凭据</div>';
     return;
@@ -41,18 +46,36 @@ async function refresh() {
   for (const item of res.matches) {
     const row = document.createElement('div');
     row.className = 'item';
-    row.innerHTML = `<div><strong>${item.title}</strong><div class="muted">${item.username}</div></div>`;
+    const label = document.createElement('div');
+    const title = document.createElement('strong');
+    const username = document.createElement('div');
+    title.textContent = item.title;
+    username.className = 'muted';
+    username.textContent = item.username;
+    label.append(title, username);
+    row.appendChild(label);
     const btn = document.createElement('button');
     btn.style.width = 'auto';
     btn.textContent = '填入';
     btn.onclick = async () => {
-      if (tab?.id) {
-        await chrome.tabs.sendMessage(tab.id, {
+      try {
+        const active = await getActiveTab();
+        const current = await chrome.webNavigation.getFrame({ tabId: tab.id, frameId: 0 });
+        if (active?.id !== tab.id || current?.documentId !== frame.documentId ||
+            httpsOrigin(current.url) !== origin) {
+          throw new Error('Document changed');
+        }
+        const result = await chrome.tabs.sendMessage(tab.id, {
           type: 'FILL_CREDENTIALS',
+          origin,
           username: item.username,
           password: item.password,
-        });
-        window.close();
+        }, { documentId: frame.documentId });
+        if (result?.filled) window.close();
+        else btn.textContent = '未找到登录表单';
+      } catch {
+        btn.disabled = true;
+        btn.textContent = '页面已变化，请重新打开扩展';
       }
     };
     row.appendChild(btn);

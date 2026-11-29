@@ -2,6 +2,16 @@
 
 > **重要提示：除 Android 端外，其余平台及组件（Windows / macOS / Linux / iOS / Web / 浏览器扩展 / 自托管同步服务端）均未经过实际测试。**
 
+## [v0.1.9] - 2026-11-29
+
+### 安全加固与签名校验
+- **Android 正式发布签名机制**：`build.gradle.kts` 与 `.github/workflows/release.yml` 强制要求使用正式发布密钥库（`SAFECODE_ANDROID_KEYSTORE` 等环境变量 / Secrets）构建 Release APK。
+- **应用内更新 SHA-256 与来源校验**：`UpdateService` 拒绝非官方仓库下载链接与缺少 `sha256:` 摘要的发行资产，流式下载完成后严格核验 SHA-256 摘要，校验失败自动删除临时文件。
+- **Android 浏览器签名信任校验**：新增 `AutofillBrowserTrust.kt`，外部网页自动填充要求 Android 9+、先授权默认浏览器并在填充时校验浏览器包签名，仅匹配 HTTPS 网站同源域名。
+- **同步凭据安全存储与改密顺序保护**：新增 `sync_config_store.dart` 将同步连接凭据存入系统安全存储；启用同步后修改主密码时先更新云端快照加密再提交本地修改。
+- **浏览器扩展防钓鱼收紧**：`domain.js` 与 `manifest.json` 严格限制为 `https://` 同 Origin 匹配并移除明文 HTTP 内容脚本匹配规则，新增 `webNavigation` 来源校验。
+- **Windows Hello 暂行停用**：按 [README.md](file:///d:/Software/Android/SafeCode/README.md) 调整，Windows Hello 解锁暂时停用。
+
 ## [v0.1.8] - 2026-11-29
 
 ### 主题与界面精简

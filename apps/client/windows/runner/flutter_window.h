@@ -31,7 +31,6 @@ class FlutterWindow : public Win32Window {
   std::unique_ptr<flutter::FlutterViewController> flutter_controller_;
   std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>>
       windows_security_channel_;
-  std::shared_ptr<int> channel_lifetime_;
   HWND session_notification_window_ = nullptr;
   bool session_locked_ = false;
 };

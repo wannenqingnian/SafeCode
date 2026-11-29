@@ -19,6 +19,7 @@ test('Sync server requires registered devices and preserves revision checks', as
       body: JSON.stringify({ authKey }),
     });
     assert.equal((await register('incorrect')).status, 401);
+    assert.equal((await register('x'.repeat(8192))).status, 413);
     assert.equal((await fetch(`${base}/api/v1/sync/pull`)).status, 401);
     assert.equal((await fetch(`${base}/api/v1/sync/push`, { method: 'POST' })).status, 401);
     assert.equal((await fetch(`${base}/api/v1/devices`, {

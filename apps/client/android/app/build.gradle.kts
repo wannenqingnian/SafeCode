@@ -4,6 +4,14 @@ plugins {
     id("dev.flutter.flutter-gradle-plugin")
 }
 
+val releaseStore = providers.environmentVariable("SAFECODE_ANDROID_KEYSTORE")
+val releaseStorePassword = providers.environmentVariable("SAFECODE_ANDROID_STORE_PASSWORD")
+val releaseKeyAlias = providers.environmentVariable("SAFECODE_ANDROID_KEY_ALIAS")
+val releaseKeyPassword = providers.environmentVariable("SAFECODE_ANDROID_KEY_PASSWORD")
+val hasReleaseSigning = listOf(
+    releaseStore, releaseStorePassword, releaseKeyAlias, releaseKeyPassword
+).all { !it.orNull.isNullOrBlank() }
+
 android {
     namespace = "com.safecode.safecode"
     compileSdk = flutter.compileSdkVersion
@@ -29,13 +37,34 @@ android {
         versionName = flutter.versionName
     }
 
-    buildTypes {
-        release {
-            // TODO: Add your own signing config for the release build.
-            // Signing with the debug keys for now, so `flutter run --release` works.
-            signingConfig = signingConfigs.getByName("debug")
+    signingConfigs {
+        if (hasReleaseSigning) {
+            create("release") {
+                storeFile = file(releaseStore.get())
+                storePassword = releaseStorePassword.get()
+                keyAlias = releaseKeyAlias.get()
+                keyPassword = releaseKeyPassword.get()
+            }
         }
     }
+
+    buildTypes {
+        release {
+            if (hasReleaseSigning) signingConfig = signingConfigs.getByName("release")
+        }
+    }
+}
+
+val checkReleaseSigning = tasks.register("checkReleaseSigning") {
+    doLast {
+        check(hasReleaseSigning) {
+            "Set SAFECODE_ANDROID_KEYSTORE, SAFECODE_ANDROID_STORE_PASSWORD, " +
+                "SAFECODE_ANDROID_KEY_ALIAS and SAFECODE_ANDROID_KEY_PASSWORD to build a release."
+        }
+    }
+}
+tasks.matching { it.name == "preReleaseBuild" }.configureEach {
+    dependsOn(checkReleaseSigning)
 }
 
 kotlin {

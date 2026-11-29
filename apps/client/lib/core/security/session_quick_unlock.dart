@@ -10,8 +10,6 @@ import '../crypto/crypto_models.dart';
 class ClientSecuritySettings {
   const ClientSecuritySettings({
     this.passwordPrefix = false,
-    this.hello = false,
-    this.autoHello = true,
     this.reverifyDays = 10,
     this.lockWithWindows = true,
     this.lockOnClose = true,
@@ -19,8 +17,6 @@ class ClientSecuritySettings {
 
   static const intervals = [1, 3, 7, 10, 14, 30];
   final bool passwordPrefix;
-  final bool hello;
-  final bool autoHello;
   final int reverifyDays;
   final bool lockWithWindows;
   final bool lockOnClose;
@@ -28,8 +24,6 @@ class ClientSecuritySettings {
   factory ClientSecuritySettings.fromJson(Map<String, dynamic> json) =>
       ClientSecuritySettings(
         passwordPrefix: json['passwordPrefix'] == true,
-        hello: json['hello'] == true,
-        autoHello: json['autoHello'] != false,
         reverifyDays: intervals.contains(json['reverifyDays'])
             ? json['reverifyDays'] as int
             : 10,
@@ -39,8 +33,6 @@ class ClientSecuritySettings {
 
   Map<String, dynamic> toJson() => {
     'passwordPrefix': passwordPrefix,
-    'hello': hello,
-    'autoHello': autoHello,
     'reverifyDays': reverifyDays,
     'lockWithWindows': lockWithWindows,
     'lockOnClose': lockOnClose,
@@ -48,15 +40,11 @@ class ClientSecuritySettings {
 
   ClientSecuritySettings copyWith({
     bool? passwordPrefix,
-    bool? hello,
-    bool? autoHello,
     int? reverifyDays,
     bool? lockWithWindows,
     bool? lockOnClose,
   }) => ClientSecuritySettings(
     passwordPrefix: passwordPrefix ?? this.passwordPrefix,
-    hello: hello ?? this.hello,
-    autoHello: autoHello ?? this.autoHello,
     reverifyDays: reverifyDays ?? this.reverifyDays,
     lockWithWindows: lockWithWindows ?? this.lockWithWindows,
     lockOnClose: lockOnClose ?? this.lockOnClose,
@@ -67,19 +55,6 @@ class WindowsSecurity {
   static const channel = MethodChannel(
     'com.safecode.safecode/windows_security',
   );
-
-  static Future<bool> helloAvailable() => _hello('helloAvailable');
-  static Future<bool> verifyHello() => _hello('verifyHello');
-
-  static Future<bool> _hello(String method) async {
-    try {
-      return await channel.invokeMethod<bool>(method) ?? false;
-    } on PlatformException {
-      return false;
-    } on MissingPluginException {
-      return false;
-    }
-  }
 }
 
 /// Stores device-local quick unlock material outside the portable vault.
@@ -100,23 +75,29 @@ class QuickUnlockStore {
   final FlutterSecureStorage _storage;
   String? _identity;
   bool hasPrefix = false;
-  bool hasHello = false;
 
   Future<Map<String, dynamic>> _read() async {
     final raw = await _storage.read(key: _storageKey);
-    if (raw == null || _identity == null) return {};
+    if (raw == null) return {};
     final record = jsonDecode(raw) as Map<String, dynamic>;
-    return record['vault'] == _identity ? record : {};
+    if (record.containsKey('helloKey')) {
+      record.remove('helloKey');
+      if (record['prefixBox'] == null) {
+        await _storage.delete(key: _storageKey);
+      } else {
+        await _storage.write(key: _storageKey, value: jsonEncode(record));
+      }
+    }
+    return _identity != null && record['vault'] == _identity ? record : {};
   }
 
   void _updateAvailability(Map<String, dynamic> record) {
     hasPrefix = record['prefixBox'] is String && record['seed'] is String;
-    hasHello = record['helloKey'] is String;
   }
 
   Future<void> _write(Map<String, dynamic> record) async {
     _updateAvailability({});
-    if (record['prefixBox'] == null && record['helloKey'] == null) {
+    if (record['prefixBox'] == null) {
       await _storage.delete(key: _storageKey);
     } else {
       await _storage.write(
@@ -170,11 +151,6 @@ class QuickUnlockStore {
         _crypto.zeroize(wrappingKey);
       }
     }
-    if (settings.hello) {
-      record['helloKey'] = base64Encode(userKey);
-    } else {
-      record.remove('helloKey');
-    }
     await _write(record);
   }
 
@@ -217,14 +193,6 @@ class QuickUnlockStore {
       _crypto.zeroize(seed);
       _crypto.zeroize(wrappingKey);
     }
-  }
-
-  Future<Uint8List?> useVerifiedHello() async {
-    if (!hasHello) return null;
-    final record = await _read();
-    final encoded = record['helloKey'];
-    if (encoded is! String) return null;
-    return base64Decode(encoded);
   }
 
   Future<void> clear() => _write({});

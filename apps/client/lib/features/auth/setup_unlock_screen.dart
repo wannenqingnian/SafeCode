@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/state/vault_providers.dart';
+import '../../core/sync/sync_client.dart';
 
 enum _SetupEntryMode { createFresh, restoreFromCloud, importFromOther }
 
@@ -112,14 +113,6 @@ class _SetupUnlockScreenState extends ConsumerState<SetupUnlockScreen> {
     if (mounted) setState(() => _submitting = false);
   }
 
-  Future<void> _unlockWindowsHello() async {
-    if (_submitting) return;
-    _passwordController.clear();
-    setState(() => _submitting = true);
-    await ref.read(vaultSessionProvider.notifier).unlockWithWindowsHello();
-    if (mounted) setState(() => _submitting = false);
-  }
-
   Future<void> _unlockPrefix() async {
     if (_submitting || _passwordController.text.runes.length != 4) return;
     setState(() => _submitting = true);
@@ -169,10 +162,26 @@ class _SetupUnlockScreenState extends ConsumerState<SetupUnlockScreen> {
         ],
       ),
     );
-    if (confirmed == true) {
-      await ref
-          .read(vaultSessionProvider.notifier)
-          .recoverWithRecoveryKey(codeCtrl.text.trim(), newPwdCtrl.text);
+    if (confirmed == true && mounted) {
+      final notifier = ref.read(vaultSessionProvider.notifier);
+      var rotateCloud = true;
+      try {
+        final config = await ref.read(appThemeProvider.notifier).loadSyncConfig();
+        rotateCloud = config.provider != CloudSyncProvider.none;
+      } catch (_) {
+        // If secure storage is unavailable, protect any configured snapshot on next sync.
+      }
+      if (mounted) {
+        final recovered = await notifier.recoverWithRecoveryKey(
+          codeCtrl.text.trim(), newPwdCtrl.text,
+          rotateCloudPasswordAfterRecovery: rotateCloud,
+        );
+        if (recovered && rotateCloud && mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+            content: Text('本地主密码已重置。请连接云端同步，以更新云端加密。'),
+          ));
+        }
+      }
     }
     codeCtrl.dispose();
     newPwdCtrl.dispose();
@@ -642,28 +651,21 @@ class _SetupUnlockScreenState extends ConsumerState<SetupUnlockScreen> {
         final method = notifier.automaticAuthentication;
         if (method == null) return;
         notifier.consumeAutomaticAuthentication();
-        if (method == 'hello') {
-          _unlockWindowsHello();
-        } else {
-          _unlockBiometric();
-        }
+        _unlockBiometric();
       });
     }
     final availableMethods = <String>[
       'password',
       if (notifier.canUseQuickPrefix) 'prefix',
-      if (notifier.canUseWindowsHello) 'hello',
       if (session.biometricEnrolled) 'biometric',
     ];
     final activeMethod = availableMethods.contains(session.preferredUnlockMethod)
         ? session.preferredUnlockMethod
         : 'password';
     final useBioDefault = activeMethod == 'biometric';
-    final useHello = activeMethod == 'hello';
     final usePrefix = activeMethod == 'prefix';
     final submit = switch (activeMethod) {
       'prefix' => _unlockPrefix,
-      'hello' => _unlockWindowsHello,
       'biometric' => _unlockBiometric,
       _ => _submit,
     };
@@ -693,8 +695,6 @@ class _SetupUnlockScreenState extends ConsumerState<SetupUnlockScreen> {
               ),
               if (notifier.canUseQuickPrefix)
                 const ButtonSegment(value: 'prefix', label: Text('快捷解锁')),
-              if (notifier.canUseWindowsHello)
-                const ButtonSegment(value: 'hello', label: Text('Windows Hello')),
               if (session.biometricEnrolled)
                 const ButtonSegment(
                   value: 'biometric',
@@ -710,7 +710,7 @@ class _SetupUnlockScreenState extends ConsumerState<SetupUnlockScreen> {
           ),
           const SizedBox(height: 18),
         ],
-        if (!useBioDefault && !useHello)
+        if (!useBioDefault)
           TextField(
             controller: _passwordController,
             obscureText: _obscure,
@@ -748,12 +748,11 @@ class _SetupUnlockScreenState extends ConsumerState<SetupUnlockScreen> {
                     height: 18,
                     child: CircularProgressIndicator(strokeWidth: 2),
                   )
-                : Icon(useBioDefault || useHello
+                : Icon(useBioDefault
                     ? Icons.fingerprint_rounded
                     : Icons.lock_open_rounded),
             label: Text(switch (activeMethod) {
               'prefix' => '使用密码前四位解锁',
-              'hello' => '使用 Windows Hello 解锁',
               'biometric' => '使用生物识别解锁',
               _ => '解锁保险库',
             }),

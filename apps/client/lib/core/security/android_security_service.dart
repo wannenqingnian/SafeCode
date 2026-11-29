@@ -73,6 +73,9 @@ class AndroidSecurityService {
       ? '已复制，${defaultClearAfter.inSeconds} 秒后自动清除'
       : '已复制';
 
+  Future<void> confirmAutofillBrowser() =>
+      _channel.invokeMethod<void>('confirmAutofillBrowser');
+
   Future<void> setScreenSecure(bool enabled) async {
     try {
       await _channel.invokeMethod<void>('setScreenSecure', {'enabled': enabled});

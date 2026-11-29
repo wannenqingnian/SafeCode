@@ -118,18 +118,21 @@ void main() {
             'name': 'SafeCode-v0.2.0-android-arm64.apk',
             'browser_download_url':
                 'https://github.com/wannenqingnian/SafeCode/releases/download/v0.2.0/SafeCode-v0.2.0-android-arm64.apk',
+            'digest': 'sha256:${'a' * 64}',
             'size': 30476346,
           },
           {
             'name': 'SafeCode-v0.2.0-windows-x64-setup.exe',
             'browser_download_url':
                 'https://github.com/wannenqingnian/SafeCode/releases/download/v0.2.0/SafeCode-v0.2.0-windows-x64-setup.exe',
+            'digest': 'sha256:${'a' * 64}',
             'size': 13935000,
           },
           {
             'name': 'SafeCode-v0.2.0-linux-x64.tar.gz',
             'browser_download_url':
                 'https://github.com/wannenqingnian/SafeCode/releases/download/v0.2.0/SafeCode-v0.2.0-linux-x64.tar.gz',
+            'digest': 'sha256:${'a' * 64}',
             'size': 18500000,
           },
         ],
@@ -157,4 +160,84 @@ void main() {
     );
     expect(linuxAsset?.name, 'SafeCode-v0.2.0-linux-x64.tar.gz');
   });
+  test('Update metadata refuses a different repository and unauthenticated assets', () {
+    const name = 'SafeCode-v9.0.0-android-arm64.apk';
+    const official = '${UpdateService.releasesPageUrl}/download/v9.0.0/$name';
+    final result = UpdateService.parseReleaseJson({
+      'tag_name': 'v9.0.0',
+      'html_url': 'https://example.invalid/install',
+      'assets': [
+        {'name': name, 'size': 1024, 'browser_download_url': official},
+        {
+          'name': name,
+          'size': 1024,
+          'digest': 'sha256:${'a' * 64}',
+          'browser_download_url': official.replaceFirst('github.com', 'example.invalid'),
+        },
+      ],
+    }, platformOverride: 'android');
+    expect(result.hasUpdate, isTrue);
+    expect(result.releaseUrl, '${UpdateService.releasesPageUrl}/tag/v9.0.0');
+    expect(result.assets, isEmpty);
+    expect(result.recommendedAsset, isNull);
+  });
+
+  test('Streaming updates keep only packages that match the expected SHA-256', () async {
+    final bytes = 'SafeCode package fixture'.codeUnits;
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => server.close(force: true));
+    server.listen((request) async {
+      request.response.contentLength = bytes.length;
+      request.response.add(bytes);
+      await request.response.close();
+    });
+    final client = _LocalUpdateClient(server.port);
+    addTearDown(client.dispose);
+    final dir = await Directory.systemTemp.createTemp('safecode_update_check_');
+    addTearDown(() async {
+      for (final entry in await dir.list().toList()) {
+        if (entry is Directory) {
+          for (final part in await entry.list().toList()) {
+            await part.delete();
+          }
+        }
+        await entry.delete();
+      }
+      await dir.delete();
+    });
+    final service = UpdateService(httpClient: client);
+    UpdateAsset asset(String digest) => UpdateAsset(
+      name: 'SafeCode-v9.0.0-android-arm64.apk',
+      downloadUrl: '${UpdateService.releasesPageUrl}/download/v9.0.0/SafeCode-v9.0.0-android-arm64.apk',
+      sizeBytes: bytes.length,
+      digest: 'sha256:$digest',
+    );
+    await expectLater(
+      service.downloadAsset(asset('0' * 64), targetDirOverride: dir),
+      throwsFormatException,
+    );
+    expect(await dir.list().isEmpty, isTrue);
+    final verified = await service.downloadAsset(
+      asset('444186f659e6845fcd11f22fd69d5cbd01837bdfba29588359035b15dabe215b'),
+      targetDirOverride: dir,
+    );
+    expect(await verified.readAsBytes(), bytes);
+  });
+
+}
+
+class _LocalUpdateClient implements HttpClient {
+  _LocalUpdateClient(this.port);
+
+  final int port;
+  final HttpClient _client = HttpClient();
+
+  @override
+  Future<HttpClientRequest> getUrl(Uri url) =>
+      _client.getUrl(Uri.http('127.0.0.1:$port', url.path));
+
+  void dispose() => _client.close(force: true);
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
