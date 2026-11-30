@@ -159,8 +159,11 @@ class AndroidSecurityService {
     }
   }
 
-  Future<void> openPasskeyProviderSettings() =>
-      _channel.invokeMethod<void>('openPasskeyProviderSettings');
+  Future<String?> getPasskeyProviderStatus() =>
+      _channel.invokeMethod<String>('getPasskeyProviderStatus');
+
+  Future<String?> openPasskeyProviderSettings() =>
+      _channel.invokeMethod<String>('openPasskeyProviderSettings');
 
   Future<List<({String id, String rpId, String username, bool syncable})>?>
   listDevicePasskeys() async {

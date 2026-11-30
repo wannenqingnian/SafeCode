@@ -2,6 +2,13 @@
 
 > **重要提示：除 Android 端外，其余平台及组件（Windows / macOS / Linux / iOS / Web / 浏览器扩展 / 自托管同步服务端）均未经过实际测试。**
 
+## [v0.1.12] - 2026-11-30
+
+### 通行密钥（Passkey）系统设置诊断与引导优化
+- **系统提供程序状态检测**：新增 `PasskeyProviderSettings.kt`、`getPasskeyProviderStatus` 通道方法及 `AndroidManifest.xml` `<queries>` 声明，在「设置 → 自动填充与偏好 → 通行密钥」展示当前设备系统级提供程序实时状态（已启用 / 未启用 / 不支持 / 未识别 / 未知），并在从系统设置返回应用时自动刷新状态。
+- **厂商系统设置跳转兜底**：打开系统通行密钥设置时优先跳转 `Settings.ACTION_CREDENTIAL_PROVIDER`；若系统或 Android 14 厂商设置未暴露该页面，则回退打开系统设置主页并提示搜索「通行密钥」或「自动填充」选择 SafeCode。
+- **通行密钥设置页容错解耦**：重构 `PasskeySettingsScreen` 状态加载逻辑，使系统提供程序设置卡片与本机密钥列表读取互不阻塞，并新增 `widget_test.dart` 回归测试。
+
 ## [v0.1.11] - 2026-11-30
 
 ### Android 通行密钥（Passkey）与自动填充改进

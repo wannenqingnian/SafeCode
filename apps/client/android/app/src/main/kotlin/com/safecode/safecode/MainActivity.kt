@@ -27,7 +27,7 @@ import android.view.autofill.AutofillManager
 import android.view.autofill.AutofillValue
 import android.widget.RemoteViews
 import androidx.core.content.FileProvider
-import androidx.credentials.CredentialManager
+import com.safecode.safecode.passkey.PasskeyProviderSettings
 import com.safecode.safecode.passkey.PasskeyStore
 import com.safecode.safecode.passkey.SyncablePasskeyRecord
 import com.safecode.safecode.passkey.passkeyWork
@@ -259,13 +259,16 @@ open class MainActivity : FlutterFragmentActivity() {
                         AutofillBrowserTrust.confirm(this)
                         result.success(null)
                     }
+                    "getPasskeyProviderStatus" -> result.success(PasskeyProviderSettings.status(this))
                     "openPasskeyProviderSettings" -> {
+                        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                            result.error("PASSKEY_UNSUPPORTED", "通行密钥提供程序需要 Android 14 或更新版本", null)
+                            return@setMethodCallHandler
+                        }
                         try {
-                            check(Build.VERSION.SDK_INT >= 34)
-                            CredentialManager.create(this).createSettingsPendingIntent().send()
-                            result.success(null)
-                        } catch (_: Exception) {
-                            result.error("PASSKEY_SETTINGS", "无法打开系统通行密钥设置", null)
+                            result.success(PasskeyProviderSettings.open(this))
+                        } catch (_: android.content.ActivityNotFoundException) {
+                            result.error("PASSKEY_SETTINGS", "无法打开系统设置，请手动搜索「通行密钥」或「自动填充」", null)
                         }
                     }
                     "listDevicePasskeys", "deleteDevicePasskey", "clearDevicePasskeys",

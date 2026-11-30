@@ -5,6 +5,13 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../core/security/android_security_service.dart';
 import '../../core/state/vault_providers.dart';
 
+typedef _PasskeyEntry = ({
+  String id,
+  String rpId,
+  String username,
+  bool syncable,
+});
+
 class PasskeySettingsScreen extends ConsumerStatefulWidget {
   const PasskeySettingsScreen({super.key, required this.security});
 
@@ -17,27 +24,42 @@ class PasskeySettingsScreen extends ConsumerStatefulWidget {
 
 class _PasskeySettingsScreenState extends ConsumerState<PasskeySettingsScreen>
     with WidgetsBindingObserver {
-  late Future<List<({String id, String rpId, String username, bool syncable})>?>
-      _entries;
+  late Future<AsyncValue<List<_PasskeyEntry>?>> _entries;
+  late Future<AsyncValue<String?>> _providerStatus;
   bool _busy = false;
+  bool _openingSettings = false;
+  bool _settingsSearchNeeded = false;
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    _entries = _reconcileAndList();
+    _providerStatus = AsyncValue.guard(
+      widget.security.getPasskeyProviderStatus,
+    );
+    _entries = _loadEntries();
   }
 
-  Future<List<({String id, String rpId, String username, bool syncable})>?>
-  _reconcileAndList() async {
-    await ref.read(vaultSessionProvider.notifier).reconcilePasskeysWithDevice();
+  Future<AsyncValue<List<_PasskeyEntry>?>> _loadEntries({
+    bool reconcile = true,
+  }) => AsyncValue.guard(() async {
+    if (reconcile) {
+      await ref
+          .read(vaultSessionProvider.notifier)
+          .reconcilePasskeysWithDevice();
+    }
     return widget.security.listDevicePasskeys();
-  }
+  });
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed && !_busy) {
-      setState(() => _entries = _reconcileAndList());
+    if (state == AppLifecycleState.resumed) {
+      setState(() {
+        _providerStatus = AsyncValue.guard(
+          widget.security.getPasskeyProviderStatus,
+        );
+        if (!_busy) _entries = _loadEntries();
+      });
     }
   }
 
@@ -49,24 +71,25 @@ class _PasskeySettingsScreenState extends ConsumerState<PasskeySettingsScreen>
 
   void _showMessage(String message) {
     if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text(message)),
-    );
+    ScaffoldMessenger.of(context)
+        .showSnackBar(SnackBar(content: Text(message)));
   }
 
   void _showError(Object error) {
     _showMessage(
-      error is PlatformException
-          ? error.message ?? '无法访问通行密钥'
-          : '无法访问通行密钥',
+      error is PlatformException ? error.message ?? '无法访问通行密钥' : '无法访问通行密钥',
     );
   }
 
   Future<void> _openSystemSettings() async {
+    setState(() => _openingSettings = true);
     try {
-      await widget.security.openPasskeyProviderSettings();
+      final entry = await widget.security.openPasskeyProviderSettings();
+      if (mounted) setState(() => _settingsSearchNeeded = entry == 'settings');
     } catch (error) {
       _showError(error);
+    } finally {
+      if (mounted) setState(() => _openingSettings = false);
     }
   }
 
@@ -77,7 +100,7 @@ class _PasskeySettingsScreenState extends ConsumerState<PasskeySettingsScreen>
           .read(vaultSessionProvider.notifier)
           .reconcilePasskeysWithDevice();
       if (mounted) {
-        setState(() => _entries = widget.security.listDevicePasskeys());
+        setState(() => _entries = _loadEntries(reconcile: false));
         _showMessage('已同步 $count 把保险库通行密钥到本机系统');
       }
     } catch (error) {
@@ -87,9 +110,7 @@ class _PasskeySettingsScreenState extends ConsumerState<PasskeySettingsScreen>
     }
   }
 
-  Future<void> _delete(
-    ({String id, String rpId, String username, bool syncable}) entry,
-  ) async {
+  Future<void> _delete(_PasskeyEntry entry) async {
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
@@ -116,7 +137,7 @@ class _PasskeySettingsScreenState extends ConsumerState<PasskeySettingsScreen>
     try {
       await ref.read(vaultSessionProvider.notifier).deletePasskey(entry.id);
       if (mounted) {
-        setState(() => _entries = widget.security.listDevicePasskeys());
+        setState(() => _entries = _loadEntries(reconcile: false));
       }
     } catch (error) {
       _showError(error);
@@ -128,105 +149,114 @@ class _PasskeySettingsScreenState extends ConsumerState<PasskeySettingsScreen>
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final vaultPasskeyCount = ref.watch(vaultSessionProvider).items
+    final vaultPasskeyCount = ref
+        .watch(vaultSessionProvider)
+        .items
         .where((i) => !i.isDeleted)
         .fold<int>(0, (sum, i) => sum + i.payload.passkeys.length);
 
     return Scaffold(
       appBar: AppBar(title: const Text('通行密钥 (Passkey)')),
-      body: FutureBuilder(
-        future: _entries,
-        builder: (context, snapshot) {
-          if (snapshot.connectionState != ConnectionState.done) {
-            return const Center(child: CircularProgressIndicator());
-          }
-          if (snapshot.hasError) {
-            return Center(
-              child: TextButton(
-                onPressed: () => setState(
-                  () => _entries = _reconcileAndList(),
-                ),
-                child: const Text('无法读取通行密钥，点此重试'),
-              ),
-            );
-          }
-          final entries = snapshot.data;
-          if (entries == null) {
-            return ListView(
-              padding: const EdgeInsets.all(16),
-              children: [
-                Text(
-                  '保险库当前已加密保存 $vaultPasskeyCount 把可同步通行密钥。系统级通行密钥提供程序需要 Android 14 或更新版本。',
-                ),
-              ],
-            );
-          }
-          return ListView(
-            padding: const EdgeInsets.all(16),
-            children: [
-              Card(
+      body: ListView(
+        padding: const EdgeInsets.all(16),
+        children: [
+          FutureBuilder(
+            future: _providerStatus,
+            builder: (context, snapshot) {
+              final status = snapshot.data?.valueOrNull;
+              return Card(
                 child: Padding(
                   padding: const EdgeInsets.all(14),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Text(
-                        '端到端加密 · 换机可用',
-                        style: theme.textTheme.titleSmall?.copyWith(
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
+                      Text('系统通行密钥提供程序', style: theme.textTheme.titleSmall),
                       const SizedBox(height: 6),
-                      Text(
-                        '新创建的通行密钥会加密保存在保险库中，随云同步或加密备份自动迁移到新设备；每次登录仍需本机生物识别或锁屏验证。当前保险库已收录 $vaultPasskeyCount 把可同步通行密钥。',
-                        style: theme.textTheme.bodySmall,
-                      ),
+                      Text(switch (status) {
+                        'enabled' => '系统已启用 SafeCode。',
+                        'disabled' => '系统尚未启用 SafeCode。请去系统设置选择 SafeCode。',
+                        'unsupported' => '系统通行密钥提供程序需要 Android 14 或更新版本。',
+                        'unavailable' => '系统未能识别此设备上的 SafeCode 通行密钥服务。',
+                        _
+                            when snapshot.connectionState !=
+                                ConnectionState.done =>
+                          '正在读取系统状态…',
+                        _ => '系统暂未提供通行密钥启用状态，请在系统设置中确认。',
+                      }),
+                      if (status != 'unsupported') ...[
+                        if (_settingsSearchNeeded)
+                          const Text('在系统设置中搜索「通行密钥」或「自动填充」，然后选择 SafeCode。'),
+                        const SizedBox(height: 8),
+                        FilledButton.tonalIcon(
+                          onPressed: _openingSettings
+                              ? null
+                              : _openSystemSettings,
+                          icon: const Icon(Icons.key_rounded, size: 18),
+                          label: Text(switch (status) {
+                            'enabled' => '管理系统通行密钥设置',
+                            'disabled' => '在系统中启用 SafeCode',
+                            _ => '打开系统通行密钥设置',
+                          }),
+                        ),
+                      ],
                     ],
                   ),
                 ),
-              ),
-              const SizedBox(height: 12),
-              Wrap(
-                spacing: 8,
-                runSpacing: 8,
+              );
+            },
+          ),
+          const SizedBox(height: 12),
+          Text('保险库已加密保存 $vaultPasskeyCount 把可同步通行密钥。'),
+          FutureBuilder(
+            future: _entries,
+            builder: (context, snapshot) {
+              if (snapshot.connectionState != ConnectionState.done) {
+                return const Center(child: CircularProgressIndicator());
+              }
+              final result = snapshot.data;
+              if (result?.hasError == true) {
+                return TextButton(
+                  onPressed: () => setState(() => _entries = _loadEntries()),
+                  child: const Text('无法读取通行密钥，点此重试'),
+                );
+              }
+              final entries = result?.valueOrNull;
+              if (entries == null) return const SizedBox.shrink();
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  FilledButton.tonalIcon(
-                    onPressed: _busy ? null : _openSystemSettings,
-                    icon: const Icon(Icons.key_rounded, size: 18),
-                    label: const Text('在系统中启用 SafeCode'),
-                  ),
+                  const SizedBox(height: 12),
+                  const Text('新创建的密钥随加密保险库同步。登录仍需要本机生物识别或锁屏验证。'),
+                  const SizedBox(height: 8),
                   OutlinedButton.icon(
                     onPressed: _busy ? null : _syncNow,
                     icon: const Icon(Icons.sync_rounded, size: 18),
                     label: const Text('立即同步到本机'),
                   ),
+                  if (entries.isEmpty)
+                    const ListTile(title: Text('在支持通行密钥的网站或应用中创建后，密钥会显示在这里。')),
+                  for (final entry in entries)
+                    ListTile(
+                      leading: Icon(
+                        entry.syncable
+                            ? Icons.cloud_done_rounded
+                            : Icons.phone_android_rounded,
+                      ),
+                      title: Text(entry.rpId),
+                      subtitle: Text(
+                        '${entry.username} · ${entry.syncable ? '已随保险库同步' : '仅本机'}',
+                      ),
+                      trailing: IconButton(
+                        tooltip: '删除通行密钥',
+                        icon: const Icon(Icons.delete_outline_rounded),
+                        onPressed: _busy ? null : () => _delete(entry),
+                      ),
+                    ),
                 ],
-              ),
-              const SizedBox(height: 12),
-              if (entries.isEmpty)
-                const ListTile(
-                  title: Text('在支持通行密钥的网站或应用中创建后，会自动保存到这里并随保险库同步。'),
-                ),
-              for (final entry in entries)
-                ListTile(
-                  leading: Icon(
-                    entry.syncable
-                        ? Icons.cloud_done_rounded
-                        : Icons.phone_android_rounded,
-                  ),
-                  title: Text(entry.rpId),
-                  subtitle: Text(
-                    '${entry.username} · ${entry.syncable ? '已随保险库同步' : '仅本机'}',
-                  ),
-                  trailing: IconButton(
-                    tooltip: '删除通行密钥',
-                    icon: const Icon(Icons.delete_outline_rounded),
-                    onPressed: _busy ? null : () => _delete(entry),
-                  ),
-                ),
-            ],
-          );
-        },
+              );
+            },
+          ),
+        ],
       ),
     );
   }

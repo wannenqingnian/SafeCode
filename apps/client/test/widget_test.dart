@@ -12,6 +12,7 @@ import 'package:safecode/core/theme/liquid_glass.dart';
 import 'package:safecode/features/auth/setup_unlock_screen.dart';
 import 'package:safecode/features/autofill/autofill_picker_screen.dart';
 import 'package:safecode/features/generator/generator_screen.dart';
+import 'package:safecode/features/settings/passkey_settings_screen.dart';
 import 'package:safecode/features/settings/settings_screen.dart';
 import 'package:safecode/features/sync/sync_devices_screen.dart';
 import 'package:safecode/features/vault/vault_list_screen.dart';
@@ -75,6 +76,56 @@ class _AutoBiometricNotifier extends _TestVaultSessionNotifier {
 }
 
 void main() {
+  testWidgets('Passkey setup stays available when the key list fails', (tester) async {
+    const channel = MethodChannel('com.safecode.safecode/security');
+    final messenger = tester.binding.defaultBinaryMessenger;
+    var status = 'disabled';
+    var settingsOpened = 0;
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      switch (call.method) {
+        case 'getPasskeyProviderStatus':
+          if (status == 'unknown') throw PlatformException(code: 'status_error');
+          return status;
+        case 'listDevicePasskeys':
+          throw PlatformException(code: 'fixture_error');
+        case 'openPasskeyProviderSettings':
+          settingsOpened++;
+          return 'settings';
+        default:
+          return null;
+      }
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pumpWidget(ProviderScope(
+      overrides: [vaultSessionProvider.overrideWith((_) => _TestVaultSessionNotifier([]))],
+      child: MaterialApp(home: PasskeySettingsScreen(security: AndroidSecurityService())),
+    ));
+    await tester.pumpAndSettle();
+
+    final enableButton = find.text('在系统中启用 SafeCode');
+    expect(find.textContaining('无法读取通行密钥'), findsOneWidget);
+    await tester.tap(enableButton);
+    await tester.pumpAndSettle();
+    expect(settingsOpened, 1);
+    expect(find.textContaining('在系统设置中搜索'), findsOneWidget);
+
+    status = 'unknown';
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pumpAndSettle();
+    expect(find.textContaining('系统暂未提供通行密钥启用状态'), findsOneWidget);
+    expect(find.text('打开系统通行密钥设置'), findsOneWidget);
+
+    status = 'enabled';
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pumpAndSettle();
+    expect(find.text('系统已启用 SafeCode。'), findsOneWidget);
+    expect(enableButton, findsNothing);
+    expect(find.text('管理系统通行密钥设置'), findsOneWidget);
+  });
+
   testWidgets('Opening the locked app starts the last selected biometric method once', (tester) async {
     final notifier = _AutoBiometricNotifier();
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
