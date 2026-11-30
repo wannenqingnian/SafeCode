@@ -16,6 +16,7 @@ enum _VaultViewFilter {
   all('全部项目'),
   favorites('收藏'),
   history('历史记录'),
+  passkeys('通行密钥'),
   passwords('密码'),
   cards('信用卡'),
   notes('笔记'),
@@ -50,6 +51,8 @@ class _VaultListScreenState extends ConsumerState<VaultListScreen> {
   String? _revealedItemId;
   bool _speedDialOpen = false;
   bool _syncing = false;
+  bool _categorySidebarCollapsed = false;
+  final _collapsedSidebarSections = <String>{};
 
   @override
   void initState() {
@@ -211,12 +214,7 @@ class _VaultListScreenState extends ConsumerState<VaultListScreen> {
     setState(() => _syncing = true);
     try {
       final report = await ref.read(cloudSyncEngineProvider).syncNow(cfg);
-      await ref.read(appThemeProvider.notifier).setSyncConfig(
-            cfg.copyWith(
-              highestSeenRevision: report.newVaultRevision,
-              lastSyncAt: report.syncedAt,
-            ),
-          );
+      await ref.read(appThemeProvider.notifier).recordSyncResult(cfg, report);
       ref.read(vaultSessionProvider.notifier).refreshAll();
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -475,6 +473,7 @@ class _VaultListScreenState extends ConsumerState<VaultListScreen> {
       _VaultViewFilter.all => List<VaultItem>.from(active),
       _VaultViewFilter.favorites => active.where((i) => i.isFavorite).toList(),
       _VaultViewFilter.history => List<VaultItem>.from(historyItems),
+      _VaultViewFilter.passkeys => active.where((i) => i.payload.passkeys.isNotEmpty).toList(),
       _VaultViewFilter.passwords => active
           .where((i) =>
               i.type == VaultItemType.websiteLogin ||
@@ -518,6 +517,9 @@ class _VaultListScreenState extends ConsumerState<VaultListScreen> {
             p.email.toLowerCase().contains(q) ||
             p.notes.toLowerCase().contains(q) ||
             p.urls.any((u) => u.toLowerCase().contains(q)) ||
+            (p.passkeys.isNotEmpty &&
+                ('通行密钥'.contains(q) ||
+                    p.passkeys.any((key) => key.rpId.toLowerCase().contains(q)))) ||
             p.tags.any((t) => t.toLowerCase().contains(q)) ||
             p.customFields.any((cf) =>
                 cf.label.toLowerCase().contains(q) ||
@@ -578,6 +580,23 @@ class _VaultListScreenState extends ConsumerState<VaultListScreen> {
       if (closeDrawer && !isThreePaneDesktop) {
         Navigator.of(context).pop();
       }
+    }
+
+    Widget sectionHeader(String title, {Color? color, VoidCallback? onEdit}) {
+      final collapsed = _collapsedSidebarSections.contains(title);
+      return _DrawerSectionHeader(
+        title,
+        color: color,
+        onEdit: onEdit,
+        collapsed: collapsed,
+        onToggle: () => setState(() {
+          if (collapsed) {
+            _collapsedSidebarSections.remove(title);
+          } else {
+            _collapsedSidebarSections.add(title);
+          }
+        }),
+      );
     }
 
     Widget buildCategorySidebar({required bool isDrawer}) {
@@ -685,8 +704,15 @@ class _VaultListScreenState extends ConsumerState<VaultListScreen> {
             onTap: () =>
                 selectFilter(_VaultViewFilter.history, closeDrawer: isDrawer),
           ),
+          _DrawerItem(
+            icon: Icons.vpn_key_outlined,
+            label: '通行密钥',
+            count: active.where((item) => item.payload.passkeys.isNotEmpty).length,
+            selected: _viewFilter == _VaultViewFilter.passkeys,
+            onTap: () => selectFilter(_VaultViewFilter.passkeys, closeDrawer: isDrawer),
+          ),
           const Divider(height: 16),
-          _DrawerSectionHeader(
+          sectionHeader(
             '分类',
             onEdit: () {
               if (isDrawer) Navigator.of(context).pop();
@@ -697,6 +723,7 @@ class _VaultListScreenState extends ConsumerState<VaultListScreen> {
               );
             },
           ),
+          if (!_collapsedSidebarSections.contains('分类')) ...[
           for (final folder in session.folders)
             _DrawerItem(
               icon: Icons.folder_outlined,
@@ -760,9 +787,10 @@ class _VaultListScreenState extends ConsumerState<VaultListScreen> {
               _openTemplatePickerDialog();
             },
           ),
+          ],
           if (sortedTags.isNotEmpty) ...[
             const Divider(height: 16),
-            _DrawerSectionHeader(
+            sectionHeader(
               '标签',
               onEdit: () {
                 if (isDrawer) Navigator.of(context).pop();
@@ -773,6 +801,7 @@ class _VaultListScreenState extends ConsumerState<VaultListScreen> {
                 );
               },
             ),
+            if (!_collapsedSidebarSections.contains('标签'))
             for (final tag in sortedTags)
               _DrawerItem(
                 icon: Icons.label_outline_rounded,
@@ -788,7 +817,8 @@ class _VaultListScreenState extends ConsumerState<VaultListScreen> {
               ),
           ],
           const Divider(height: 16),
-          _DrawerSectionHeader('安全管理', color: theme.colorScheme.error),
+          sectionHeader('安全管理', color: theme.colorScheme.error),
+          if (!_collapsedSidebarSections.contains('安全管理')) ...[
           _DrawerItem(
             icon: Icons.lock_open_rounded,
             iconColor: weakIds.isNotEmpty ? theme.colorScheme.error : null,
@@ -811,8 +841,10 @@ class _VaultListScreenState extends ConsumerState<VaultListScreen> {
               closeDrawer: isDrawer,
             ),
           ),
+          ],
           const Divider(height: 16),
-          const _DrawerSectionHeader('特殊'),
+          sectionHeader('特殊'),
+          if (!_collapsedSidebarSections.contains('特殊')) ...[
           _DrawerItem(
             icon: Icons.hourglass_bottom_rounded,
             label: '即将到期',
@@ -848,6 +880,7 @@ class _VaultListScreenState extends ConsumerState<VaultListScreen> {
                 selectFilter(_VaultViewFilter.trash, closeDrawer: isDrawer),
           ),
           const SizedBox(height: 24),
+          ],
         ],
       );
     }
@@ -975,6 +1008,12 @@ class _VaultListScreenState extends ConsumerState<VaultListScreen> {
                   padding: const EdgeInsets.fromLTRB(16, 14, 12, 6),
                   child: Row(
                     children: [
+                      IconButton(
+                        tooltip: _categorySidebarCollapsed ? '展开分类侧栏' : '折叠分类侧栏',
+                        visualDensity: VisualDensity.compact,
+                        icon: Icon(_categorySidebarCollapsed ? Icons.menu_open_rounded : Icons.menu_rounded, size: 20),
+                        onPressed: () => setState(() => _categorySidebarCollapsed = !_categorySidebarCollapsed),
+                      ),
                       Expanded(
                         child: Row(
                           children: [
@@ -1128,6 +1167,10 @@ class _VaultListScreenState extends ConsumerState<VaultListScreen> {
                         separatorBuilder: (_, _) => const SizedBox(height: 10),
                         itemBuilder: (context, index) {
                           final item = filtered[index];
+                          final payload = item.payload;
+                          final subtitle = payload.username.isNotEmpty
+                              ? payload.username
+                              : (payload.tags.isNotEmpty ? payload.tags.join(' · ') : item.type.labelZh);
                           final boundApp = _resolveItemApp(item);
                           final isDesktopSelected =
                               isWideSplit && _desktopSelectedItemId == item.id;
@@ -1213,11 +1256,7 @@ class _VaultListScreenState extends ConsumerState<VaultListScreen> {
                                 ),
                               ),
                               subtitle: Text(
-                                item.payload.username.isNotEmpty
-                                    ? item.payload.username
-                                    : (item.payload.tags.isNotEmpty
-                                        ? item.payload.tags.join(' · ')
-                                        : item.type.labelZh),
+                                payload.passkeys.isEmpty ? subtitle : '通行密钥 · $subtitle',
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
                               ),
@@ -1305,7 +1344,7 @@ class _VaultListScreenState extends ConsumerState<VaultListScreen> {
               if (isWideSplit)
                 Row(
                   children: [
-                    if (isThreePaneDesktop) ...[
+                    if (isThreePaneDesktop && !_categorySidebarCollapsed) ...[
                       SizedBox(
                         width: 224,
                         child: buildCategorySidebar(isDrawer: false),
@@ -1476,25 +1515,50 @@ class _VaultListScreenState extends ConsumerState<VaultListScreen> {
 }
 
 class _DrawerSectionHeader extends StatelessWidget {
-  const _DrawerSectionHeader(this.title, {this.color, this.onEdit});
+  const _DrawerSectionHeader(
+    this.title, {
+    required this.collapsed,
+    required this.onToggle,
+    this.color,
+    this.onEdit,
+  });
   final String title;
   final Color? color;
   final VoidCallback? onEdit;
+  final bool collapsed;
+  final VoidCallback onToggle;
 
   @override
   Widget build(BuildContext context) {
     return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 8, 8, 4),
+      padding: const EdgeInsets.fromLTRB(12, 8, 8, 4),
       child: Row(
         children: [
           Expanded(
-            child: Text(
-              title,
-              style: Theme.of(context).textTheme.labelMedium?.copyWith(
-                    fontWeight: FontWeight.bold,
-                    color:
-                        color ?? Theme.of(context).colorScheme.onSurfaceVariant,
-                  ),
+            child: InkWell(
+              onTap: onToggle,
+              borderRadius: BorderRadius.circular(8),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 8),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        title,
+                        style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                          fontWeight: FontWeight.bold,
+                          color: color ?? Theme.of(context).colorScheme.onSurfaceVariant,
+                        ),
+                      ),
+                    ),
+                    Icon(
+                      collapsed ? Icons.expand_more_rounded : Icons.expand_less_rounded,
+                      size: 18,
+                      semanticLabel: collapsed ? '展开$title' : '折叠$title',
+                    ),
+                  ],
+                ),
+              ),
             ),
           ),
           if (onEdit != null)

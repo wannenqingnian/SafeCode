@@ -9,6 +9,8 @@ import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
 import '../../core/importers/general_importer_exporter.dart';
+import '../../core/importers/keepass/kdbx_importer.dart';
+import '../../core/importers/onepassword/onepux_importer.dart';
 import '../../core/state/vault_providers.dart';
 import '../sic_import/sic_import_wizard_screen.dart';
 
@@ -263,6 +265,223 @@ class _ImportExportScreenState extends ConsumerState<ImportExportScreen> {
     return res;
   }
 
+  Future<void> _importKdbxFile() async {
+    final files = await FilePicker.pickFiles(type: FileType.any);
+    if (files.isEmpty || !mounted) return;
+    final kdbxBytes = await files.first.readAsBytes();
+    if (!mounted) return;
+
+    final pwdCtrl = TextEditingController();
+    Uint8List? keyFileBytes;
+    String? keyFileName;
+    final proceed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialogState) => AlertDialog(
+          title: const Text('解密 KeePass (.kdbx) 数据库'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              TextField(
+                controller: pwdCtrl,
+                obscureText: true,
+                decoration: const InputDecoration(
+                  labelText: '数据库主密码（若仅使用密钥文件可留空）',
+                  border: OutlineInputBorder(),
+                ),
+              ),
+              const SizedBox(height: 12),
+              OutlinedButton.icon(
+                icon: const Icon(Icons.key_rounded, size: 18),
+                label: Text(keyFileName == null ? '可选：选择密钥文件 (.key / .keyx)' : '已选密钥文件：$keyFileName'),
+                onPressed: () async {
+                  final picked = await FilePicker.pickFiles(type: FileType.any);
+                  if (picked.isNotEmpty) {
+                    final kb = await picked.first.readAsBytes();
+                    setDialogState(() {
+                      keyFileBytes = kb;
+                      keyFileName = picked.first.name;
+                    });
+                  }
+                },
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(false),
+              child: const Text('取消'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.of(ctx).pop(true),
+              child: const Text('解密并预览'),
+            ),
+          ],
+        ),
+      ),
+    );
+    final password = pwdCtrl.text;
+    pwdCtrl.dispose();
+    if (proceed != true || !mounted) return;
+
+    setState(() => _busy = true);
+    try {
+      final parsed = await KdbxImporter.parseBytes(
+        fileBytes: kdbxBytes,
+        masterPassword: password,
+        keyFileBytes: keyFileBytes,
+      );
+      if (!mounted) return;
+      setState(() => _busy = false);
+
+      var skipDuplicates = true;
+      final confirm = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => StatefulBuilder(
+          builder: (ctx, setDialogState) => AlertDialog(
+            title: Text('导入预览 · ${parsed.databaseName}'),
+            content: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text('格式版本：KDBX ${parsed.majorVersion}.${parsed.minorVersion}'),
+                Text('嵌套分组：${parsed.folders.length} 个'),
+                Text('凭据条目：${parsed.entries.length} 条'),
+                Text('二进制附件：${parsed.totalAttachments} 个'),
+                const SizedBox(height: 12),
+                CheckboxListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('跳过已导入过的重复条目'),
+                  value: skipDuplicates,
+                  onChanged: (v) => setDialogState(() => skipDuplicates = v ?? true),
+                ),
+              ],
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.of(ctx).pop(false),
+                child: const Text('取消'),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.of(ctx).pop(true),
+                child: const Text('开始无损导入'),
+              ),
+            ],
+          ),
+        ),
+      );
+      if (confirm != true || !mounted) return;
+
+      final targetVault = ref.read(vaultRepositoryProvider).defaultVault;
+      if (targetVault == null) return;
+      setState(() => _busy = true);
+      final report = await KdbxImporter(ref.read(vaultRepositoryProvider)).executeImport(
+        database: parsed,
+        targetVaultId: targetVault.id,
+        skipDuplicates: skipDuplicates,
+      );
+      ref.read(vaultSessionProvider.notifier).refreshAll();
+      ref.read(autoSyncProvider.notifier).scheduleDebouncedSync();
+      if (mounted) {
+        setState(() {
+          _busy = false;
+          _statusMessage =
+              'KeePass (.kdbx) 导入完成：新建 ${report.foldersCreated} 个分组，导入 ${report.itemsImported} 条记录与 ${report.attachmentsImported} 个附件（跳过 ${report.itemsSkipped} 条重复）';
+        });
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          _busy = false;
+          _statusMessage = 'KeePass (.kdbx) 导入失败：$e';
+        });
+      }
+    }
+  }
+
+  Future<void> _importOnePuxFile() async {
+    final files = await FilePicker.pickFiles(type: FileType.any);
+    if (files.isEmpty || !mounted) return;
+    setState(() => _busy = true);
+    try {
+      final bytes = await files.first.readAsBytes();
+      final parsed = OnePuxImporter.parseBytes(bytes);
+      if (!mounted) return;
+      setState(() => _busy = false);
+
+      var preserveVaults = true;
+      var skipDuplicates = true;
+      final confirm = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => StatefulBuilder(
+          builder: (ctx, setDialogState) => AlertDialog(
+            title: const Text('导入预览 · 1Password (.1pux)'),
+            content: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text('检测到保险库：${parsed.vaultNames.length} 个（${parsed.vaultNames.join('、')}）'),
+                Text('凭据条目：${parsed.items.length} 条'),
+                Text('附件文件：${parsed.totalAttachments} 个'),
+                const SizedBox(height: 12),
+                CheckboxListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('按原名称自动创建保险库'),
+                  value: preserveVaults,
+                  onChanged: (v) => setDialogState(() => preserveVaults = v ?? true),
+                ),
+                CheckboxListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('跳过已导入过的重复条目'),
+                  value: skipDuplicates,
+                  onChanged: (v) => setDialogState(() => skipDuplicates = v ?? true),
+                ),
+              ],
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.of(ctx).pop(false),
+                child: const Text('取消'),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.of(ctx).pop(true),
+                child: const Text('开始无损导入'),
+              ),
+            ],
+          ),
+        ),
+      );
+      if (confirm != true || !mounted) return;
+
+      final targetVault = ref.read(vaultRepositoryProvider).defaultVault;
+      if (targetVault == null) return;
+      setState(() => _busy = true);
+      final report = await OnePuxImporter(ref.read(vaultRepositoryProvider)).executeImport(
+        archive: parsed,
+        fallbackVaultId: targetVault.id,
+        preserveVaults: preserveVaults,
+        skipDuplicates: skipDuplicates,
+      );
+      ref.read(vaultSessionProvider.notifier).refreshAll();
+      ref.read(autoSyncProvider.notifier).scheduleDebouncedSync();
+      if (mounted) {
+        setState(() {
+          _busy = false;
+          _statusMessage =
+              '1Password (.1pux) 导入完成：新建 ${report.vaultsCreated} 个保险库，导入 ${report.itemsImported} 条记录与 ${report.attachmentsImported} 个附件（跳过 ${report.itemsSkipped} 条重复）';
+        });
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          _busy = false;
+          _statusMessage = '1Password (.1pux) 导入失败：$e';
+        });
+      }
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
@@ -281,23 +500,43 @@ class _ImportExportScreenState extends ConsumerState<ImportExportScreen> {
               ),
             ),
           const SizedBox(height: 8),
-          Text('SafeInCloud 专属迁移', style: theme.textTheme.titleMedium),
+          Text('无损原生格式迁移（含附件与目录结构）', style: theme.textTheme.titleMedium),
           const SizedBox(height: 8),
           Card(
             elevation: 0,
             color: theme.colorScheme.primaryContainer.withValues(alpha: 0.45),
-            child: ListTile(
-              leading: const Icon(Icons.enhanced_encryption_rounded),
-              title: const Text('SafeInCloud 原生加密备份导入'),
-              subtitle: const Text('直接本地解密 SafeInCloud.db / XML / CSV，无需明文转换'),
-              trailing: const Icon(Icons.chevron_right_rounded),
-              onTap: () {
-                Navigator.of(context).push(
-                  MaterialPageRoute<void>(
-                    builder: (_) => const SicImportWizardScreen(),
-                  ),
-                );
-              },
+            child: Column(
+              children: [
+                ListTile(
+                  leading: const Icon(Icons.enhanced_encryption_rounded),
+                  title: const Text('SafeInCloud 原生加密备份导入'),
+                  subtitle: const Text('直接本地解密 SafeInCloud.db / XML / CSV，无需明文转换'),
+                  trailing: const Icon(Icons.chevron_right_rounded),
+                  onTap: () {
+                    Navigator.of(context).push(
+                      MaterialPageRoute<void>(
+                        builder: (_) => const SicImportWizardScreen(),
+                      ),
+                    );
+                  },
+                ),
+                const Divider(height: 1),
+                ListTile(
+                  leading: const Icon(Icons.vpn_key_rounded),
+                  title: const Text('KeePass 原生数据库导入 (.kdbx)'),
+                  subtitle: const Text('支持 KDBX 3.1 / 4.x、密钥文件、嵌套分组、TOTP 与附件'),
+                  trailing: const Icon(Icons.chevron_right_rounded),
+                  onTap: _busy ? null : _importKdbxFile,
+                ),
+                const Divider(height: 1),
+                ListTile(
+                  leading: const Icon(Icons.inventory_2_rounded),
+                  title: const Text('1Password 原生导出包导入 (.1pux)'),
+                  subtitle: const Text('无损还原多保险库、登录/银行卡/身份、TOTP 与 files/ 附件'),
+                  trailing: const Icon(Icons.chevron_right_rounded),
+                  onTap: _busy ? null : _importOnePuxFile,
+                ),
+              ],
             ),
           ),
           const SizedBox(height: 20),

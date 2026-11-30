@@ -2,9 +2,11 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../core/autotype/auto_type_service.dart';
 import '../../core/l10n/app_strings.dart';
 import '../../core/state/vault_providers.dart';
 import '../../core/theme/liquid_glass.dart';
+import '../../core/vault/vault_models.dart';
 import '../autofill/autofill_picker_screen.dart';
 import '../generator/generator_screen.dart';
 import '../import_export/import_export_screen.dart';
@@ -23,6 +25,7 @@ class HomeShell extends ConsumerStatefulWidget {
 class _HomeShellState extends ConsumerState<HomeShell>
     with WidgetsBindingObserver {
   int _selectedIndex = 0;
+  bool _desktopSidebarCollapsed = false;
 
   bool _autofillDialogOpen = false;
 
@@ -35,8 +38,21 @@ class _HomeShellState extends ConsumerState<HomeShell>
       _maybeShowRecoveryKeyDialog();
       _maybeRemindAboutPassword();
       _checkPendingAutofill();
-      ref.read(autoSyncProvider.notifier).syncOnResumeIfDue();
     });
+    if (VaultSessionNotifier.isWindows) {
+      AutoTypeService.channel.setMethodCallHandler((call) async {
+        if (call.method == 'onHotkeyTriggered' && mounted) {
+          final args = (call.arguments as Map?) ?? const {};
+          final requestId = args['requestId'];
+          if (requestId is! int) return;
+          _showAutoTypePicker(
+            requestId: requestId,
+            windowTitle: (args['windowTitle'] as String? ?? '').trim(),
+            processName: (args['processName'] as String? ?? '').trim(),
+          );
+        }
+      });
+    }
   }
 
   Future<void> _maybeRemindAboutPassword() async {
@@ -78,8 +94,105 @@ class _HomeShellState extends ConsumerState<HomeShell>
 
   @override
   void dispose() {
+    if (VaultSessionNotifier.isWindows) {
+      AutoTypeService.channel.setMethodCallHandler(null);
+    }
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
+  }
+
+  Future<void> _showAutoTypePicker({
+    required int requestId,
+    required String windowTitle,
+    required String processName,
+  }) async {
+    if (!mounted) return;
+    final session = ref.read(vaultSessionProvider);
+    if (session.status != VaultAuthStatus.unlocked) return;
+
+    final matched = AutoTypeService.matchItems(
+      session.items,
+      windowTitle: windowTitle,
+      processName: processName,
+    );
+    final candidates = matched.isNotEmpty
+        ? matched
+        : session.items
+            .where((i) =>
+                !i.isDeleted &&
+                !i.payload.isArchived &&
+                i.payload.allowAutofill &&
+                (i.payload.username.isNotEmpty || i.payload.password.isNotEmpty) &&
+                (i.type == VaultItemType.websiteLogin ||
+                    i.type == VaultItemType.appLogin))
+            .take(15)
+            .toList();
+
+    final picked = await showDialog<VaultItem>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Auto-Type 自动键入 (Ctrl+Shift+A)'),
+        content: SizedBox(
+          width: 400,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                windowTitle.isNotEmpty
+                    ? '目标窗口：$windowTitle'
+                    : '目标进程：$processName',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: Theme.of(ctx).textTheme.bodySmall,
+              ),
+              const SizedBox(height: 10),
+              if (candidates.isEmpty)
+                const Text('暂无可键入的账号条目')
+              else
+                ConstrainedBox(
+                  constraints: const BoxConstraints(maxHeight: 280),
+                  child: ListView.builder(
+                    shrinkWrap: true,
+                    itemCount: candidates.length,
+                    itemBuilder: (_, idx) {
+                      final item = candidates[idx];
+                      return ListTile(
+                        dense: true,
+                        leading: const Icon(Icons.keyboard_alt_outlined),
+                        title: Text(item.payload.title),
+                        subtitle: Text(item.payload.username),
+                        onTap: () => Navigator.of(ctx).pop(item),
+                      );
+                    },
+                  ),
+                ),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: const Text('取消'),
+          ),
+        ],
+      ),
+    );
+    if (picked == null || !mounted) return;
+    final current = ref.read(vaultSessionProvider);
+    if (current.status != VaultAuthStatus.unlocked) return;
+    final item = current.items.where((item) => item.id == picked.id).firstOrNull;
+    if (item == null || item.isDeleted || item.payload.isArchived || !item.payload.allowAutofill) return;
+    final sent = await AutoTypeService.performAutoType(
+      requestId: requestId,
+      username: item.payload.username,
+      password: item.payload.password,
+    );
+    if (!sent && mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+        content: Text('自动键入已停止，请确认目标窗口后重新触发。'),
+      ));
+    }
   }
 
   @override
@@ -91,7 +204,6 @@ class _HomeShellState extends ConsumerState<HomeShell>
     } else if (state == AppLifecycleState.resumed) {
       notifier.onAppResumed();
       _checkPendingAutofill();
-      ref.read(autoSyncProvider.notifier).syncOnResumeIfDue();
     }
   }
 
@@ -99,7 +211,10 @@ class _HomeShellState extends ConsumerState<HomeShell>
     if (_autofillDialogOpen || !mounted) return;
     final req =
         await ref.read(androidSecurityProvider).getPendingAutofillRequest();
-    if (req == null || !mounted) return;
+    if (req == null || !mounted) {
+      await _checkPendingAutofillSave();
+      return;
+    }
     _autofillDialogOpen = true;
     await Navigator.of(context).push(
       PageRouteBuilder<void>(
@@ -124,6 +239,109 @@ class _HomeShellState extends ConsumerState<HomeShell>
       ),
     );
     _autofillDialogOpen = false;
+    await _checkPendingAutofillSave();
+  }
+
+  Future<void> _checkPendingAutofillSave() async {
+    if (_autofillDialogOpen || !mounted) return;
+    final repo = ref.read(vaultRepositoryProvider);
+    final defaultVault = repo.defaultVault;
+    if (!repo.isUnlocked || defaultVault == null) return;
+
+    final security = ref.read(androidSecurityProvider);
+    _autofillDialogOpen = true;
+    var returnToApp = false;
+    try {
+      final request = await security.takePendingAutofillSaveRequest();
+      if (request == null) return;
+      returnToApp = true;
+      if (!mounted) return;
+
+      final isWeb = request.webDomain.isNotEmpty;
+      final targetUrl = isWeb
+          ? 'https://${request.webDomain}'
+          : 'androidapp://${request.packageName}';
+      final defaultTitle = isWeb ? request.webDomain : request.packageName;
+      final existing = request.findExisting(repo.listAllItems());
+      var title = existing?.payload.title ?? defaultTitle;
+      var username = request.username;
+      final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: Text(existing != null ? '更新 SafeCode 中的密码？' : '保存到 SafeCode？'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text('来源：$targetUrl', style: Theme.of(ctx).textTheme.bodySmall),
+              const SizedBox(height: 12),
+              TextFormField(
+                initialValue: title,
+                onChanged: (value) => title = value,
+                decoration: const InputDecoration(
+                  labelText: '标题',
+                  border: OutlineInputBorder(),
+                ),
+              ),
+              const SizedBox(height: 10),
+              TextFormField(
+                initialValue: username,
+                onChanged: (value) => username = value,
+                decoration: const InputDecoration(
+                  labelText: '账号 / 用户名',
+                  border: OutlineInputBorder(),
+                ),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(false),
+              child: const Text('暂不保存'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.of(ctx).pop(true),
+              child: Text(existing != null ? '更新密码' : '加密保存'),
+            ),
+          ],
+        ),
+      );
+
+      if (confirmed != true || !mounted || !repo.isUnlocked) return;
+      final savedTitle = title.trim().isEmpty ? defaultTitle : title.trim();
+      if (existing != null && username.trim() == request.username.trim()) {
+        final current = request.findExisting(repo.listAllItems());
+        if (current == null || current.id != existing.id || current.updatedAt != existing.updatedAt) return;
+        await repo.upsertItem(current.copyWith(
+          payload: current.payload.copyWith(title: savedTitle, password: request.password),
+          updatedAt: DateTime.now().toUtc(),
+        ));
+      } else {
+        await repo.createItem(
+          vaultId: defaultVault.id,
+          type: isWeb ? VaultItemType.websiteLogin : VaultItemType.appLogin,
+          payload: VaultItemPayload(
+            title: savedTitle,
+            username: username.trim(),
+            password: request.password,
+            urls: [targetUrl],
+          ),
+        );
+      }
+      if (!mounted) return;
+      ref.read(vaultSessionProvider.notifier).refreshAll();
+      ref.read(autoSyncProvider.notifier).scheduleDebouncedSync();
+    } catch (_) {
+      if (mounted) {
+        returnToApp = false;
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+          content: Text('无法保存这次自动填充内容。'),
+        ));
+      }
+    } finally {
+      _autofillDialogOpen = false;
+      if (returnToApp) await security.finishAutofillSave();
+    }
   }
 
   void _maybeShowRecoveryKeyDialog() {
@@ -286,7 +504,8 @@ class _HomeShellState extends ConsumerState<HomeShell>
           child: LayoutBuilder(
             builder: (context, constraints) {
               final isDesktopOrTablet = constraints.maxWidth >= 760;
-              final isWideDesktop = constraints.maxWidth >= 1080;
+              final canExpandSidebar = constraints.maxWidth >= 1080;
+              final isWideDesktop = canExpandSidebar && !_desktopSidebarCollapsed;
 
               if (isDesktopOrTablet) {
                 final theme = Theme.of(context);
@@ -425,6 +644,15 @@ class _HomeShellState extends ConsumerState<HomeShell>
                                   ],
                                 ),
                               ),
+                              if (canExpandSidebar)
+                                Align(
+                                  alignment: isWideDesktop ? Alignment.centerRight : Alignment.center,
+                                  child: IconButton(
+                                    tooltip: isWideDesktop ? '折叠导航侧栏' : '展开导航侧栏',
+                                    icon: Icon(isWideDesktop ? Icons.chevron_left_rounded : Icons.chevron_right_rounded),
+                                    onPressed: () => setState(() => _desktopSidebarCollapsed = !_desktopSidebarCollapsed),
+                                  ),
+                                ),
                               Expanded(
                                 child: ListView.separated(
                                   padding: const EdgeInsets.symmetric(

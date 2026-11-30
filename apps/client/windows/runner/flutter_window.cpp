@@ -34,6 +34,8 @@ bool FlutterWindow::OnCreate() {
           flutter_controller_->engine()->messenger(),
           "com.safecode.safecode/windows_security",
           &flutter::StandardMethodCodec::GetInstance());
+  hello_and_autotype_ = std::make_unique<WindowsHelloAndAutoType>(
+      GetHandle(), flutter_controller_->engine()->messenger());
   if (WTSRegisterSessionNotification(GetHandle(), NOTIFY_FOR_THIS_SESSION)) {
     session_notification_window_ = GetHandle();
   }
@@ -55,6 +57,9 @@ void FlutterWindow::OnDestroy() {
     WTSUnRegisterSessionNotification(session_notification_window_);
     session_notification_window_ = nullptr;
   }
+  if (hello_and_autotype_) {
+    hello_and_autotype_.reset();
+  }
   if (windows_security_channel_) {
     windows_security_channel_.reset();
   }
@@ -69,6 +74,10 @@ LRESULT
 FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
                               WPARAM const wparam,
                               LPARAM const lparam) noexcept {
+  if (hello_and_autotype_ &&
+      hello_and_autotype_->HandleWindowMessage(message, wparam, lparam)) {
+    return 0;
+  }
   if (message == WM_WTSSESSION_CHANGE && windows_security_channel_ &&
       (wparam == WTS_SESSION_LOCK || wparam == WTS_SESSION_UNLOCK)) {
     session_locked_ = wparam == WTS_SESSION_LOCK;

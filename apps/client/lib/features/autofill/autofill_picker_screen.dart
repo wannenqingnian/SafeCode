@@ -40,34 +40,7 @@ class _AutofillPickerScreenState extends ConsumerState<AutofillPickerScreen> {
     }
   }
 
-  bool _matchesRequest(VaultItem item) {
-    final pkg = widget.request.packageName.trim().toLowerCase();
-    final domain = widget.request.webDomain.trim().toLowerCase();
-    if (domain.isNotEmpty) {
-      final target = Uri.tryParse('https://$domain');
-      if (target == null) return false;
-      return item.payload.urls.any((value) {
-        final url = value.trim();
-        final uri = Uri.tryParse(url.contains('://') ? url : 'https://$url');
-        return uri != null &&
-            uri.scheme == 'https' &&
-            uri.userInfo.isEmpty &&
-            uri.host.isNotEmpty &&
-            uri.host.toLowerCase() == target.host.toLowerCase() &&
-            uri.port == target.port;
-      });
-    }
-    if (pkg.isEmpty) return false;
-    final matchedAppField = item.payload.customFields.any(
-      (field) =>
-          field.fieldType == 'app' &&
-          InstalledAppInfo.extractPackageName(field.value).toLowerCase() == pkg,
-    );
-    if (matchedAppField) return true;
-    return item.payload.urls.any(
-      (url) => InstalledAppInfo.extractPackageName(url).toLowerCase() == pkg,
-    );
-  }
+  bool _matchesRequest(VaultItem item) => widget.request.matchesItem(item);
 
   bool _matchesSearch(VaultItem item, String q) {
     if (q.isEmpty) return true;

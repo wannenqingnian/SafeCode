@@ -54,7 +54,7 @@ class UpdateCheckResult {
 class UpdateService {
   UpdateService({HttpClient? httpClient}) : _injectedClient = httpClient;
 
-  static const String currentVersion = '0.1.12';
+  static const String currentVersion = '0.1.13';
   static const String repoOwner = 'wannenqingnian';
   static const String repoName = 'SafeCode';
   static const String releasesPageUrl =
@@ -241,7 +241,20 @@ class UpdateService {
     }
   }
 
-  /// 将新版本安装包直接下载到本地目录，并通过 [onProgress] 汇报 (已下载字节, 总字节)
+  static Future<String> _hashFileSha256(File file) async {
+    final hash = const DartSha256().newHashSink();
+    await for (final chunk in file.openRead()) {
+      hash.add(chunk);
+    }
+    hash.close();
+    return (await hash.hash())
+        .bytes
+        .map((b) => b.toRadixString(16).padLeft(2, '0'))
+        .join();
+  }
+
+  /// 将新版本安装包直接下载到本地目录，并通过 [onProgress] 汇报 (已下载字节, 总字节)。
+  /// 支持已校验安装包复用，以及网络中断后的 HTTP Range 断点续传。
   Future<File> downloadAsset(
     UpdateAsset asset, {
     void Function(int received, int total)? onProgress,
@@ -264,9 +277,38 @@ class UpdateService {
     if (!await targetDir.exists()) {
       await targetDir.create(recursive: true);
     }
-    final downloadDir = await targetDir.createTemp('SafeCode-update-');
+    final expectedDigest = asset.digest.toLowerCase();
+    final digestKey = expectedDigest.substring('sha256:'.length, 'sha256:'.length + 16);
+    final downloadDir = Directory(p.join(targetDir.path, 'SafeCode-update-$digestKey'));
+    if (!await downloadDir.exists()) {
+      await downloadDir.create(recursive: true);
+    }
     final destFile = File(p.join(downloadDir.path, asset.name));
     final tempFile = File('${destFile.path}.downloading');
+    final total = asset.sizeBytes;
+
+    // 若已存在完整且通过 SHA-256 校验的安装包，直接复用，避免重复下载
+    if (await destFile.exists()) {
+      final existingLen = await destFile.length();
+      if (existingLen == total) {
+        final existingDigest = await _hashFileSha256(destFile);
+        if ('sha256:$existingDigest' == expectedDigest) {
+          onProgress?.call(total, total);
+          return destFile;
+        }
+      }
+      await destFile.delete();
+    }
+
+    var resumeOffset = 0;
+    if (await tempFile.exists()) {
+      final partialLen = await tempFile.length();
+      if (partialLen > 0 && partialLen < total) {
+        resumeOffset = partialLen;
+      } else {
+        await tempFile.delete();
+      }
+    }
 
     final client = _injectedClient ??
         (HttpClient()..connectionTimeout = const Duration(seconds: 20));
@@ -278,6 +320,9 @@ class UpdateService {
         final req = await client.getUrl(url);
         req.followRedirects = false;
         req.headers.set('User-Agent', 'SafeCode/$currentVersion');
+        if (resumeOffset > 0) {
+          req.headers.set(HttpHeaders.rangeHeader, 'bytes=$resumeOffset-');
+        }
         resp = await req.close().timeout(const Duration(seconds: 30));
         if (!resp.isRedirect) break;
         final location = resp.headers.value(HttpHeaders.locationHeader);
@@ -291,16 +336,38 @@ class UpdateService {
         }
         url = next;
       }
-      final total = asset.sizeBytes;
-      if (resp.statusCode != 200 ||
-          (resp.contentLength >= 0 && resp.contentLength != total)) {
+
+      final isPartial = resumeOffset > 0 && resp.statusCode == 206;
+      if (isPartial) {
+        final expectedRemaining = total - resumeOffset;
+        final contentRange = resp.headers.value(HttpHeaders.contentRangeHeader);
+        final expectedPrefix = 'bytes $resumeOffset-${total - 1}/$total';
+        if ((contentRange != null && contentRange.trim() != expectedPrefix) ||
+            (resp.contentLength >= 0 && resp.contentLength != expectedRemaining)) {
+          final subscription = resp.listen(null);
+          await subscription.cancel();
+          throw const FormatException('安装包续传响应范围无效');
+        }
+      } else if (resp.statusCode == 200) {
+        if (resp.contentLength >= 0 && resp.contentLength != total) {
+          final subscription = resp.listen(null);
+          await subscription.cancel();
+          throw const FormatException('安装包服务器响应或文件大小无效');
+        }
+        resumeOffset = 0;
+      } else {
         final subscription = resp.listen(null);
         await subscription.cancel();
         throw const FormatException('安装包服务器响应或文件大小无效');
       }
-      var received = 0;
-      final hash = const DartSha256().newHashSink();
-      final file = await tempFile.open(mode: FileMode.write);
+
+      var received = resumeOffset;
+      if (received > 0) {
+        onProgress?.call(received, total);
+      }
+      final file = await tempFile.open(
+        mode: isPartial ? FileMode.append : FileMode.write,
+      );
       try {
         await for (final chunk in resp.timeout(const Duration(seconds: 30))) {
           if (isCancelled?.call() == true) {
@@ -311,22 +378,31 @@ class UpdateService {
             throw const FormatException('安装包超过下载限制');
           }
           await file.writeFrom(chunk);
-          hash.add(chunk);
           received += chunk.length;
           onProgress?.call(received, total);
         }
       } finally {
         await file.close();
       }
-      hash.close();
-      final digest = (await hash.hash()).bytes.map((b) => b.toRadixString(16).padLeft(2, '0')).join();
-      if (received != total || 'sha256:$digest' != asset.digest.toLowerCase()) {
+      if (received != total) {
+        throw HttpException('安装包下载未完成 ($received/$total)');
+      }
+      final digest = await _hashFileSha256(tempFile);
+      if ('sha256:$digest' != expectedDigest) {
         throw const FormatException('安装包 SHA-256 校验失败');
       }
+      if (await destFile.exists()) {
+        await destFile.delete();
+      }
       return await tempFile.rename(destFile.path);
-    } catch (_) {
-      if (await tempFile.exists()) await tempFile.delete();
-      await downloadDir.delete();
+    } catch (e) {
+      // 安全校验失败或用户主动取消时清理临时文件；网络抖动/超时保留部分文件以便断点续传
+      if (e is FormatException || e is UpdateDownloadCancelledException) {
+        if (await tempFile.exists()) await tempFile.delete();
+        if (await downloadDir.exists() && await downloadDir.list().isEmpty) {
+          await downloadDir.delete();
+        }
+      }
       rethrow;
     } finally {
       if (_injectedClient == null) {

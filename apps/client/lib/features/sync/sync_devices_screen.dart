@@ -33,6 +33,10 @@ class _SyncDevicesScreenState extends ConsumerState<SyncDevicesScreen> {
   bool _allowLanHttp = false;
   bool _wifiOnlyAutoSync = true;
   bool _autoSyncEnabled = true;
+  bool _syncOnStartup = true;
+  bool _syncOnChange = true;
+  bool _syncOnResume = true;
+  int _syncIntervalMinutes = 0;
   bool _obscureWebdavPass = true;
   bool _busy = false;
   bool _restoreSucceeded = false;
@@ -57,6 +61,10 @@ class _SyncDevicesScreenState extends ConsumerState<SyncDevicesScreen> {
     _allowLanHttp = cfg.allowInsecureLanHttp;
     _wifiOnlyAutoSync = cfg.wifiOnlyAutoSync;
     _autoSyncEnabled = cfg.autoSyncEnabled;
+    _syncOnStartup = cfg.autoSyncOnStartup;
+    _syncOnChange = cfg.autoSyncOnChange;
+    _syncOnResume = cfg.autoSyncOnResume;
+    _syncIntervalMinutes = cfg.autoSyncIntervalMinutes;
   }
 
   @override
@@ -91,6 +99,10 @@ class _SyncDevicesScreenState extends ConsumerState<SyncDevicesScreen> {
       allowInsecureLanHttp: _allowLanHttp,
       wifiOnlyAutoSync: _wifiOnlyAutoSync,
       autoSyncEnabled: _autoSyncEnabled,
+      autoSyncOnStartup: _syncOnStartup,
+      autoSyncOnChange: _syncOnChange,
+      autoSyncOnResume: _syncOnResume,
+      autoSyncIntervalMinutes: _syncIntervalMinutes,
       deviceId: prev.deviceId.isEmpty ? _uuid.v4() : prev.deviceId,
     );
   }
@@ -113,6 +125,27 @@ class _SyncDevicesScreenState extends ConsumerState<SyncDevicesScreen> {
           _isError = true;
           _statusMsg = '无法将同步配置保存到系统安全存储';
         });
+      }
+    }
+  }
+
+  Future<void> _updateAutoSync(VoidCallback update) async {
+    setState(update);
+    final draft = _buildCurrentConfig();
+    try {
+      await ref.read(appThemeProvider.notifier).updateSyncConfig((current) => current.copyWith(
+        autoSyncEnabled: draft.autoSyncEnabled,
+        autoSyncOnStartup: draft.autoSyncOnStartup,
+        autoSyncOnChange: draft.autoSyncOnChange,
+        autoSyncOnResume: draft.autoSyncOnResume,
+        autoSyncIntervalMinutes: draft.autoSyncIntervalMinutes,
+        wifiOnlyAutoSync: draft.wifiOnlyAutoSync,
+      ));
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+          content: Text('无法保存自动同步设置'),
+        ));
       }
     }
   }
@@ -382,12 +415,7 @@ class _SyncDevicesScreenState extends ConsumerState<SyncDevicesScreen> {
             previousCloudPassword: previousCloudPassword,
             forceOverwriteRemote: forceOverwriteRemote,
           );
-      await ref.read(appThemeProvider.notifier).setSyncConfig(
-            cfg.copyWith(
-              highestSeenRevision: report.newVaultRevision,
-              lastSyncAt: report.syncedAt,
-            ),
-          );
+      await ref.read(appThemeProvider.notifier).recordSyncResult(cfg, report);
       ref.read(vaultSessionProvider.notifier).refreshAll();
       if (mounted) {
         final parts = <String>[
@@ -782,21 +810,51 @@ class _SyncDevicesScreenState extends ConsumerState<SyncDevicesScreen> {
                   const SizedBox(height: 8),
                   Card(
                     elevation: 0,
-                    child: Column(
+                    child: ExpansionTile(
+                      title: const Text('自动同步'),
+                      subtitle: Text(_autoSyncEnabled ? '已开启' : '已关闭'),
                       children: [
                         SwitchListTile(
-                          title: const Text('变更与切回前台自动同步'),
-                          subtitle: const Text('修改条目后自动静默同步，切回应用时自动拉取更新'),
+                          title: const Text('启用自动同步'),
                           value: _autoSyncEnabled,
-                          onChanged: (v) =>
-                              setState(() => _autoSyncEnabled = v),
+                          onChanged: (v) => _updateAutoSync(() => _autoSyncEnabled = v),
                         ),
-                        const Divider(height: 1),
                         SwitchListTile(
-                          title: const Text('仅通过 Wi-Fi 自动同步'),
+                          title: const Text('启动后同步一次'),
+                          subtitle: const Text('每次启动后首次解锁时同步'),
+                          value: _syncOnStartup,
+                          onChanged: _autoSyncEnabled ? (v) => _updateAutoSync(() => _syncOnStartup = v) : null,
+                        ),
+                        ListTile(
+                          title: const Text('定时同步'),
+                          subtitle: const Text('应用在前台且保险库解锁时'),
+                          trailing: DropdownButton<int>(
+                            value: _syncIntervalMinutes,
+                            items: [
+                              const DropdownMenuItem(value: 0, child: Text('关闭')),
+                              for (final minutes in SyncConfig.autoSyncIntervals)
+                                DropdownMenuItem(value: minutes, child: Text('每 $minutes 分钟')),
+                            ],
+                            onChanged: !_autoSyncEnabled ? null : (value) {
+                              if (value != null) _updateAutoSync(() => _syncIntervalMinutes = value);
+                            },
+                          ),
+                        ),
+                        SwitchListTile(
+                          title: const Text('修改条目后同步'),
+                          value: _syncOnChange,
+                          onChanged: _autoSyncEnabled ? (v) => _updateAutoSync(() => _syncOnChange = v) : null,
+                        ),
+                        SwitchListTile(
+                          title: const Text('返回应用时同步'),
+                          subtitle: const Text('距离上次成功同步至少 3 分钟'),
+                          value: _syncOnResume,
+                          onChanged: _autoSyncEnabled ? (v) => _updateAutoSync(() => _syncOnResume = v) : null,
+                        ),
+                        SwitchListTile(
+                          title: const Text('仅通过 Wi-Fi 或有线网络同步'),
                           value: _wifiOnlyAutoSync,
-                          onChanged: (v) =>
-                              setState(() => _wifiOnlyAutoSync = v),
+                          onChanged: _autoSyncEnabled ? (v) => _updateAutoSync(() => _wifiOnlyAutoSync = v) : null,
                         ),
                       ],
                     ),

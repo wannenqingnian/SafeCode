@@ -5,6 +5,8 @@ import 'package:path/path.dart' as p;
 import 'package:safecode/core/crypto/crypto_engine.dart';
 import 'package:safecode/core/crypto/crypto_models.dart';
 import 'package:safecode/core/importers/general_importer_exporter.dart';
+import 'package:safecode/core/security/android_security_service.dart';
+import 'package:safecode/core/state/vault_providers.dart';
 import 'package:safecode/core/update/update_service.dart';
 import 'package:safecode/core/vault/vault_database.dart';
 import 'package:safecode/core/vault/vault_models.dart';
@@ -222,6 +224,128 @@ void main() {
       targetDirOverride: dir,
     );
     expect(await verified.readAsBytes(), bytes);
+  });
+
+  test('UpdateService resumes interrupted downloads via HTTP Range and reuses verified cache', () async {
+    final bytes = 'SafeCode package fixture'.codeUnits;
+    const expectedDigest =
+        '444186f659e6845fcd11f22fd69d5cbd01837bdfba29588359035b15dabe215b';
+    var requestCount = 0;
+    String? secondRangeHeader;
+
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => server.close(force: true));
+    server.listen((request) async {
+      requestCount++;
+      if (requestCount == 1) {
+        // 模拟第一次下载在传输一半时网络中断
+        final socket = await request.response.detachSocket(writeHeaders: false);
+        socket.add(
+          'HTTP/1.1 200 OK\r\n'
+                  'Content-Length: ${bytes.length}\r\n'
+                  'Connection: close\r\n\r\n'
+              .codeUnits,
+        );
+        socket.add(bytes.sublist(0, 10));
+        await socket.flush();
+        socket.destroy();
+        return;
+      }
+      secondRangeHeader = request.headers.value(HttpHeaders.rangeHeader);
+      expect(secondRangeHeader, 'bytes=10-');
+      request.response.statusCode = HttpStatus.partialContent;
+      request.response.headers.set(
+        HttpHeaders.contentRangeHeader,
+        'bytes 10-${bytes.length - 1}/${bytes.length}',
+      );
+      request.response.contentLength = bytes.length - 10;
+      request.response.add(bytes.sublist(10));
+      await request.response.close();
+    });
+
+    final client = _LocalUpdateClient(server.port);
+    addTearDown(client.dispose);
+    final dir = await Directory.systemTemp.createTemp('safecode_update_resume_');
+    addTearDown(() async {
+      if (await dir.exists()) {
+        await dir.delete(recursive: true);
+      }
+    });
+
+    final service = UpdateService(httpClient: client);
+    final asset = UpdateAsset(
+      name: 'SafeCode-v9.0.0-android-arm64.apk',
+      downloadUrl:
+          '${UpdateService.releasesPageUrl}/download/v9.0.0/SafeCode-v9.0.0-android-arm64.apk',
+      sizeBytes: bytes.length,
+      digest: 'sha256:$expectedDigest',
+    );
+
+    // 第一次下载中断
+    await expectLater(
+      service.downloadAsset(asset, targetDirOverride: dir),
+      throwsA(isA<HttpException>()),
+    );
+
+    // 第二次自动从第 10 字节断点续传并完成校验
+    final progressPoints = <int>[];
+    final resumed = await service.downloadAsset(
+      asset,
+      targetDirOverride: dir,
+      onProgress: (r, _) => progressPoints.add(r),
+    );
+    expect(secondRangeHeader, 'bytes=10-');
+    expect(progressPoints.first, 10);
+    expect(progressPoints.last, bytes.length);
+    expect(await resumed.readAsBytes(), bytes);
+    expect(requestCount, 2);
+
+    // 第三次调用直接复用已通过 SHA-256 校验的本地安装包，不再发起网络请求
+    final cached = await service.downloadAsset(asset, targetDirOverride: dir);
+    expect(cached.path, resumed.path);
+    expect(requestCount, 2);
+  });
+
+  test('VaultSessionNotifier suspends idle auto-lock during active update downloads', () async {
+    TestWidgetsFlutterBinding.ensureInitialized();
+    final db = VaultDatabase(
+      customPath: inMemoryDatabasePath,
+      databaseFactoryOverride: databaseFactoryFfi,
+    );
+    addTearDown(db.close);
+    final crypto = DartCryptoEngine();
+    final repo = VaultRepository(database: db, crypto: crypto);
+    await repo.initializeNewVault(
+      masterPassword: 'TestMasterPassword!123',
+      kdfParamsOverride: KdfParams(
+        memoryKiB: 1024,
+        iterations: 1,
+        parallelism: 1,
+        salt: crypto.generateRandomBytes(32),
+      ),
+      enforceMinKdfParams: false,
+    );
+
+    final notifier = VaultSessionNotifier(
+      repo,
+      AndroidSecurityService(),
+      idleLockDuration: const Duration(milliseconds: 80),
+    );
+    addTearDown(notifier.dispose);
+    await notifier.checkStatus();
+    expect(notifier.state.status, VaultAuthStatus.unlocked);
+
+    // 模拟更新下载开始：暂缓空闲锁定
+    notifier.suspendAutoLock();
+    expect(notifier.isAutoLockSuspended, isTrue);
+    await Future<void>.delayed(const Duration(milliseconds: 160));
+    expect(notifier.state.status, VaultAuthStatus.unlocked);
+
+    // 下载结束恢复自动锁定后，空闲计时器重新生效
+    notifier.resumeAutoLock();
+    expect(notifier.isAutoLockSuspended, isFalse);
+    await Future<void>.delayed(const Duration(milliseconds: 160));
+    expect(notifier.state.status, VaultAuthStatus.locked);
   });
 
 }

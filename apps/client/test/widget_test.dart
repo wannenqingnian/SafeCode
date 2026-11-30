@@ -12,10 +12,23 @@ import 'package:safecode/core/theme/liquid_glass.dart';
 import 'package:safecode/features/auth/setup_unlock_screen.dart';
 import 'package:safecode/features/autofill/autofill_picker_screen.dart';
 import 'package:safecode/features/generator/generator_screen.dart';
+import 'package:safecode/features/generator/generator_preferences.dart';
 import 'package:safecode/features/settings/passkey_settings_screen.dart';
 import 'package:safecode/features/settings/settings_screen.dart';
 import 'package:safecode/features/sync/sync_devices_screen.dart';
 import 'package:safecode/features/vault/vault_list_screen.dart';
+
+class _InMemoryGeneratorPreferencesStore extends GeneratorPreferencesStore {
+  GeneratorPreferences stored = const GeneratorPreferences();
+
+  @override
+  Future<GeneratorPreferences> load({bool editor = false}) async => stored;
+
+  @override
+  void save(GeneratorPreferences preferences, {bool editor = false}) {
+    stored = preferences;
+  }
+}
 
 class _TestVaultSessionNotifier extends VaultSessionNotifier {
   _TestVaultSessionNotifier(List<VaultItem> items)
@@ -76,6 +89,48 @@ class _AutoBiometricNotifier extends _TestVaultSessionNotifier {
 }
 
 void main() {
+  testWidgets('Vault list marks passkeys and category groups can collapse', (tester) async {
+    final now = DateTime.utc(2026);
+    final entry = VaultItem(
+      id: 'key-item', vaultId: 'default', type: VaultItemType.websiteLogin,
+      payload: VaultItemPayload(
+        title: 'Test account', username: 'tester',
+        passkeys: [PasskeyCredential(credentialId: 'fixture', rpId: 'example.com',
+          userHandle: '', username: 'tester', privateKeyPkcs8: '', createdAt: now)],
+      ),
+      createdAt: now, updatedAt: now,
+    );
+    await tester.pumpWidget(ProviderScope(
+      overrides: [vaultSessionProvider.overrideWith((_) => _TestVaultSessionNotifier([entry]))],
+      child: const MaterialApp(home: VaultListScreen()),
+    ));
+    await tester.pumpAndSettle();
+    expect(find.text('通行密钥 · tester'), findsOneWidget);
+    tester.state<ScaffoldState>(find.byType(Scaffold).first).openDrawer();
+    await tester.pumpAndSettle();
+    expect(find.text('通行密钥'), findsOneWidget);
+    expect(find.text('信用卡'), findsOneWidget);
+    await tester.tap(find.text('分类'));
+    await tester.pumpAndSettle();
+    expect(find.text('信用卡'), findsNothing);
+    await tester.tap(find.text('分类'));
+    await tester.pumpAndSettle();
+    expect(find.text('信用卡'), findsOneWidget);
+
+    tester.state<ScaffoldState>(find.byType(Scaffold).first).closeDrawer();
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(1400, 850);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('折叠分类侧栏'));
+    await tester.pumpAndSettle();
+    expect(find.text('信用卡'), findsNothing);
+    await tester.tap(find.byTooltip('展开分类侧栏'));
+    await tester.pumpAndSettle();
+    expect(find.text('信用卡'), findsOneWidget);
+  });
+
   testWidgets('Passkey setup stays available when the key list fails', (tester) async {
     const channel = MethodChannel('com.safecode.safecode/security');
     final messenger = tester.binding.defaultBinaryMessenger;
@@ -142,8 +197,13 @@ void main() {
   testWidgets('GeneratorScreen renders and switches modes cleanly',
       (WidgetTester tester) async {
     await tester.pumpWidget(
-      const ProviderScope(
-        child: MaterialApp(home: GeneratorScreen()),
+      ProviderScope(
+        overrides: [
+          generatorPreferencesProvider.overrideWithValue(
+            _InMemoryGeneratorPreferencesStore(),
+          ),
+        ],
+        child: const MaterialApp(home: GeneratorScreen()),
       ),
     );
     await tester.pumpAndSettle();

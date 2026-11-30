@@ -8,6 +8,7 @@
 #include <memory>
 
 #include "win32_window.h"
+#include "windows_hello_autotype.h"
 
 // A window that does nothing but host a Flutter view.
 class FlutterWindow : public Win32Window {
@@ -31,6 +32,7 @@ class FlutterWindow : public Win32Window {
   std::unique_ptr<flutter::FlutterViewController> flutter_controller_;
   std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>>
       windows_security_channel_;
+  std::unique_ptr<WindowsHelloAndAutoType> hello_and_autotype_;
   HWND session_notification_window_ = nullptr;
   bool session_locked_ = false;
 };

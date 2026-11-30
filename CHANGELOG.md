@@ -2,6 +2,19 @@
 
 > **重要提示：除 Android 端外，其余平台及组件（Windows / macOS / Linux / iOS / Web / 浏览器扩展 / 自托管同步服务端）均未经过实际测试。**
 
+## [v0.1.13] - 2026-11-30
+
+### 桌面端与浏览器扩展加密互联、自动填充与导入增强
+- **浏览器扩展 0.2.0 与桌面端加密桥接**：新增 `browser_bridge_server.dart` 与 `bridge_client.js`、`autofill_core.js`，扩展通过 `http://127.0.0.1` 与本地 SafeCode 桌面端建立 ECDH 配对通道（含来源校验、重放防护、配对码与撤销），支持在扩展内直接读取保险库条目并填充、自动保存与更新，不再依赖复制粘贴。
+- **内联填充菜单与银行卡/身份填充**：扩展 `content.js` 增加内联候选菜单、多字段表单识别与银行卡、身份信息类填充，`popup.html` / `popup.js` 同步更新；扩展测试从 3 项扩充至 7 项。
+- **键盘自动输入（Auto-Type）**：新增 `auto_type_service.dart` 与 Windows `windows_hello_autotype.cpp/.h`，可按前台窗口标题、域名与进程名匹配条目，展开 `{USERNAME}{TAB}{PASSWORD}{ENTER}` 式输入序列，并经 Windows Hello 校验后注入。
+- **系统保存与更新提示**：新增 Android 自动填充保存链路（`AutofillSaveRequestInfo`、`MainActivity`、`SafeCodeAutofillService`），仅在唯一同域名同账号时自动更新密码。
+- **KeePass `.kdbx` 与 1Password `.1pux` 导入**：新增 `kdbx_importer.dart`（支持 KDBX 4.x、Argon2id、ChaCha20、Keyfile、嵌套分组与内部二进制附件）与 `onepux_importer.dart`，导入向导同步接入。
+- **可恢复的更新下载**：新增 `update_download_provider.dart`，支持 HTTP Range 断点续传、已校验缓存复用与下载取消，并在下载期间暂停闲置自动锁定；`UpdateService` 与相关测试同步增强。
+- **生成器偏好持久化**：新增 `generator_preferences.dart` 保存生成模式、长度、字符集、词组数与 PIN 长度；存储不可用时回退默认值（2 秒超时）以免界面卡住。
+- **自动同步策略设置**：`auto_sync_test.dart` 覆盖自动同步设置保存、旧配置兼容、启动同步与前台/网络状态切换。
+- **iOS / macOS 生物识别桥接**：新增 `AppleBiometricBridge.swift`、`MacOSBiometricBridge.swift` 与 iOS `CredentialProviderViewController.swift`，接入系统身份验证与凭据提供程序。
+
 ## [v0.1.12] - 2026-11-30
 
 ### 通行密钥（Passkey）系统设置诊断与引导优化

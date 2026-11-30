@@ -6,7 +6,7 @@ import io.flutter.embedding.android.FlutterActivityLaunchConfigs
 class AutofillAuthenticationActivity : MainActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        if (!hasPendingAutofill()) finish()
+        if (!hasPendingAutofill() && !hasPendingAutofillSave()) finish()
     }
 
     override fun finish() {

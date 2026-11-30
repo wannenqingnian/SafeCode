@@ -64,6 +64,7 @@ open class MainActivity : FlutterFragmentActivity() {
     companion object {
         private const val SECURITY_CHANNEL = "com.safecode.safecode/security"
         internal const val ACTION_AUTOFILL = "com.safecode.safecode.ACTION_AUTOFILL"
+        internal const val ACTION_AUTOFILL_SAVE = "com.safecode.safecode.ACTION_AUTOFILL_SAVE"
         private const val WINDOW_PREFS = "safecode_window_prefs"
         private const val PREF_SCREEN_SECURE = "screen_secure"
     }
@@ -76,6 +77,7 @@ open class MainActivity : FlutterFragmentActivity() {
     private var pendingUsernameId: AutofillId? = null
     private var pendingPasswordId: AutofillId? = null
     private var pendingAutofillClientState: Bundle? = null
+    private var pendingSaveRequest: Map<String, String>? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -130,6 +132,19 @@ open class MainActivity : FlutterFragmentActivity() {
 
     @Suppress("DEPRECATION")
     private fun captureAutofillIntent(intent: Intent?) {
+        if (this is AutofillAuthenticationActivity && intent?.action == ACTION_AUTOFILL_SAVE) {
+            val pwd = intent.getStringExtra("autofill_save_password").orEmpty()
+            if (pwd.isNotEmpty()) {
+                pendingSaveRequest = mapOf(
+                    "packageName" to intent.getStringExtra("autofill_save_package").orEmpty(),
+                    "webDomain" to intent.getStringExtra("autofill_save_domain").orEmpty(),
+                    "username" to intent.getStringExtra("autofill_save_username").orEmpty(),
+                    "password" to pwd,
+                )
+            }
+            intent.removeExtra("autofill_save_password")
+            return
+        }
         if (this !is AutofillAuthenticationActivity || intent?.action != ACTION_AUTOFILL) return
         clearPendingAutofill()
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
@@ -260,6 +275,7 @@ open class MainActivity : FlutterFragmentActivity() {
                         result.success(null)
                     }
                     "getPasskeyProviderStatus" -> result.success(PasskeyProviderSettings.status(this))
+                    "isAutofillHost" -> result.success(this is AutofillAuthenticationActivity)
                     "openPasskeyProviderSettings" -> {
                         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
                             result.error("PASSKEY_UNSUPPORTED", "通行密钥提供程序需要 Android 14 或更新版本", null)
@@ -589,10 +605,21 @@ open class MainActivity : FlutterFragmentActivity() {
                         result.success(null)
                         finish()
                     }
+                    "takePendingAutofillSaveRequest" -> {
+                        val request = pendingSaveRequest
+                        pendingSaveRequest = null
+                        result.success(request)
+                    }
+                    "finishAutofillSave" -> {
+                        result.success(null)
+                        if (this is AutofillAuthenticationActivity && intent?.action == ACTION_AUTOFILL_SAVE) finish()
+                    }
                     else -> result.notImplemented()
                 }
             }
     }
+
+    protected fun hasPendingAutofillSave(): Boolean = pendingSaveRequest != null
 
     private fun loadCachedAppIcon(pkg: String, loader: () -> ByteArray?): ByteArray? {
         iconMemCache[pkg]?.let { return it }

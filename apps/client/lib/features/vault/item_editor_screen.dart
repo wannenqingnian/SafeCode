@@ -11,6 +11,7 @@ import '../../core/security/android_security_service.dart';
 import '../../core/state/vault_providers.dart';
 import '../../core/vault/card_templates.dart';
 import '../../core/vault/vault_models.dart';
+import '../generator/generator_preferences.dart';
 import 'totp_qr_scanner_screen.dart';
 
 class _EditableField {
@@ -29,8 +30,6 @@ class _EditableField {
 
   void dispose() => controller.dispose();
 }
-
-enum _InlineGenMode { password, passphrase, pin }
 
 /// 轻量下划线风格动态字段卡片编辑器：
 /// - 密码字段：支持自定义样式的密码生成器弹窗 + 5 段强度条 + 历史密码查看/恢复
@@ -254,17 +253,22 @@ class _ItemEditorScreenState extends ConsumerState<ItemEditorScreen> {
   /// 自定义样式密码生成器底部面板（可自由改长度、大小写、数字、符号、口令、PIN）
   Future<void> _openInlinePasswordGenerator(_EditableField field) async {
     final generator = ref.read(passwordGeneratorProvider);
-    var mode = _InlineGenMode.password;
-    var options = const PasswordGeneratorOptions(length: 16);
-    var wordCount = 4;
-    var pinLength = 6;
+    final store = ref.read(generatorPreferencesProvider);
+    final preferences = await store.load(editor: true);
+    if (!mounted) return;
+    var mode = preferences.mode;
+    var options = preferences.password;
+    var wordCount = preferences.wordCount;
+    var pinLength = preferences.pinLength;
 
-    String buildPwd() => switch (mode) {
-          _InlineGenMode.password => generator.generatePassword(options),
-          _InlineGenMode.passphrase =>
-            generator.generatePassphrase(wordCount: wordCount),
-          _InlineGenMode.pin => generator.generatePin(length: pinLength),
-        };
+    GeneratorPreferences currentOptions() => GeneratorPreferences(
+          mode: mode,
+          password: options,
+          wordCount: wordCount,
+          pinLength: pinLength,
+        );
+    String buildPwd() => currentOptions().generate(generator);
+    void remember() => store.save(currentOptions(), editor: true);
 
     var preview = buildPwd();
 
@@ -290,18 +294,18 @@ class _ItemEditorScreenState extends ConsumerState<ItemEditorScreen> {
                           ),
                     ),
                     const SizedBox(height: 12),
-                    SegmentedButton<_InlineGenMode>(
+                    SegmentedButton<GeneratorMode>(
                       segments: const [
                         ButtonSegment(
-                          value: _InlineGenMode.password,
+                          value: GeneratorMode.password,
                           label: Text('随机密码'),
                         ),
                         ButtonSegment(
-                          value: _InlineGenMode.passphrase,
+                          value: GeneratorMode.passphrase,
                           label: Text('可读口令'),
                         ),
                         ButtonSegment(
-                          value: _InlineGenMode.pin,
+                          value: GeneratorMode.pin,
                           label: Text('PIN 码'),
                         ),
                       ],
@@ -311,6 +315,7 @@ class _ItemEditorScreenState extends ConsumerState<ItemEditorScreen> {
                           mode = s.first;
                           preview = buildPwd();
                         });
+                        remember();
                       },
                     ),
                     const SizedBox(height: 12),
@@ -348,7 +353,7 @@ class _ItemEditorScreenState extends ConsumerState<ItemEditorScreen> {
                       ),
                     ),
                     const SizedBox(height: 8),
-                    if (mode == _InlineGenMode.password) ...[
+                    if (mode == GeneratorMode.password) ...[
                       Row(
                         children: [
                           Text('长度: ${options.length}'),
@@ -362,6 +367,7 @@ class _ItemEditorScreenState extends ConsumerState<ItemEditorScreen> {
                                 options = options.copyWith(length: v.round());
                                 preview = buildPwd();
                               }),
+                              onChangeEnd: (_) => remember(),
                             ),
                           ),
                         ],
@@ -376,6 +382,7 @@ class _ItemEditorScreenState extends ConsumerState<ItemEditorScreen> {
                             onSelected: (v) => setSheetState(() {
                               options = options.copyWith(includeUppercase: v);
                               preview = buildPwd();
+                              remember();
                             }),
                           ),
                           FilterChip(
@@ -384,6 +391,7 @@ class _ItemEditorScreenState extends ConsumerState<ItemEditorScreen> {
                             onSelected: (v) => setSheetState(() {
                               options = options.copyWith(includeLowercase: v);
                               preview = buildPwd();
+                              remember();
                             }),
                           ),
                           FilterChip(
@@ -392,6 +400,7 @@ class _ItemEditorScreenState extends ConsumerState<ItemEditorScreen> {
                             onSelected: (v) => setSheetState(() {
                               options = options.copyWith(includeDigits: v);
                               preview = buildPwd();
+                              remember();
                             }),
                           ),
                           FilterChip(
@@ -400,6 +409,7 @@ class _ItemEditorScreenState extends ConsumerState<ItemEditorScreen> {
                             onSelected: (v) => setSheetState(() {
                               options = options.copyWith(includeSymbols: v);
                               preview = buildPwd();
+                              remember();
                             }),
                           ),
                           FilterChip(
@@ -408,11 +418,12 @@ class _ItemEditorScreenState extends ConsumerState<ItemEditorScreen> {
                             onSelected: (v) => setSheetState(() {
                               options = options.copyWith(excludeAmbiguous: v);
                               preview = buildPwd();
+                              remember();
                             }),
                           ),
                         ],
                       ),
-                    ] else if (mode == _InlineGenMode.passphrase) ...[
+                    ] else if (mode == GeneratorMode.passphrase) ...[
                       Row(
                         children: [
                           Text('词数: $wordCount'),
@@ -426,6 +437,7 @@ class _ItemEditorScreenState extends ConsumerState<ItemEditorScreen> {
                                 wordCount = v.round();
                                 preview = buildPwd();
                               }),
+                              onChangeEnd: (_) => remember(),
                             ),
                           ),
                         ],
@@ -444,6 +456,7 @@ class _ItemEditorScreenState extends ConsumerState<ItemEditorScreen> {
                                 pinLength = v.round();
                                 preview = buildPwd();
                               }),
+                              onChangeEnd: (_) => remember(),
                             ),
                           ),
                         ],

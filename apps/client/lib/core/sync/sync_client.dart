@@ -48,6 +48,10 @@ class SyncConfig {
     this.allowInsecureLanHttp = false,
     this.wifiOnlyAutoSync = true,
     this.autoSyncEnabled = false,
+    this.autoSyncOnStartup = true,
+    this.autoSyncOnChange = true,
+    this.autoSyncOnResume = true,
+    this.autoSyncIntervalMinutes = 0,
     this.deviceId = '',
     this.deviceName = 'Android Device',
     this.lastSyncAt,
@@ -66,6 +70,11 @@ class SyncConfig {
   final bool allowInsecureLanHttp;
   final bool wifiOnlyAutoSync;
   final bool autoSyncEnabled;
+  final bool autoSyncOnStartup;
+  final bool autoSyncOnChange;
+  final bool autoSyncOnResume;
+  final int autoSyncIntervalMinutes;
+  static const autoSyncIntervals = [1, 5, 15, 30, 60, 120];
   final String deviceId;
   final String deviceName;
   final DateTime? lastSyncAt;
@@ -111,6 +120,10 @@ class SyncConfig {
     bool? allowInsecureLanHttp,
     bool? wifiOnlyAutoSync,
     bool? autoSyncEnabled,
+    bool? autoSyncOnStartup,
+    bool? autoSyncOnChange,
+    bool? autoSyncOnResume,
+    int? autoSyncIntervalMinutes,
     String? deviceId,
     String? deviceName,
     DateTime? lastSyncAt,
@@ -130,6 +143,10 @@ class SyncConfig {
       allowInsecureLanHttp: allowInsecureLanHttp ?? this.allowInsecureLanHttp,
       wifiOnlyAutoSync: wifiOnlyAutoSync ?? this.wifiOnlyAutoSync,
       autoSyncEnabled: autoSyncEnabled ?? this.autoSyncEnabled,
+      autoSyncOnStartup: autoSyncOnStartup ?? this.autoSyncOnStartup,
+      autoSyncOnChange: autoSyncOnChange ?? this.autoSyncOnChange,
+      autoSyncOnResume: autoSyncOnResume ?? this.autoSyncOnResume,
+      autoSyncIntervalMinutes: autoSyncIntervalMinutes ?? this.autoSyncIntervalMinutes,
       deviceId: deviceId ?? this.deviceId,
       deviceName: deviceName ?? this.deviceName,
       lastSyncAt: clearLastSyncAt ? null : (lastSyncAt ?? this.lastSyncAt),
@@ -150,6 +167,10 @@ class SyncConfig {
         'allowInsecureLanHttp': allowInsecureLanHttp,
         'wifiOnlyAutoSync': wifiOnlyAutoSync,
         'autoSyncEnabled': autoSyncEnabled,
+        'autoSyncOnStartup': autoSyncOnStartup,
+        'autoSyncOnChange': autoSyncOnChange,
+        'autoSyncOnResume': autoSyncOnResume,
+        'autoSyncIntervalMinutes': autoSyncIntervalMinutes,
         'deviceId': deviceId,
         'deviceName': deviceName,
         'lastSyncAt': lastSyncAt?.toUtc().toIso8601String(),
@@ -172,6 +193,12 @@ class SyncConfig {
         allowInsecureLanHttp: json['allowInsecureLanHttp'] as bool? ?? false,
         wifiOnlyAutoSync: json['wifiOnlyAutoSync'] as bool? ?? true,
         autoSyncEnabled: json['autoSyncEnabled'] as bool? ?? false,
+        autoSyncOnStartup: json['autoSyncOnStartup'] != false,
+        autoSyncOnChange: json['autoSyncOnChange'] != false,
+        autoSyncOnResume: json['autoSyncOnResume'] != false,
+        autoSyncIntervalMinutes: autoSyncIntervals.contains(json['autoSyncIntervalMinutes'])
+            ? json['autoSyncIntervalMinutes'] as int
+            : 0,
         deviceId: json['deviceId'] as String? ?? '',
         deviceName: json['deviceName'] as String? ?? 'Android Device',
         lastSyncAt: json['lastSyncAt'] != null

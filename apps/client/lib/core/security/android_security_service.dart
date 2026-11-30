@@ -18,6 +18,62 @@ class AutofillRequestInfo {
   final bool needsPassword;
 
   bool get isValid => packageName.isNotEmpty || webDomain.isNotEmpty;
+
+  bool matchesItem(VaultItem item) {
+    final pkg = packageName.trim().toLowerCase();
+    final domain = webDomain.trim().toLowerCase();
+    if (domain.isNotEmpty) {
+      final target = Uri.tryParse('https://$domain');
+      if (target == null) return false;
+      return item.payload.urls.any((value) {
+        final url = value.trim();
+        final uri = Uri.tryParse(url.contains('://') ? url : 'https://$url');
+        return uri != null &&
+            uri.scheme == 'https' &&
+            uri.userInfo.isEmpty &&
+            uri.host.isNotEmpty &&
+            uri.host.toLowerCase() == target.host.toLowerCase() &&
+            uri.port == target.port;
+      });
+    }
+    if (pkg.isEmpty) return false;
+    return item.payload.customFields.any(
+          (field) => field.fieldType == 'app' &&
+              InstalledAppInfo.extractPackageName(field.value).toLowerCase() == pkg,
+        ) || item.payload.urls.any(
+          (url) => InstalledAppInfo.extractPackageName(url).toLowerCase() == pkg,
+        );
+  }
+}
+
+class AutofillSaveRequestInfo {
+  const AutofillSaveRequestInfo({
+    required this.packageName,
+    required this.webDomain,
+    required this.username,
+    required this.password,
+  });
+
+  final String packageName;
+  final String webDomain;
+  final String username;
+  final String password;
+
+  bool get isValid => password.isNotEmpty && (packageName.isNotEmpty || webDomain.isNotEmpty);
+
+  VaultItem? findExisting(Iterable<VaultItem> items) {
+    final account = username.trim();
+    if (account.isEmpty) return null;
+    final source = AutofillRequestInfo(packageName: packageName, webDomain: webDomain);
+    final matches = items.where((item) {
+      final payload = item.payload;
+      final savedAccount = payload.username.isEmpty ? payload.email : payload.username;
+      return !item.isDeleted && !payload.isArchived && payload.allowAutofill &&
+          (item.type == VaultItemType.appLogin || item.type == VaultItemType.websiteLogin) &&
+          savedAccount.trim() == account && source.matchesItem(item);
+    }).take(2).toList();
+    return matches.length == 1 ? matches.single : null;
+  }
 }
 
 class InstalledAppInfo {
@@ -140,7 +196,8 @@ class AndroidSecurityService {
   }
 
   Future<void> enrollBiometric(Uint8List userKey) async {
-    await _channel.invokeMethod<bool>('enrollBiometric', {'userKey': userKey});
+    final saved = await _channel.invokeMethod<bool>('enrollBiometric', {'userKey': userKey});
+    if (saved != true) throw StateError('无法启用系统生物识别');
   }
 
   Future<Uint8List> unlockWithBiometric() async {
@@ -161,6 +218,14 @@ class AndroidSecurityService {
 
   Future<String?> getPasskeyProviderStatus() =>
       _channel.invokeMethod<String>('getPasskeyProviderStatus');
+
+  Future<bool> isAutofillHost() async {
+    try {
+      return await _channel.invokeMethod<bool>('isAutofillHost') ?? false;
+    } on MissingPluginException {
+      return false;
+    }
+  }
 
   Future<String?> openPasskeyProviderSettings() =>
       _channel.invokeMethod<String>('openPasskeyProviderSettings');
@@ -421,6 +486,31 @@ class AndroidSecurityService {
           false;
     } on MissingPluginException {
       return false;
+    }
+  }
+
+  Future<AutofillSaveRequestInfo?> takePendingAutofillSaveRequest() async {
+    try {
+      final raw = await _channel
+          .invokeMapMethod<String, dynamic>('takePendingAutofillSaveRequest');
+      if (raw == null) return null;
+      final req = AutofillSaveRequestInfo(
+        packageName: (raw['packageName'] as String? ?? '').trim(),
+        webDomain: (raw['webDomain'] as String? ?? '').trim(),
+        username: (raw['username'] as String? ?? '').trim(),
+        password: raw['password'] as String? ?? '',
+      );
+      return req.isValid ? req : null;
+    } on MissingPluginException {
+      return null;
+    }
+  }
+
+  Future<void> finishAutofillSave() async {
+    try {
+      await _channel.invokeMethod<void>('finishAutofillSave');
+    } on MissingPluginException {
+      // ignore
     }
   }
 

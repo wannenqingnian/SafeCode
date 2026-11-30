@@ -1,6 +1,18 @@
+import { decideCredentialAction } from './autofill_core.js';
+import {
+  DEFAULT_BRIDGE_URL,
+  callBridgeRpc,
+  checkBridgeHealth,
+  pairWithDesktop,
+} from './bridge_client.js';
 import { decryptJsonWithKey, deriveAesKey, encryptJsonWithKey, generateSecurePassword } from './crypto.js';
-import { matchCredentialUrl } from './domain.js';
+import { httpsOrigin, matchCredentialUrl } from './domain.js';
 import { clearQuickRecord, readQuickRecord, writeQuickRecord } from './quick_storage.js';
+import {
+  createSyncablePasskey,
+  isValidRpIdForOrigin,
+  signPasskeyAssertion,
+} from './webauthn_core.js';
 
 const quickIntervals = [1, 3, 7, 10, 14, 30];
 let unlockedItems = null;
@@ -14,6 +26,34 @@ function lock() {
   unlockedKey = null;
   salt = null;
   fullVerification = null;
+}
+
+async function readBridgeSession() {
+  const { desktopBridgeSession } = await chrome.storage.local.get('desktopBridgeSession');
+  return desktopBridgeSession || null;
+}
+
+async function saveBridgeSession(session) {
+  if (!session) {
+    await chrome.storage.local.remove('desktopBridgeSession');
+  } else {
+    await chrome.storage.local.set({ desktopBridgeSession: session });
+  }
+}
+
+async function queryBridgeOrNull(method, params = {}) {
+  const session = await readBridgeSession();
+  if (!session) return null;
+  try {
+    const res = await callBridgeRpc(session, method, params);
+    await saveBridgeSession(session);
+    return res;
+  } catch (err) {
+    if (String(err?.message || '').includes('unpaired_client')) {
+      await saveBridgeSession(null);
+    }
+    return null;
+  }
 }
 
 async function readSettings() {
@@ -67,17 +107,152 @@ function prefixMatches(expected, input) {
   return difference === 0;
 }
 
-async function handleMessage(msg) {
+function splitLocalItems(url) {
+  const logins = [];
+  const cards = [];
+  const identities = [];
+  for (const item of unlockedItems || []) {
+    const kind = item.kind || 'login';
+    if (kind === 'card') {
+      cards.push(item);
+    } else if (kind === 'identity') {
+      identities.push(item);
+    } else if ((item.urls || []).some((u) => matchCredentialUrl(url, u).matched)) {
+      logins.push(item);
+    }
+  }
+  return { logins, cards, identities };
+}
+
+async function matchForUrl(url) {
+  const origin = httpsOrigin(url);
+  if (!origin) {
+    return { locked: false, source: 'none', matches: [], logins: [], cards: [], identities: [] };
+  }
+
+  // 优先查询已配对的桌面端保险库
+  const bridgeRes = await queryBridgeOrNull('match', { url });
+  if (bridgeRes && bridgeRes.ok) {
+    const logins = bridgeRes.logins || [];
+    return {
+      locked: bridgeRes.locked === true,
+      source: 'desktop',
+      matches: logins,
+      logins,
+      cards: bridgeRes.cards || [],
+      identities: bridgeRes.identities || [],
+    };
+  }
+
+  // 回退到本地扩展保险库
+  if (!unlockedItems) {
+    return { locked: true, source: 'local', matches: [], logins: [], cards: [], identities: [] };
+  }
+  await touchLockTimer();
+  const { logins, cards, identities } = splitLocalItems(url);
+  return {
+    locked: false,
+    source: 'local',
+    matches: logins,
+    logins,
+    cards,
+    identities,
+  };
+}
+
+async function saveLocalItem(item) {
+  if (!unlockedItems || !unlockedKey) return { ok: false, error: '保险库已锁定' };
+  const record = {
+    id: crypto.randomUUID(),
+    kind: item.kind || 'login',
+    title: item.title || '未命名',
+    username: item.username || '',
+    password: item.password || '',
+    urls: item.url ? [item.url] : (item.urls || []),
+    cardholder: item.cardholder || '',
+    cardNumber: item.cardNumber || '',
+    expiry: item.expiry || '',
+    cvv: item.cvv || '',
+    bankName: item.bankName || '',
+    fullName: item.fullName || '',
+    email: item.email || '',
+    phone: item.phone || '',
+    address: item.address || '',
+    idNumber: item.idNumber || '',
+  };
+  const items = [record, ...unlockedItems];
+  const box = await encryptJsonWithKey(items, unlockedKey, salt);
+  await chrome.storage.local.set({ encryptedVault: box });
+  unlockedItems = items;
+  await touchLockTimer();
+  return { ok: true, id: record.id, source: 'local' };
+}
+
+async function updateLocalCredential(id, password, username) {
+  if (!unlockedItems || !unlockedKey) return { ok: false, error: '保险库已锁定' };
+  const idx = unlockedItems.findIndex((i) => i.id === id);
+  if (idx < 0) return { ok: false, error: '未找到对应条目' };
+  const updated = {
+    ...unlockedItems[idx],
+    password,
+    username: username || unlockedItems[idx].username,
+  };
+  const items = [...unlockedItems];
+  items[idx] = updated;
+  const box = await encryptJsonWithKey(items, unlockedKey, salt);
+  await chrome.storage.local.set({ encryptedVault: box });
+  unlockedItems = items;
+  await touchLockTimer();
+  return { ok: true, id, source: 'local' };
+}
+
+async function handlePopupMessage(msg) {
   switch (msg.type) {
     case 'GET_STATUS': {
       const { encryptedVault } = await chrome.storage.local.get('encryptedVault');
       const settings = await readSettings();
+      const bridgeSession = await readBridgeSession();
+      let desktopBridge = { paired: Boolean(bridgeSession), connected: false, unlocked: false };
+      if (bridgeSession) {
+        const statusRes = await queryBridgeOrNull('status');
+        if (statusRes?.ok) {
+          desktopBridge = {
+            paired: true,
+            connected: true,
+            unlocked: statusRes.unlocked === true,
+            itemCount: statusRes.itemCount || 0,
+          };
+        }
+      } else {
+        const health = await checkBridgeHealth(DEFAULT_BRIDGE_URL);
+        desktopBridge.desktopReachable = health.ok === true;
+      }
       return {
         initialized: Boolean(encryptedVault),
-        unlocked: unlockedItems !== null,
+        unlocked: desktopBridge.connected ? desktopBridge.unlocked : unlockedItems !== null,
+        localUnlocked: unlockedItems !== null,
         quickAvailable: Boolean(await readQuickUnlock(settings)),
         quickSettings: settings,
+        desktopBridge,
       };
+    }
+    case 'PAIR_DESKTOP': {
+      try {
+        const session = await pairWithDesktop({
+          baseUrl: msg.baseUrl || DEFAULT_BRIDGE_URL,
+          pairingCode: msg.pairingCode,
+          clientName: msg.clientName || 'SafeCode 浏览器扩展',
+        });
+        await saveBridgeSession(session);
+        const statusRes = await queryBridgeOrNull('status');
+        return { ok: true, unlocked: statusRes?.unlocked === true };
+      } catch (e) {
+        return { ok: false, error: e.message || '配对失败' };
+      }
+    }
+    case 'UNPAIR_DESKTOP': {
+      await saveBridgeSession(null);
+      return { ok: true };
     }
     case 'UNLOCK_OR_INIT': {
       if (typeof msg.password !== 'string' || !msg.password) return { ok: false };
@@ -152,40 +327,208 @@ async function handleMessage(msg) {
     case 'LOCK':
       lock();
       return { ok: true };
-    case 'MATCH_FOR_URL': {
-      if (!unlockedItems) return { locked: true, matches: [] };
-      await touchLockTimer();
-      const matches = unlockedItems.filter((item) =>
-        (item.urls || []).some((u) => matchCredentialUrl(msg.url, u).matched)
-      );
-      return { locked: false, matches };
-    }
+    case 'MATCH_FOR_URL':
+      return matchForUrl(msg.url);
     case 'ADD_ITEM': {
-      if (!unlockedItems || !unlockedKey) return { ok: false, error: '保险库已锁定' };
-      const items = [{
-        id: crypto.randomUUID(),
-        title: msg.item.title || '未命名',
-        username: msg.item.username || '',
-        password: msg.item.password || '',
-        urls: msg.item.url ? [msg.item.url] : [],
-      }, ...unlockedItems];
-      const box = await encryptJsonWithKey(items, unlockedKey, salt);
-      await chrome.storage.local.set({ encryptedVault: box });
-      unlockedItems = items;
-      await touchLockTimer();
-      return { ok: true };
+      const item = msg.item || {};
+      if ((item.kind || 'login') === 'login') {
+        const bridgeRes = await queryBridgeOrNull('save_credential', {
+          title: item.title || '',
+          url: item.url || '',
+          username: item.username || '',
+          password: item.password || '',
+        });
+        if (bridgeRes?.ok) return { ok: true, id: bridgeRes.id, source: 'desktop' };
+      }
+      return saveLocalItem(item);
+    }
+    case 'UPDATE_ITEM': {
+      const bridgeRes = await queryBridgeOrNull('update_credential', {
+        id: msg.id,
+        password: msg.password,
+        username: msg.username,
+      });
+      if (bridgeRes?.ok) return { ok: true, id: bridgeRes.id, source: 'desktop' };
+      return updateLocalCredential(msg.id, msg.password, msg.username);
     }
     case 'GEN_PASSWORD':
-      return { password: generateSecurePassword(msg.length || 16) };
+      return { password: generateSecurePassword(msg.length || 18) };
+    default:
+      return { ok: false };
+  }
+}
+
+async function handleContentMessage(msg, senderUrl) {
+  const origin = httpsOrigin(senderUrl);
+  if (!origin) return { ok: false };
+
+  switch (msg.type) {
+    case 'CONTENT_QUERY_MATCHES':
+      return matchForUrl(senderUrl);
+    case 'CONTENT_GEN_PASSWORD':
+      return { ok: true, password: generateSecurePassword(msg.length || 18) };
+    case 'CONTENT_CHECK_SAVE_OR_UPDATE': {
+      const current = await matchForUrl(senderUrl);
+      if (current.locked) return { action: 'none' };
+      return decideCredentialAction(
+        {
+          url: senderUrl,
+          title: msg.title || new URL(origin).hostname,
+          username: msg.username || '',
+          password: msg.password || '',
+        },
+        current.logins || []
+      );
+    }
+    case 'CONTENT_COMMIT_CREDENTIAL': {
+      if (msg.action === 'update' && msg.id) {
+        const bridgeRes = await queryBridgeOrNull('update_credential', {
+          id: msg.id,
+          password: msg.password || '',
+          username: msg.username || '',
+        });
+        if (bridgeRes?.ok) return { ok: true, source: 'desktop' };
+        return updateLocalCredential(msg.id, msg.password || '', msg.username || '');
+      }
+      if (msg.action === 'save') {
+        const bridgeRes = await queryBridgeOrNull('save_credential', {
+          title: msg.title || new URL(origin).hostname,
+          url: origin,
+          username: msg.username || '',
+          password: msg.password || '',
+        });
+        if (bridgeRes?.ok) return { ok: true, source: 'desktop' };
+        return saveLocalItem({
+          kind: 'login',
+          title: msg.title || new URL(origin).hostname,
+          url: origin,
+          username: msg.username || '',
+          password: msg.password || '',
+        });
+      }
+      return { ok: false };
+    }
+    case 'CONTENT_PASSKEY_LIST': {
+      const rpId = (msg.rpId || '').trim().toLowerCase();
+      if (!isValidRpIdForOrigin(rpId, senderUrl)) {
+        return { ok: false, available: false, passkeys: [] };
+      }
+      const bridgeRes = await queryBridgeOrNull('passkey_list', {
+        rpId,
+        allowCredentialIds: Array.isArray(msg.allowCredentials) ? msg.allowCredentials : [],
+      });
+      if (!bridgeRes || !bridgeRes.ok || bridgeRes.locked) {
+        return {
+          ok: true,
+          available: false,
+          locked: Boolean(bridgeRes?.locked),
+          passkeys: [],
+        };
+      }
+      return {
+        ok: true,
+        available: true,
+        locked: false,
+        passkeys: bridgeRes.passkeys || [],
+      };
+    }
+    case 'CONTENT_PASSKEY_CREATE': {
+      const rpId = (msg.rpId || '').trim().toLowerCase();
+      if (!isValidRpIdForOrigin(rpId, senderUrl) || !msg.challenge || !msg.userHandle || !msg.username) {
+        return { ok: false, fallback: true };
+      }
+      const exclude = Array.isArray(msg.excludeCredentials) ? msg.excludeCredentials : [];
+      if (exclude.length > 0) {
+        const existing = await queryBridgeOrNull('passkey_list', {
+          rpId,
+          allowCredentialIds: exclude,
+        });
+        if (existing?.ok && !existing.locked && (existing.passkeys || []).length > 0) {
+          return { ok: false, errorName: 'InvalidStateError' };
+        }
+      }
+      try {
+        const created = await createSyncablePasskey({
+          rpId,
+          origin,
+          challengeB64Url: msg.challenge,
+          userHandleB64Url: msg.userHandle,
+          username: String(msg.username).trim(),
+        });
+        const saved = await queryBridgeOrNull('passkey_save', {
+          rpId,
+          rpName: msg.rpName || rpId,
+          origin,
+          credentialId: created.credentialId,
+          userHandle: created.userHandle,
+          username: created.username,
+          privateKeyPkcs8: created.privateKeyPkcs8,
+        });
+        if (!saved?.ok) {
+          return { ok: false, fallback: true };
+        }
+        return {
+          ok: true,
+          credential: {
+            credentialId: created.credentialId,
+            clientDataJSON: created.clientDataJSON,
+            authenticatorData: created.authenticatorData,
+            attestationObject: created.attestationObject,
+            publicKeySpki: created.publicKeySpki,
+            publicKeyAlgorithm: created.publicKeyAlgorithm,
+          },
+        };
+      } catch {
+        return { ok: false, fallback: true };
+      }
+    }
+    case 'CONTENT_PASSKEY_GET': {
+      const rpId = (msg.rpId || '').trim().toLowerCase();
+      if (!isValidRpIdForOrigin(rpId, senderUrl) || !msg.challenge || !msg.credentialId) {
+        return { ok: false, fallback: true };
+      }
+      const secret = await queryBridgeOrNull('passkey_get_secret', {
+        rpId,
+        credentialId: msg.credentialId,
+      });
+      if (!secret?.ok || !secret.privateKeyPkcs8) {
+        return { ok: false, fallback: true };
+      }
+      try {
+        const assertion = await signPasskeyAssertion({
+          rpId,
+          origin,
+          challengeB64Url: msg.challenge,
+          credentialId: secret.credentialId,
+          userHandle: secret.userHandle,
+          privateKeyPkcs8: secret.privateKeyPkcs8,
+        });
+        return { ok: true, credential: assertion };
+      } catch {
+        return { ok: false, fallback: true };
+      }
+    }
     default:
       return { ok: false };
   }
 }
 
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
-  if (sender.id !== chrome.runtime.id || sender.url !== chrome.runtime.getURL('popup.html')) return false;
-  queue = queue
-    .then(() => handleMessage(msg))
-    .then(sendResponse, () => sendResponse({ ok: false }));
-  return true;
+  if (sender.id !== chrome.runtime.id) return false;
+
+  if (sender.url === chrome.runtime.getURL('popup.html')) {
+    queue = queue
+      .then(() => handlePopupMessage(msg))
+      .then(sendResponse, () => sendResponse({ ok: false }));
+    return true;
+  }
+
+  if (sender.tab && sender.frameId === 0 && httpsOrigin(sender.url)) {
+    queue = queue
+      .then(() => handleContentMessage(msg, sender.url))
+      .then(sendResponse, () => sendResponse({ ok: false }));
+    return true;
+  }
+
+  return false;
 });

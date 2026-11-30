@@ -90,16 +90,19 @@ Android 正式包需要发布密钥。将 `SAFECODE_ANDROID_KEYSTORE_BASE64`、`
 
 ---
 
-### 未实现 / 规划中功能
+### 未来计划（未实现 / 规划中功能）
 
+- **Phase 6 — 协作、限时分享与应急传承（未来计划）**：
+  - **多用户端到端公钥体系**：基于账号 X25519 / Ed25519 身份密钥对的公钥目录与指纹核验。
+  - **家庭/团队共享保险库**：共享库独立 `sharedVaultKey` 成员公钥封装分发、只读/可编辑权限控制与成员移除密钥轮换。
+  - **单条限时零知识分享链接（Send）**：随机对称密钥仅存于 URL `#fragment`（服务端零知识），支持过期时间、最大查看次数、访问口令与随时撤销。
+  - **可信联系人应急访问（Emergency Access）**：邀请应急联系人 → 申请访问 → 等待期（如 24 小时 / 7 天）→ 原主人一键拒绝或超时自动下发公钥封装恢复包。
 - **全量 Rust 核心下沉与 WASM 编译**：目前 `crates/safecode-core` 仅包含 `Argon2id` FFI；加解密流水线、SQLite 保险库引擎、SafeInCloud 解析器及 `safecode-wasm` 尚未从 Dart 迁入 Rust。
-- **其他平台原生安全深度集成**：Windows（Windows Hello、DPAPI / 凭据管理器、系统托盘与原生防截屏）、macOS（Touch ID / Keychain）、Linux（Secret Service）、iOS（Face ID / Secure Enclave 与 `ASCredentialProviderViewController` 自动填充）及可选 Web 端尚未完成原生安全能力集成。
-- **服务端与同步高级安全特性**：
+- **其他平台实机验证与签名发布**：iOS / macOS 原生桥接代码已就位，需 macOS + Xcode 环境实机编译签名；Windows / Linux / 浏览器扩展新功能仍需完整真机联调。
+- **服务端生产化与安全审计**：
   - 服务端生产化（Rust Axum + PostgreSQL、Token 鉴权中间件、TOTP 2FA、附件分块存储与限速）尚未落地，当前为 Node.js JSON 原型。
   - **Secret Key（2SKD）界面引导流程**与**同步完整性清单（MAC 防选择性丢弃）**尚未在应用层正式启用。
-  - **多用户共享保险库**（基于已预留的 X25519 / Ed25519 密钥对）尚未实现。
-- **浏览器扩展完整功能**：尚未接入 WebDAV / 云端同步，也未实现网页内 Shadow DOM 悬浮填充按钮与自动保存/改密提示条。
-- **Android 自动保存直写与安全审计**：Android `AutofillService` 的系统自动保存回调暂未支持直接弹窗加密入库；且本项目**尚未经过独立第三方安全审计**。
+  - 本项目**尚未经过独立第三方安全审计**。
 
 ---
 

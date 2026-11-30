@@ -4,10 +4,12 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../core/bridge/browser_bridge_provider.dart';
 import '../../core/security/session_quick_unlock.dart';
 import '../../core/state/vault_providers.dart';
 import '../../core/sync/sync_client.dart';
 import '../../core/theme/liquid_glass.dart';
+import '../../core/update/update_download_provider.dart';
 import '../../core/update/update_service.dart';
 import '../import_export/import_export_screen.dart';
 import 'passkey_settings_screen.dart';
@@ -328,6 +330,8 @@ class SettingsScreen extends ConsumerWidget {
     final themeNotifier = ref.read(appThemeProvider.notifier);
     final session = ref.watch(vaultSessionProvider);
     final sessionNotifier = ref.read(vaultSessionProvider.notifier);
+    final updateDownload = ref.watch(updateDownloadProvider);
+    final bridgeState = ref.watch(browserBridgeProvider);
     final windows = VaultSessionNotifier.isWindows;
     final security = themeState.clientSecurity;
 
@@ -367,6 +371,18 @@ class SettingsScreen extends ConsumerWidget {
                   ),
                 ),
               ),
+              if (BrowserBridgeNotifier.isDesktopPlatform)
+                ListTile(
+                  leading: const Icon(Icons.extension_rounded),
+                  title: const Text('浏览器扩展互联'),
+                  subtitle: Text(
+                    bridgeState.isRunning
+                        ? '已开启 (127.0.0.1:${bridgeState.port}) · 已配对 ${bridgeState.pairedClients.length} 个扩展'
+                        : '让 Chrome / Edge 扩展直接读写本机已解锁保险库',
+                  ),
+                  trailing: const Icon(Icons.chevron_right_rounded),
+                  onTap: () => _showBrowserBridgeDialog(context),
+                ),
               ListTile(
                 leading: const Icon(Icons.import_export_rounded),
                 title: const Text('导入、导出与备份'),
@@ -844,10 +860,39 @@ class SettingsScreen extends ConsumerWidget {
             children: [
               ListTile(
                 leading: const Icon(Icons.system_update_alt_rounded),
-                title: const Text('检查更新'),
-                subtitle: const Text('检测 GitHub Releases 最新版本'),
-                trailing: const Icon(Icons.chevron_right_rounded),
-                onTap: () => _checkForUpdates(context, ref),
+                title: Text(
+                  updateDownload.isDownloading
+                      ? '正在下载更新'
+                      : updateDownload.isCompleted
+                          ? '更新安装包已就绪'
+                          : '检查更新',
+                ),
+                subtitle: Text(_formatUpdateTileSubtitle(updateDownload)),
+                trailing: updateDownload.isDownloading
+                    ? SizedBox(
+                        width: 20,
+                        height: 20,
+                        child: CircularProgressIndicator(
+                          value: updateDownload.progress,
+                          strokeWidth: 2.4,
+                        ),
+                      )
+                    : const Icon(Icons.chevron_right_rounded),
+                onTap: () {
+                  if (updateDownload.isDownloading ||
+                      updateDownload.isCompleted) {
+                    _showUpdateDownloadDialog(context, ref);
+                  } else if (updateDownload.isFailed &&
+                      updateDownload.asset != null) {
+                    _downloadAndPromptInstall(
+                      context,
+                      ref,
+                      updateDownload.asset!,
+                    );
+                  } else {
+                    _checkForUpdates(context, ref);
+                  }
+                },
               ),
               ListTile(
                 leading: const Icon(Icons.info_outline_rounded),
@@ -1165,125 +1210,269 @@ class SettingsScreen extends ConsumerWidget {
     }
   }
 
+  Future<void> _showBrowserBridgeDialog(BuildContext context) async {
+    await showDialog<void>(
+      context: context,
+      builder: (dialogCtx) => Consumer(
+        builder: (ctx, dialogRef, _) {
+          final bridge = dialogRef.watch(browserBridgeProvider);
+          final notifier = dialogRef.read(browserBridgeProvider.notifier);
+          return AlertDialog(
+            title: const Text('浏览器扩展互联'),
+            content: SizedBox(
+              width: 380,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text('开启本机加密桥接'),
+                    subtitle: Text(
+                      bridge.isRunning
+                          ? '监听 127.0.0.1:${bridge.port}（ECDH + AES-256-GCM）'
+                          : '仅监听本机回环地址，拒绝普通网页访问',
+                    ),
+                    value: bridge.isRunning,
+                    onChanged: (enabled) {
+                      if (enabled) {
+                        notifier.start();
+                      } else {
+                        notifier.stop();
+                      }
+                    },
+                  ),
+                  if (bridge.errorMessage != null)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 8),
+                      child: Text(
+                        bridge.errorMessage!,
+                        style: TextStyle(
+                          color: Theme.of(ctx).colorScheme.error,
+                          fontSize: 12,
+                        ),
+                      ),
+                    ),
+                  if (bridge.pairingCode != null) ...[
+                    const SizedBox(height: 8),
+                    Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.all(12),
+                      decoration: BoxDecoration(
+                        color: Theme.of(ctx).colorScheme.primaryContainer,
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                      child: Column(
+                        children: [
+                          const Text(
+                            '一次性配对码（5 分钟内有效）',
+                            style: TextStyle(fontSize: 12),
+                          ),
+                          const SizedBox(height: 6),
+                          SelectableText(
+                            '${bridge.pairingCode!.substring(0, 3)} ${bridge.pairingCode!.substring(3)}',
+                            style: const TextStyle(
+                              fontSize: 26,
+                              fontWeight: FontWeight.bold,
+                              letterSpacing: 4,
+                              fontFamily: 'monospace',
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                  const SizedBox(height: 12),
+                  if (bridge.pairedClients.isNotEmpty) ...[
+                    Text(
+                      '已配对的浏览器扩展 (${bridge.pairedClients.length})',
+                      style: Theme.of(ctx).textTheme.labelMedium,
+                    ),
+                    const SizedBox(height: 6),
+                    for (final c in bridge.pairedClients)
+                      ListTile(
+                        dense: true,
+                        contentPadding: EdgeInsets.zero,
+                        leading: const Icon(Icons.public_rounded, size: 18),
+                        title: Text(c.clientName),
+                        trailing: TextButton(
+                          onPressed: () => notifier.revokeClient(c.clientId),
+                          child: const Text('撤销'),
+                        ),
+                      ),
+                  ],
+                ],
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.of(ctx).pop(),
+                child: const Text('关闭'),
+              ),
+              FilledButton(
+                onPressed: () => notifier.generatePairingCode(),
+                child: Text(bridge.pairingCode == null ? '生成配对码' : '刷新配对码'),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+
+  String _formatUpdateTileSubtitle(UpdateDownloadState dl) {
+    if (dl.isDownloading) {
+      final recMb = (dl.receivedBytes / (1024 * 1024)).toStringAsFixed(2);
+      final totMb = dl.totalBytes > 0
+          ? ' / ${(dl.totalBytes / (1024 * 1024)).toStringAsFixed(2)} MB'
+          : ' MB';
+      final pct = dl.progress != null
+          ? ' (${(dl.progress! * 100).toStringAsFixed(0)}%)'
+          : '';
+      return '${dl.asset?.name ?? '安装包'} · $recMb$totMb$pct';
+    }
+    if (dl.isCompleted && dl.asset != null) {
+      return '${dl.asset!.name} 已下载完成，点击立即安装';
+    }
+    if (dl.isFailed && dl.asset != null) {
+      return '下载中断（支持断点续传），点击继续下载';
+    }
+    return '检测 GitHub Releases 最新版本';
+  }
+
   Future<void> _downloadAndPromptInstall(
     BuildContext context,
     WidgetRef ref,
     UpdateAsset asset,
   ) async {
-    var cancelled = false;
-    final progress = ValueNotifier<({int received, int total})>(
-      (received: 0, total: asset.sizeBytes),
-    );
-    showDialog<void>(
+    ref.read(updateDownloadProvider.notifier).startDownload(asset);
+    await _showUpdateDownloadDialog(context, ref);
+  }
+
+  Future<void> _showUpdateDownloadDialog(
+    BuildContext context,
+    WidgetRef ref,
+  ) async {
+    await showDialog<void>(
       context: context,
-      barrierDismissible: false,
-      builder: (_) => AlertDialog(
-        title: const Text('正在下载安装包'),
-        content: ValueListenableBuilder<({int received, int total})>(
-          valueListenable: progress,
-          builder: (_, p, _) {
-            final ratio =
-                p.total > 0 ? (p.received / p.total).clamp(0.0, 1.0) : null;
-            final pct = ratio != null ? ' (${(ratio * 100).toStringAsFixed(0)}%)' : '';
-            final recMb = (p.received / (1024 * 1024)).toStringAsFixed(2);
-            final totMb = p.total > 0
-                ? ' / ${(p.total / (1024 * 1024)).toStringAsFixed(2)} MB$pct'
-                : ' MB';
-            return Column(
+      barrierDismissible: true,
+      builder: (dialogCtx) => Consumer(
+        builder: (ctx, dialogRef, _) {
+          final dl = dialogRef.watch(updateDownloadProvider);
+          final notifier = dialogRef.read(updateDownloadProvider.notifier);
+
+          if (dl.isCompleted && dl.downloadedFile != null && dl.asset != null) {
+            final file = dl.downloadedFile!;
+            final asset = dl.asset!;
+            return AlertDialog(
+              title: const Text('安装包已下载完成'),
+              content: Text(
+                Platform.isAndroid
+                    ? '安装包「${asset.name}」已下载完成，可直接点击下方按钮安装更新。'
+                    : '保存路径：\n${file.path}',
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.of(ctx).pop(),
+                  child: const Text('稍后安装'),
+                ),
+                if (!Platform.isAndroid)
+                  TextButton(
+                    onPressed: () {
+                      Navigator.of(ctx).pop();
+                      _revealInFolder(file);
+                    },
+                    child: const Text('打开所在文件夹'),
+                  ),
+                if (Platform.isAndroid)
+                  FilledButton(
+                    onPressed: () {
+                      Navigator.of(ctx).pop();
+                      _installAndroidApk(context, ref, file);
+                    },
+                    child: const Text('立即安装'),
+                  ),
+              ],
+            );
+          }
+
+          if (dl.status == UpdateDownloadStatus.cancelled) {
+            return AlertDialog(
+              title: const Text('已取消下载'),
+              content: const Text('安装包下载已取消。'),
+              actions: [
+                TextButton(
+                  onPressed: () {
+                    notifier.reset();
+                    Navigator.of(ctx).pop();
+                  },
+                  child: const Text('关闭'),
+                ),
+              ],
+            );
+          }
+
+          if (dl.isFailed) {
+            return AlertDialog(
+              title: const Text('下载中断'),
+              content: Text(
+                '安装包下载中断：${dl.errorMessage ?? '网络异常'}\n\n已下载的分片已保留，点击「继续下载」可断点续传。',
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.of(ctx).pop(),
+                  child: const Text('关闭'),
+                ),
+                if (dl.asset != null)
+                  FilledButton(
+                    onPressed: () => notifier.startDownload(dl.asset!),
+                    child: const Text('继续下载'),
+                  ),
+              ],
+            );
+          }
+
+          final ratio = dl.progress;
+          final pct =
+              ratio != null ? ' (${(ratio * 100).toStringAsFixed(0)}%)' : '';
+          final recMb = (dl.receivedBytes / (1024 * 1024)).toStringAsFixed(2);
+          final totMb = dl.totalBytes > 0
+              ? ' / ${(dl.totalBytes / (1024 * 1024)).toStringAsFixed(2)} MB$pct'
+              : ' MB';
+
+          return AlertDialog(
+            title: const Text('正在下载安装包'),
+            content: Column(
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(asset.name, style: const TextStyle(fontSize: 13)),
+                Text(
+                  dl.asset?.name ?? '',
+                  style: const TextStyle(fontSize: 13),
+                ),
                 const SizedBox(height: 12),
                 LinearProgressIndicator(value: ratio),
                 const SizedBox(height: 8),
                 Text('$recMb$totMb', style: const TextStyle(fontSize: 12)),
+                const SizedBox(height: 8),
+                Text(
+                  '下载期间不会触发空闲锁屏；即使切出或锁定软件，也可继续或断点续传。',
+                  style: Theme.of(ctx).textTheme.bodySmall,
+                ),
               ],
-            );
-          },
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => cancelled = true,
-            child: const Text('取消下载'),
-          ),
-        ],
-      ),
-    );
-
-    File? downloaded;
-    Object? error;
-    try {
-      downloaded = await UpdateService().downloadAsset(
-        asset,
-        onProgress: (r, t) => progress.value = (received: r, total: t),
-        isCancelled: () => cancelled,
-      );
-    } catch (e) {
-      error = e;
-    } finally {
-      progress.dispose();
-    }
-
-    if (!context.mounted) return;
-    Navigator.of(context, rootNavigator: true).pop();
-
-    if (error is UpdateDownloadCancelledException || cancelled) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('已取消安装包下载')),
-      );
-      return;
-    }
-
-    if (error != null || downloaded == null) {
-      await showDialog<void>(
-        context: context,
-        builder: (ctx) => AlertDialog(
-          title: const Text('下载失败'),
-          content: Text('安装包下载失败：$error'),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.of(ctx).pop(),
-              child: const Text('关闭'),
             ),
-          ],
-        ),
-      );
-      return;
-    }
-
-    final file = downloaded;
-    await showDialog<void>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('安装包已下载完成'),
-        content: Text(
-          Platform.isAndroid
-              ? '安装包「${asset.name}」已下载完成，可直接点击下方按钮安装更新。'
-              : '保存路径：\n${file.path}',
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(ctx).pop(),
-            child: const Text('稍后安装'),
-          ),
-          if (!Platform.isAndroid)
-            TextButton(
-              onPressed: () {
-                Navigator.of(ctx).pop();
-                _revealInFolder(file);
-              },
-              child: const Text('打开所在文件夹'),
-            ),
-          if (Platform.isAndroid)
-            FilledButton(
-              onPressed: () {
-                Navigator.of(ctx).pop();
-                _installAndroidApk(context, ref, file);
-              },
-              child: const Text('立即安装'),
-            ),
-        ],
+            actions: [
+              TextButton(
+                onPressed: () => notifier.cancelDownload(),
+                child: const Text('取消下载'),
+              ),
+              FilledButton.tonal(
+                onPressed: () => Navigator.of(ctx).pop(),
+                child: const Text('后台下载'),
+              ),
+            ],
+          );
+        },
       ),
     );
   }

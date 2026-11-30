@@ -5,26 +5,35 @@
   <title>SafeCode</title>
   <style>
     body {
-      width: 340px;
+      width: 356px;
       margin: 0;
-      padding: 16px;
+      padding: 14px;
       font-family: system-ui, -apple-system, sans-serif;
       background: linear-gradient(135deg, #eef4ff, #f6f2ff);
       color: #111827;
     }
     .card {
-      background: rgba(255, 255, 255, 0.78);
+      background: rgba(255, 255, 255, 0.84);
       backdrop-filter: blur(16px);
-      border: 1px solid rgba(255, 255, 255, 0.9);
+      border: 1px solid rgba(255, 255, 255, 0.95);
       border-radius: 16px;
-      padding: 14px;
-      margin-bottom: 12px;
+      padding: 13px;
+      margin-bottom: 10px;
     }
-    h2 { margin: 0 0 10px; font-size: 16px; }
-    input {
+    h2 { margin: 0 0 8px; font-size: 15px; display: flex; justify-content: space-between; align-items: center; }
+    .badge {
+      font-size: 11px;
+      padding: 2px 8px;
+      border-radius: 999px;
+      background: #dbeafe;
+      color: #1d4ed8;
+      font-weight: 600;
+    }
+    .badge.ok { background: #dcfce7; color: #15803d; }
+    input, select {
       width: 100%;
       box-sizing: border-box;
-      padding: 9px 10px;
+      padding: 8px 10px;
       border: 1px solid #cbd5e1;
       border-radius: 10px;
       margin-bottom: 8px;
@@ -32,7 +41,7 @@
     input[type="checkbox"] { width: auto; }
     button {
       width: 100%;
-      padding: 9px 12px;
+      padding: 8px 12px;
       border: none;
       border-radius: 10px;
       background: #2563eb;
@@ -41,43 +50,79 @@
       cursor: pointer;
     }
     button.secondary { background: #e2e8f0; color: #1e293b; margin-top: 6px; }
+    .row-actions { display: flex; gap: 6px; }
     .item {
       display: flex;
       justify-content: space-between;
       align-items: center;
-      padding: 8px 0;
+      padding: 7px 0;
       border-bottom: 1px solid #e5e7eb;
+      gap: 8px;
     }
     .item:last-child { border-bottom: none; }
     .muted { font-size: 12px; color: #64748b; }
-    #error { color: #dc2626; font-size: 12px; margin-top: 6px; }
+    .error { color: #dc2626; font-size: 12px; margin-top: 6px; }
   </style>
 </head>
 <body>
+  <div class="card" id="bridge-card">
+    <h2>
+      <span>桌面端互联</span>
+      <span id="bridge-badge" class="badge">本地模式</span>
+    </h2>
+    <div id="bridge-desc" class="muted" style="margin-bottom:8px">
+      在桌面端 SafeCode「设置 → 浏览器扩展互联」生成 6 位配对码即可共享全部保险库。
+    </div>
+    <div id="bridge-pair-box">
+      <input id="pairing-code" inputmode="numeric" maxlength="7" placeholder="输入桌面端 6 位配对码" />
+      <button id="btn-pair">配对连接桌面端</button>
+    </div>
+    <button id="btn-unpair" class="secondary" style="display:none">断开桌面端配对</button>
+    <div id="bridge-error" class="error"></div>
+  </div>
+
   <div id="unlock-view" class="card" style="display:none">
-    <h2>SafeCode 浏览器扩展</h2>
-    <input id="master-pwd" type="password" placeholder="输入主密码解锁" />
+    <h2>SafeCode 本地扩展库</h2>
+    <input id="master-pwd" type="password" placeholder="输入主密码解锁本地库" />
     <button id="btn-unlock">解锁保险库</button>
     <div id="quick-unlock-view" hidden>
       <input id="quick-prefix" type="password" autocomplete="off" placeholder="输入主密码前四位" />
       <button id="btn-quick-unlock" class="secondary">快捷解锁</button>
     </div>
-    <div id="error"></div>
+    <div id="error" class="error"></div>
   </div>
+
   <div id="vault-view" style="display:none">
     <div class="card">
-      <h2>当前网站匹配账号</h2>
+      <h2>
+        <span>当前网站匹配账号</span>
+        <span id="source-badge" class="badge">本地</span>
+      </h2>
       <div id="matches"></div>
     </div>
+
+    <div class="card" id="cards-section" style="display:none">
+      <h2>银行卡填充</h2>
+      <div id="cards-list"></div>
+    </div>
+
+    <div class="card" id="identities-section" style="display:none">
+      <h2>身份信息填充</h2>
+      <div id="identities-list"></div>
+    </div>
+
     <div class="card">
       <h2>快速保存当前网站</h2>
       <input id="add-user" placeholder="账号 / 邮箱" />
       <input id="add-pwd" type="password" placeholder="密码" />
-      <button id="btn-gen" class="secondary">生成随机强密码</button>
-      <button id="btn-save" style="margin-top:6px">加密保存</button>
-      <button id="btn-lock" class="secondary">锁定</button>
+      <div class="row-actions">
+        <button id="btn-gen" class="secondary" style="margin-top:0">生成强密码</button>
+        <button id="btn-save">加密保存</button>
+      </div>
+      <button id="btn-lock" class="secondary">锁定本地库</button>
     </div>
-    <div class="card">
+
+    <div class="card" id="quick-settings-card">
       <label><input id="quick-enabled" type="checkbox" /> 启用密码前四位快捷解锁</label>
       <label for="quick-days">主密码提醒间隔</label>
       <select id="quick-days">

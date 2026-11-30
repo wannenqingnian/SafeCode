@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io' show Platform;
 import 'dart:typed_data';
 
+import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -596,6 +597,26 @@ class VaultSessionNotifier extends StateNotifier<VaultSessionState> {
     _resetIdleTimer();
   }
 
+  int _autoLockSuspendCount = 0;
+
+  bool get isAutoLockSuspended => _autoLockSuspendCount > 0;
+
+  /// 在更新下载等长耗时前台任务期间暂缓空闲自动锁定，避免打断下载。
+  void suspendAutoLock() {
+    _autoLockSuspendCount++;
+    _idleTimer?.cancel();
+  }
+
+  /// 恢复空闲自动锁定计时。
+  void resumeAutoLock() {
+    if (_autoLockSuspendCount > 0) {
+      _autoLockSuspendCount--;
+    }
+    if (_autoLockSuspendCount == 0 && state.status == VaultAuthStatus.unlocked) {
+      _resetIdleTimer();
+    }
+  }
+
   void recordUserActivity() {
     if (state.status == VaultAuthStatus.unlocked) {
       _resetIdleTimer();
@@ -611,6 +632,7 @@ class VaultSessionNotifier extends StateNotifier<VaultSessionState> {
 
   void _resetIdleTimer() {
     _idleTimer?.cancel();
+    if (_autoLockSuspendCount > 0) return;
     if (idleLockDuration > Duration.zero) _idleTimer = Timer(idleLockDuration, lock);
   }
 
@@ -906,68 +928,132 @@ class AutoSyncState {
       );
 }
 
-/// 变更防抖与前台切回自动后台同步协调器
+final autoSyncConnectivityProvider = StreamProvider<List<ConnectivityResult>>((
+  ref,
+) async* {
+  final connectivity = Connectivity();
+  yield await connectivity.checkConnectivity();
+  yield* connectivity.onConnectivityChanged;
+});
+
 class AutoSyncCoordinator extends StateNotifier<AutoSyncState> {
-  AutoSyncCoordinator(this._ref) : super(const AutoSyncState());
+  AutoSyncCoordinator(this._ref) : super(const AutoSyncState()) {
+    _ref.read(appThemeProvider.notifier).settingsLoaded.then((_) {
+      if (!mounted) return;
+      _settingsReady = true;
+      refreshSchedule();
+    });
+  }
 
   final Ref _ref;
   Timer? _debounceTimer;
+  Timer? _periodicTimer;
+  bool _settingsReady = false;
+  bool _foreground = false;
+  bool _hasBeenForeground = false;
+  bool _startupDecided = false;
+  bool _startupPending = false;
+  bool _resumePending = false;
   bool _running = false;
+
+  SyncConfig get _config => _ref.read(appThemeProvider).syncConfig;
+
+  bool get _unlockedAndActive =>
+      _settingsReady &&
+      _foreground &&
+      _ref.read(vaultSessionProvider).status == VaultAuthStatus.unlocked;
+
+  bool _isConfigured(SyncConfig config) =>
+      config.autoSyncEnabled &&
+      config.provider != CloudSyncProvider.none &&
+      config.isConfigured;
+
+  bool _allowsNetwork(SyncConfig config) {
+    if (!config.wifiOnlyAutoSync) return true;
+    final network = _ref.read(autoSyncConnectivityProvider).asData?.value;
+    return network?.contains(ConnectivityResult.wifi) == true ||
+        network?.contains(ConnectivityResult.ethernet) == true;
+  }
+
+  void setForeground(bool foreground) {
+    if (_foreground == foreground) return;
+    _foreground = foreground;
+    if (foreground) {
+      _resumePending = _hasBeenForeground;
+      _hasBeenForeground = true;
+      _ref.invalidate(autoSyncConnectivityProvider);
+    } else {
+      _resumePending = false;
+    }
+    refreshSchedule();
+  }
+
+  void refreshSchedule() {
+    if (!_unlockedAndActive) {
+      _periodicTimer?.cancel();
+      _debounceTimer?.cancel();
+      return;
+    }
+    final cfg = _config;
+    final enabled = _isConfigured(cfg);
+    if (!_startupDecided) {
+      _startupDecided = true;
+      _startupPending = enabled && cfg.autoSyncOnStartup;
+    }
+    if (!enabled || !cfg.autoSyncOnStartup) _startupPending = false;
+    if (!enabled || !cfg.autoSyncOnChange) _debounceTimer?.cancel();
+    final canSync = enabled && _allowsNetwork(cfg);
+    _periodicTimer?.cancel();
+    if (!canSync) return;
+
+    if (cfg.autoSyncIntervalMinutes > 0) {
+      _periodicTimer = Timer.periodic(
+        Duration(minutes: cfg.autoSyncIntervalMinutes),
+        (_) => unawaited(runSilentSyncNow()),
+      );
+    }
+    if (_running) {
+      _resumePending = false;
+      return;
+    }
+    if (_startupPending) {
+      _startupPending = false;
+      _resumePending = false;
+      unawaited(runSilentSyncNow());
+    } else if (_resumePending) {
+      _resumePending = false;
+      final last = cfg.lastSyncAt;
+      if (cfg.autoSyncOnResume &&
+          (last == null || DateTime.now().difference(last) >= const Duration(minutes: 3))) {
+        unawaited(runSilentSyncNow());
+      }
+    }
+  }
 
   void scheduleDebouncedSync({
     Duration delay = const Duration(seconds: 6),
   }) {
-    final cfg = _ref.read(appThemeProvider).syncConfig;
-    if (!cfg.autoSyncEnabled ||
-        cfg.provider == CloudSyncProvider.none ||
-        !cfg.isConfigured) {
-      return;
-    }
+    final cfg = _config;
+    if (!_unlockedAndActive || !_isConfigured(cfg) || !cfg.autoSyncOnChange) return;
     _debounceTimer?.cancel();
     _debounceTimer = Timer(delay, () {
-      runSilentSyncNow();
+      if (_config.autoSyncOnChange) unawaited(runSilentSyncNow());
     });
   }
 
-  Future<void> syncOnResumeIfDue({
-    Duration minInterval = const Duration(minutes: 3),
-  }) async {
-    final cfg = _ref.read(appThemeProvider).syncConfig;
-    if (!cfg.autoSyncEnabled ||
-        cfg.provider == CloudSyncProvider.none ||
-        !cfg.isConfigured) {
-      return;
-    }
-    final last = cfg.lastSyncAt ?? state.lastAutoSyncedAt;
-    if (last != null &&
-        DateTime.now().toUtc().difference(last.toUtc()) < minInterval) {
-      return;
-    }
-    await runSilentSyncNow();
-  }
-
   Future<void> runSilentSyncNow() async {
-    if (_running) return;
-    final session = _ref.read(vaultSessionProvider);
-    if (session.status != VaultAuthStatus.unlocked) return;
-    final cfg = _ref.read(appThemeProvider).syncConfig;
-    if (!cfg.autoSyncEnabled ||
-        cfg.provider == CloudSyncProvider.none ||
-        !cfg.isConfigured) {
-      return;
-    }
+    final cfg = _config;
+    if (_running || !_unlockedAndActive || !_isConfigured(cfg) || !_allowsNetwork(cfg)) return;
 
     _running = true;
+    _debounceTimer?.cancel();
     state = state.copyWith(isSyncing: true, clearError: true);
     try {
       final engine = _ref.read(cloudSyncEngineProvider);
       final report = await engine.syncNow(cfg);
-      await _ref.read(appThemeProvider.notifier).setSyncConfig(
-            cfg.copyWith(
-              lastSyncAt: report.syncedAt,
-              highestSeenRevision: report.newVaultRevision,
-            ),
-          );
+      if (!mounted) return;
+      await _ref.read(appThemeProvider.notifier).recordSyncResult(cfg, report);
+      if (!mounted) return;
       _ref.read(vaultSessionProvider.notifier).refreshAll();
       state = state.copyWith(
         isSyncing: false,
@@ -975,8 +1061,7 @@ class AutoSyncCoordinator extends StateNotifier<AutoSyncState> {
         clearError: true,
       );
     } catch (e) {
-      // 后台自动同步失败静默记录状态，不打断当前操作
-      state = state.copyWith(isSyncing: false, lastError: e.toString());
+      if (mounted) state = state.copyWith(isSyncing: false, lastError: e.toString());
     } finally {
       _running = false;
     }
@@ -985,13 +1070,18 @@ class AutoSyncCoordinator extends StateNotifier<AutoSyncState> {
   @override
   void dispose() {
     _debounceTimer?.cancel();
+    _periodicTimer?.cancel();
     super.dispose();
   }
 }
 
-final autoSyncProvider =
+final StateNotifierProvider<AutoSyncCoordinator, AutoSyncState> autoSyncProvider =
     StateNotifierProvider<AutoSyncCoordinator, AutoSyncState>((ref) {
-  return AutoSyncCoordinator(ref);
+  final notifier = AutoSyncCoordinator(ref);
+  ref.listen(vaultSessionProvider.select((session) => session.status), (_, _) => notifier.refreshSchedule());
+  ref.listen(appThemeProvider.select((settings) => settings.syncConfig), (_, _) => notifier.refreshSchedule());
+  ref.listen(autoSyncConnectivityProvider, (_, _) => notifier.refreshSchedule());
+  return notifier;
 });
 
 final vaultSessionProvider =
@@ -1355,9 +1445,36 @@ class AppThemeNotifier extends StateNotifier<AppThemeState> {
     _savePrefs();
   }
 
-  Future<void> setSyncConfig(SyncConfig config) {
+  Future<void> get settingsLoaded => _settingsLoaded;
+
+  Future<void> setSyncConfig(SyncConfig config) =>
+      updateSyncConfig((_) => config);
+
+  Future<void> recordSyncResult(SyncConfig source, CloudSyncReport report) =>
+      updateSyncConfig((config) {
+        if (config.provider != source.provider ||
+            config.serverUrl != source.serverUrl ||
+            config.remotePath != source.remotePath ||
+            config.username != source.username ||
+            config.accessToken != source.accessToken ||
+            config.password != source.password) {
+          return config;
+        }
+        return config.copyWith(
+          lastSyncAt: report.syncedAt,
+          highestSeenRevision: report.newVaultRevision > config.highestSeenRevision
+              ? report.newVaultRevision
+              : config.highestSeenRevision,
+        );
+      });
+
+  Future<void> updateSyncConfig(SyncConfig Function(SyncConfig) update) {
     final write = _syncWrite.then((_) async {
       await _settingsLoaded;
+      if (!mounted) return;
+      final current = state.syncConfig;
+      final config = update(current);
+      if (identical(config, current)) return;
       await SyncConfigStore(_db).save(config);
       if (mounted) state = state.copyWith(syncConfig: config);
     });

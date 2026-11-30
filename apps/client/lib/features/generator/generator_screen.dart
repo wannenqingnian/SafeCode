@@ -1,11 +1,9 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
-import '../../core/crypto/password_generator.dart';
 import '../../core/state/vault_providers.dart';
 import '../../core/theme/liquid_glass.dart';
-
-enum _GeneratorMode { password, passphrase, pin }
+import 'generator_preferences.dart';
 
 class GeneratorScreen extends ConsumerStatefulWidget {
   const GeneratorScreen({super.key});
@@ -15,31 +13,53 @@ class GeneratorScreen extends ConsumerStatefulWidget {
 }
 
 class _GeneratorScreenState extends ConsumerState<GeneratorScreen> {
-  _GeneratorMode _mode = _GeneratorMode.password;
-  PasswordGeneratorOptions _options = const PasswordGeneratorOptions();
-  int _wordCount = 5;
-  int _pinLength = 6;
+  GeneratorPreferences? _preferences;
   String _currentValue = '';
 
   @override
   void initState() {
     super.initState();
-    WidgetsBinding.instance.addPostFrameCallback((_) => _regenerate());
+    _restore();
   }
 
-  void _regenerate() {
-    final gen = ref.read(passwordGeneratorProvider);
+  Future<void> _restore() async {
+    GeneratorPreferences preferences;
+    try {
+      preferences = await ref
+          .read(generatorPreferencesProvider)
+          .load()
+          .timeout(const Duration(seconds: 2));
+    } catch (_) {
+      // Device storage may be unavailable; keep the generator usable.
+      preferences = const GeneratorPreferences();
+    }
+    if (mounted) _regenerate(preferences);
+  }
+
+  void _regenerate(GeneratorPreferences preferences) {
     setState(() {
-      _currentValue = switch (_mode) {
-        _GeneratorMode.password => gen.generatePassword(_options),
-        _GeneratorMode.passphrase => gen.generatePassphrase(wordCount: _wordCount),
-        _GeneratorMode.pin => gen.generatePin(length: _pinLength),
-      };
+      _preferences = preferences;
+      _currentValue = preferences.generate(ref.read(passwordGeneratorProvider));
     });
   }
 
+  void _change(GeneratorPreferences preferences) {
+    _regenerate(preferences);
+    _save();
+  }
+
+  void _save() => ref.read(generatorPreferencesProvider).save(_preferences!);
+
   @override
   Widget build(BuildContext context) {
+    final preferences = _preferences;
+    if (preferences == null) {
+      return Scaffold(
+        appBar: AppBar(title: const Text('密码生成器')),
+        body: const Center(child: CircularProgressIndicator()),
+      );
+    }
+    final options = preferences.password;
     final gen = ref.watch(passwordGeneratorProvider);
     final strength = gen.evaluateStrength(_currentValue);
     final theme = Theme.of(context);
@@ -49,18 +69,19 @@ class _GeneratorScreenState extends ConsumerState<GeneratorScreen> {
       body: ListView(
         padding: const EdgeInsets.fromLTRB(16, 8, 16, 112),
         children: [
-          SegmentedButton<_GeneratorMode>(
+          SegmentedButton<GeneratorMode>(
             showSelectedIcon: false,
             segments: const [
-              ButtonSegment(value: _GeneratorMode.password, label: Text('随机密码')),
-              ButtonSegment(value: _GeneratorMode.passphrase, label: Text('可读口令')),
-              ButtonSegment(value: _GeneratorMode.pin, label: Text('PIN 码')),
+              ButtonSegment(value: GeneratorMode.password, label: Text('随机密码')),
+              ButtonSegment(
+                value: GeneratorMode.passphrase,
+                label: Text('可读口令'),
+              ),
+              ButtonSegment(value: GeneratorMode.pin, label: Text('PIN 码')),
             ],
-            selected: {_mode},
-            onSelectionChanged: (s) {
-              setState(() => _mode = s.first);
-              _regenerate();
-            },
+            selected: {preferences.mode},
+            onSelectionChanged: (s) =>
+                _change(preferences.copyWith(mode: s.first)),
           ),
           const SizedBox(height: 14),
           Card(
@@ -95,7 +116,7 @@ class _GeneratorScreenState extends ConsumerState<GeneratorScreen> {
                     mainAxisAlignment: MainAxisAlignment.center,
                     children: [
                       OutlinedButton.icon(
-                        onPressed: _regenerate,
+                        onPressed: () => _regenerate(preferences),
                         icon: const Icon(Icons.refresh_rounded),
                         label: const Text('重新生成'),
                       ),
@@ -106,7 +127,9 @@ class _GeneratorScreenState extends ConsumerState<GeneratorScreen> {
                           await sec.copySensitive(_currentValue);
                           if (context.mounted) {
                             ScaffoldMessenger.of(context).showSnackBar(
-                              SnackBar(content: Text('密码 ${sec.copyFeedbackText}')),
+                              SnackBar(
+                                content: Text('密码 ${sec.copyFeedbackText}'),
+                              ),
                             );
                           }
                         },
@@ -120,92 +143,86 @@ class _GeneratorScreenState extends ConsumerState<GeneratorScreen> {
             ),
           ),
           const SizedBox(height: 8),
-          if (_mode == _GeneratorMode.password)
+          if (preferences.mode == GeneratorMode.password)
             AppGroupedSection(
               title: '生成选项',
               children: [
                 ListTile(
-                  title: Text('密码长度: ${_options.length}'),
+                  title: Text('密码长度: ${options.length}'),
                   subtitle: Slider(
                     min: 8,
                     max: 64,
                     divisions: 56,
-                    value: _options.length.toDouble(),
-                    onChanged: (v) {
-                      setState(
-                        () => _options = _options.copyWith(length: v.round()),
-                      );
-                      _regenerate();
-                    },
+                    value: options.length.toDouble(),
+                    onChanged: (v) => _regenerate(
+                      preferences.copyWith(
+                        password: options.copyWith(length: v.round()),
+                      ),
+                    ),
+                    onChangeEnd: (_) => _save(),
                   ),
                 ),
                 SwitchListTile(
                   title: const Text('包含大写字母 (A-Z)'),
-                  value: _options.includeUppercase,
-                  onChanged: (v) {
-                    setState(
-                      () => _options = _options.copyWith(includeUppercase: v),
-                    );
-                    _regenerate();
-                  },
+                  value: options.includeUppercase,
+                  onChanged: (v) => _change(
+                    preferences.copyWith(
+                      password: options.copyWith(includeUppercase: v),
+                    ),
+                  ),
                 ),
                 SwitchListTile(
                   title: const Text('包含小写字母 (a-z)'),
-                  value: _options.includeLowercase,
-                  onChanged: (v) {
-                    setState(
-                      () => _options = _options.copyWith(includeLowercase: v),
-                    );
-                    _regenerate();
-                  },
+                  value: options.includeLowercase,
+                  onChanged: (v) => _change(
+                    preferences.copyWith(
+                      password: options.copyWith(includeLowercase: v),
+                    ),
+                  ),
                 ),
                 SwitchListTile(
                   title: const Text('包含数字 (0-9)'),
-                  value: _options.includeDigits,
-                  onChanged: (v) {
-                    setState(
-                      () => _options = _options.copyWith(includeDigits: v),
-                    );
-                    _regenerate();
-                  },
+                  value: options.includeDigits,
+                  onChanged: (v) => _change(
+                    preferences.copyWith(
+                      password: options.copyWith(includeDigits: v),
+                    ),
+                  ),
                 ),
                 SwitchListTile(
                   title: const Text('包含特殊符号 (!@#\$...)'),
-                  value: _options.includeSymbols,
-                  onChanged: (v) {
-                    setState(
-                      () => _options = _options.copyWith(includeSymbols: v),
-                    );
-                    _regenerate();
-                  },
+                  value: options.includeSymbols,
+                  onChanged: (v) => _change(
+                    preferences.copyWith(
+                      password: options.copyWith(includeSymbols: v),
+                    ),
+                  ),
                 ),
                 SwitchListTile(
                   title: const Text('排除易混淆字符 (0, O, o, l, 1, I)'),
-                  value: _options.excludeAmbiguous,
-                  onChanged: (v) {
-                    setState(
-                      () => _options = _options.copyWith(excludeAmbiguous: v),
-                    );
-                    _regenerate();
-                  },
+                  value: options.excludeAmbiguous,
+                  onChanged: (v) => _change(
+                    preferences.copyWith(
+                      password: options.copyWith(excludeAmbiguous: v),
+                    ),
+                  ),
                 ),
               ],
             )
-          else if (_mode == _GeneratorMode.passphrase)
+          else if (preferences.mode == GeneratorMode.passphrase)
             AppGroupedSection(
               title: '口令选项',
               children: [
                 ListTile(
-                  title: Text('词数: $_wordCount'),
+                  title: Text('词数: ${preferences.wordCount}'),
                   subtitle: Slider(
                     min: 4,
                     max: 10,
                     divisions: 6,
-                    value: _wordCount.toDouble(),
-                    onChanged: (v) {
-                      setState(() => _wordCount = v.round());
-                      _regenerate();
-                    },
+                    value: preferences.wordCount.toDouble(),
+                    onChanged: (v) =>
+                        _regenerate(preferences.copyWith(wordCount: v.round())),
+                    onChangeEnd: (_) => _save(),
                   ),
                 ),
               ],
@@ -215,16 +232,15 @@ class _GeneratorScreenState extends ConsumerState<GeneratorScreen> {
               title: 'PIN 选项',
               children: [
                 ListTile(
-                  title: Text('PIN 长度: $_pinLength'),
+                  title: Text('PIN 长度: ${preferences.pinLength}'),
                   subtitle: Slider(
                     min: 4,
                     max: 12,
                     divisions: 8,
-                    value: _pinLength.toDouble(),
-                    onChanged: (v) {
-                      setState(() => _pinLength = v.round());
-                      _regenerate();
-                    },
+                    value: preferences.pinLength.toDouble(),
+                    onChanged: (v) =>
+                        _regenerate(preferences.copyWith(pinLength: v.round())),
+                    onChangeEnd: (_) => _save(),
                   ),
                 ),
               ],

@@ -34,11 +34,13 @@ class SafeCodeApp extends ConsumerStatefulWidget {
 
 class _SafeCodeAppState extends ConsumerState<SafeCodeApp> {
   final GlobalKey<NavigatorState> _navigatorKey = GlobalKey<NavigatorState>();
+  AppLifecycleListener? _autoSyncLifecycle;
   AppLifecycleListener? _windowsLifecycle;
 
   @override
   void initState() {
     super.initState();
+    _initializeAutoSync();
     if (!VaultSessionNotifier.isWindows) return;
     WindowsSecurity.channel.setMethodCallHandler((call) async {
       if (call.method == 'sessionChanged' && mounted) {
@@ -58,6 +60,20 @@ class _SafeCodeAppState extends ConsumerState<SafeCodeApp> {
     HardwareKeyboard.instance.addHandler(_onWindowsKey);
   }
 
+  Future<void> _initializeAutoSync() async {
+    if (!kIsWeb && Platform.isAndroid &&
+        await ref.read(androidSecurityProvider).isAutofillHost()) {
+      return;
+    }
+    if (!mounted) return;
+    final sync = ref.read(autoSyncProvider.notifier);
+    final lifecycle = WidgetsBinding.instance.lifecycleState;
+    sync.setForeground(lifecycle == null || lifecycle == AppLifecycleState.resumed);
+    _autoSyncLifecycle = AppLifecycleListener(
+      onStateChange: (state) => sync.setForeground(state == AppLifecycleState.resumed),
+    );
+  }
+
   void _onWindowsBackground() {
     if (ref.read(appThemeProvider).lockOnExit &&
         ref.read(vaultSessionProvider).status == VaultAuthStatus.unlocked) {
@@ -75,6 +91,7 @@ class _SafeCodeAppState extends ConsumerState<SafeCodeApp> {
 
   @override
   void dispose() {
+    _autoSyncLifecycle?.dispose();
     if (_windowsLifecycle != null) {
       HardwareKeyboard.instance.removeHandler(_onWindowsKey);
       WindowsSecurity.channel.setMethodCallHandler(null);

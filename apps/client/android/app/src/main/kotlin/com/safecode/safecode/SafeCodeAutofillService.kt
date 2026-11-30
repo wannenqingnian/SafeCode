@@ -13,8 +13,11 @@ import android.service.autofill.FillCallback
 import android.service.autofill.FillRequest
 import android.service.autofill.FillResponse
 import android.service.autofill.InlinePresentation
+import android.app.assist.AssistStructure
 import android.service.autofill.SaveCallback
+import android.service.autofill.SaveInfo
 import android.service.autofill.SaveRequest
+import android.view.autofill.AutofillId
 import android.widget.RemoteViews
 import android.widget.inline.InlinePresentationSpec
 import androidx.annotation.RequiresApi
@@ -47,7 +50,63 @@ class SafeCodeAutofillService : AutofillService() {
     }
 
     override fun onSaveRequest(request: SaveRequest, callback: SaveCallback) {
-        callback.onFailure("请在 SafeCode 中保存账号")
+        val structure = request.fillContexts.lastOrNull()?.structure
+        val target = structure?.let { AutofillFormParser.parse(this, it) }
+        if (structure == null || target == null) {
+            callback.onFailure("未检测到可保存的账号或密码")
+            return
+        }
+
+        val values = extractFieldValues(structure, target.fields)
+        val password = values.second.orEmpty()
+        if (password.isEmpty()) {
+            callback.onFailure("未检测到密码内容")
+            return
+        }
+
+        val saveIntent = Intent(this, AutofillAuthenticationActivity::class.java).apply {
+            action = MainActivity.ACTION_AUTOFILL_SAVE
+            data = Uri.parse("safecode-autofill://save/${UUID.randomUUID()}")
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            putExtra("autofill_save_package", target.packageName)
+            target.webAuthority?.let { putExtra("autofill_save_domain", it) }
+            putExtra("autofill_save_username", values.first.orEmpty())
+            putExtra("autofill_save_password", password)
+        }
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            val flags = PendingIntent.FLAG_ONE_SHOT or PendingIntent.FLAG_IMMUTABLE
+            val pi = PendingIntent.getActivity(this, 1001, saveIntent, flags)
+            callback.onSuccess(pi.intentSender)
+        } else {
+            startActivity(saveIntent)
+            callback.onSuccess()
+        }
+    }
+
+    private fun extractFieldValues(
+        structure: AssistStructure,
+        targets: AutofillTargets<AutofillId>,
+    ): Pair<String?, String?> {
+        var username: String? = null
+        var password: String? = null
+        fun walk(node: AssistStructure.ViewNode?) {
+            if (node == null) return
+            val id = node.autofillId
+            val text = node.autofillValue?.takeIf { it.isText }?.textValue?.toString()
+                ?: node.text?.toString()
+            if (id != null && !text.isNullOrEmpty()) {
+                if (id == targets.username && username == null) username = text
+                if (id == targets.password && password == null) password = text
+            }
+            for (i in 0 until node.childCount) {
+                walk(node.getChildAt(i))
+            }
+        }
+        for (i in 0 until structure.windowNodeCount) {
+            walk(structure.getWindowNodeAt(i).rootViewNode)
+        }
+        return username to password
     }
 }
 
@@ -103,10 +162,23 @@ internal fun buildAutofillSuggestion(
             dataset.setValue(id, null)
         }
     }
-    return FillResponse.Builder()
+    val responseBuilder = FillResponse.Builder()
         .setClientState(clientState)
         .addDataset(dataset.setAuthentication(pendingIntent.intentSender).build())
-        .build()
+
+    val pwdId = targets.password
+    if (pwdId != null) {
+        var saveTypes = SaveInfo.SAVE_DATA_TYPE_PASSWORD
+        if (targets.username != null) {
+            saveTypes = saveTypes or SaveInfo.SAVE_DATA_TYPE_USERNAME
+        }
+        val saveBuilder = SaveInfo.Builder(saveTypes, arrayOf(pwdId))
+            .setFlags(SaveInfo.FLAG_SAVE_ON_ALL_VIEWS_INVISIBLE)
+        targets.username?.let { saveBuilder.setOptionalIds(arrayOf(it)) }
+        responseBuilder.setSaveInfo(saveBuilder.build())
+    }
+
+    return responseBuilder.build()
 }
 
 @Suppress("DEPRECATION")

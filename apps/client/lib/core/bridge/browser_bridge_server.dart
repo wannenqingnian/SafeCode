@@ -1,0 +1,693 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'dart:math';
+import 'dart:typed_data';
+
+import 'package:cryptography/cryptography.dart';
+
+import '../vault/vault_models.dart';
+import '../vault/vault_repository.dart';
+
+class PairedBrowserClient {
+  PairedBrowserClient({
+    required this.clientId,
+    required this.clientName,
+    required this.bridgeKeyBytes,
+    required this.pairedAt,
+  });
+
+  final String clientId;
+  final String clientName;
+  final Uint8List bridgeKeyBytes;
+  final DateTime pairedAt;
+  int lastSeq = 0;
+
+  void zeroize() {
+    bridgeKeyBytes.fillRange(0, bridgeKeyBytes.length, 0);
+  }
+}
+
+/// 桌面端 <-> 浏览器扩展本地加密桥接服务。
+/// 仅监听 127.0.0.1，通过 6 位一次性配对码 + ECDH P-256 + HKDF-SHA256 + AES-256-GCM 建链。
+class BrowserBridgeServer {
+  BrowserBridgeServer({
+    required this.repository,
+    this.onVaultMutated,
+    this.port = defaultPort,
+  });
+
+  static const int defaultPort = 49173;
+  static const int _maxBodyBytes = 256 * 1024;
+  static const Duration _pairingTtl = Duration(minutes: 5);
+  static const int _maxPairingAttempts = 5;
+
+  final VaultRepository repository;
+  final Future<void> Function()? onVaultMutated;
+  final int port;
+
+  final _x25519 = X25519();
+  final _hkdf = Hkdf(hmac: Hmac.sha256(), outputLength: 32);
+  final _aesGcm = AesGcm.with256bits();
+  final _rng = Random.secure();
+
+  HttpServer? _server;
+  String? _activePairingCode;
+  DateTime? _pairingExpiresAt;
+  int _pairingFailedAttempts = 0;
+  final Map<String, PairedBrowserClient> _clients = {};
+
+  bool get isRunning => _server != null;
+  int get boundPort => _server?.port ?? port;
+  List<PairedBrowserClient> get pairedClients =>
+      List.unmodifiable(_clients.values);
+
+  String? get activePairingCode {
+    if (_activePairingCode == null || _pairingExpiresAt == null) return null;
+    if (DateTime.now().isAfter(_pairingExpiresAt!)) {
+      _clearPairingCode();
+      return null;
+    }
+    return _activePairingCode;
+  }
+
+  Future<int> start() async {
+    if (_server != null) return _server!.port;
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, port);
+    _server = server;
+    unawaited(server.forEach(_handleRequest));
+    return server.port;
+  }
+
+  Future<void> stop() async {
+    final server = _server;
+    _server = null;
+    _clearPairingCode();
+    for (final c in _clients.values) {
+      c.zeroize();
+    }
+    _clients.clear();
+    if (server != null) {
+      await server.close(force: true);
+    }
+  }
+
+  /// 生成 6 位一次性配对码（有效期 5 分钟）
+  String generatePairingCode() {
+    final code = List.generate(6, (_) => _rng.nextInt(10)).join();
+    _activePairingCode = code;
+    _pairingExpiresAt = DateTime.now().add(_pairingTtl);
+    _pairingFailedAttempts = 0;
+    return code;
+  }
+
+  void revokeClient(String clientId) {
+    final removed = _clients.remove(clientId);
+    removed?.zeroize();
+  }
+
+  void _clearPairingCode() {
+    _activePairingCode = null;
+    _pairingExpiresAt = null;
+    _pairingFailedAttempts = 0;
+  }
+
+  static bool isAllowedOrigin(String? origin) {
+    if (origin == null || origin.isEmpty) return true;
+    return origin.startsWith('chrome-extension://') ||
+        origin.startsWith('moz-extension://') ||
+        origin.startsWith('extension://');
+  }
+
+  static bool isAllowedHost(String? host) {
+    if (host == null || host.isEmpty) return false;
+    final lower = host.toLowerCase();
+    return lower == '127.0.0.1' ||
+        lower.startsWith('127.0.0.1:') ||
+        lower == 'localhost' ||
+        lower.startsWith('localhost:');
+  }
+
+  static String? httpsOrigin(String? rawUrl) {
+    if (rawUrl == null || rawUrl.trim().isEmpty) return null;
+    final trimmed = rawUrl.trim();
+    final candidate = trimmed.contains('://') ? trimmed : 'https://$trimmed';
+    final uri = Uri.tryParse(candidate);
+    if (uri == null ||
+        uri.scheme != 'https' ||
+        uri.host.isEmpty ||
+        uri.userInfo.isNotEmpty) {
+      return null;
+    }
+    final portSuffix = (uri.hasPort && uri.port != 443) ? ':${uri.port}' : '';
+    return 'https://${uri.host.toLowerCase()}$portSuffix';
+  }
+
+  static bool matchesHttpsOrigin(String pageUrl, String itemUrl) {
+    final pageOrigin = httpsOrigin(pageUrl);
+    final itemOrigin = httpsOrigin(itemUrl);
+    return pageOrigin != null && pageOrigin == itemOrigin;
+  }
+
+  static final RegExp _rpLabelRe = RegExp(r'^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$');
+  static final RegExp _base64UrlRe = RegExp(r'^[A-Za-z0-9_-]+$');
+
+  static String? normalizeRpId(String? raw) {
+    if (raw == null) return null;
+    final rp = raw.trim().toLowerCase();
+    if (rp.isEmpty || rp.length > 253) return null;
+    if (rp == 'localhost') return rp;
+    if (!rp.contains('.')) return null;
+    final labels = rp.split('.');
+    if (labels.any((l) => !_rpLabelRe.hasMatch(l))) return null;
+    return rp;
+  }
+
+  static Uint8List? _decodeBase64UrlRange(String raw, int minLen, int maxLen) {
+    if (raw.isEmpty || !_base64UrlRe.hasMatch(raw)) return null;
+    try {
+      final padded = raw.padRight((raw.length + 3) & ~3, '=');
+      final bytes = base64Url.decode(padded);
+      if (bytes.length < minLen || bytes.length > maxLen) return null;
+      return Uint8List.fromList(bytes);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<void> _handleRequest(HttpRequest request) async {
+    final origin = request.headers.value('origin');
+    final host = request.headers.value(HttpHeaders.hostHeader);
+
+    if (!isAllowedHost(host) || !isAllowedOrigin(origin)) {
+      request.response.statusCode = HttpStatus.forbidden;
+      await _writeJson(request.response, {'ok': false, 'error': 'forbidden_origin'});
+      return;
+    }
+
+    if (origin != null && origin.isNotEmpty) {
+      request.response.headers.set('Access-Control-Allow-Origin', origin);
+      request.response.headers.set('Vary', 'Origin');
+      request.response.headers.set('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+      request.response.headers.set('Access-Control-Allow-Headers', 'Content-Type');
+    }
+
+    if (request.method == 'OPTIONS') {
+      request.response.statusCode = HttpStatus.noContent;
+      await request.response.close();
+      return;
+    }
+
+    try {
+      if (request.method == 'GET' && request.uri.path == '/v1/health') {
+        await _writeJson(request.response, {
+          'ok': true,
+          'service': 'safecode-bridge',
+          'version': 1,
+          'pairingActive': activePairingCode != null,
+          'unlocked': repository.isUnlocked,
+        });
+        return;
+      }
+
+      if (request.method == 'POST' && request.uri.path == '/v1/pair') {
+        final body = await _readJsonBody(request);
+        await _handlePair(request.response, body);
+        return;
+      }
+
+      if (request.method == 'POST' && request.uri.path == '/v1/rpc') {
+        final body = await _readJsonBody(request);
+        await _handleRpc(request.response, body);
+        return;
+      }
+
+      request.response.statusCode = HttpStatus.notFound;
+      await _writeJson(request.response, {'ok': false, 'error': 'not_found'});
+    } catch (e) {
+      request.response.statusCode = HttpStatus.badRequest;
+      await _writeJson(request.response, {'ok': false, 'error': 'bad_request'});
+    }
+  }
+
+  Future<void> _handlePair(
+    HttpResponse response,
+    Map<String, dynamic> body,
+  ) async {
+    final expected = activePairingCode;
+    final provided = (body['pairingCode'] as String? ?? '').replaceAll(RegExp(r'[^0-9]'), '');
+    if (expected == null || provided.length != 6) {
+      response.statusCode = HttpStatus.unauthorized;
+      await _writeJson(response, {'ok': false, 'error': 'pairing_not_active'});
+      return;
+    }
+
+    if (!_constantTimeEquals(expected, provided)) {
+      _pairingFailedAttempts++;
+      if (_pairingFailedAttempts >= _maxPairingAttempts) {
+        _clearPairingCode();
+      }
+      response.statusCode = HttpStatus.unauthorized;
+      await _writeJson(response, {'ok': false, 'error': 'invalid_pairing_code'});
+      return;
+    }
+
+    final clientId = (body['clientId'] as String? ?? '').trim();
+    final clientName = (body['clientName'] as String? ?? 'SafeCode Extension').trim();
+    final clientPubB64 = body['clientPublicKey'] as String? ?? '';
+    if (clientId.isEmpty || clientId.length > 128 || clientPubB64.isEmpty) {
+      response.statusCode = HttpStatus.badRequest;
+      await _writeJson(response, {'ok': false, 'error': 'invalid_client_params'});
+      return;
+    }
+
+    final clientRaw = base64Decode(clientPubB64);
+    if (clientRaw.length != 32) {
+      response.statusCode = HttpStatus.badRequest;
+      await _writeJson(response, {'ok': false, 'error': 'invalid_public_key'});
+      return;
+    }
+
+    final clientPub = SimplePublicKey(clientRaw, type: KeyPairType.x25519);
+    final serverKeyPair = await _x25519.newKeyPair();
+    final serverPub = await serverKeyPair.extractPublicKey();
+    final sharedSecret = await _x25519.sharedSecretKey(
+      keyPair: serverKeyPair,
+      remotePublicKey: clientPub,
+    );
+    final derivedKey = await _hkdf.deriveKey(
+      secretKey: sharedSecret,
+      nonce: utf8.encode(expected),
+      info: utf8.encode('safecode-bridge-v1'),
+    );
+    final derivedBytes = Uint8List.fromList(await derivedKey.extractBytes());
+
+    _clients[clientId]?.zeroize();
+    _clients[clientId] = PairedBrowserClient(
+      clientId: clientId,
+      clientName: clientName,
+      bridgeKeyBytes: derivedBytes,
+      pairedAt: DateTime.now().toUtc(),
+    );
+    _clearPairingCode();
+
+    await _writeJson(response, {
+      'ok': true,
+      'clientId': clientId,
+      'serverPublicKey': base64Encode(serverPub.bytes),
+    });
+  }
+
+  Future<void> _handleRpc(
+    HttpResponse response,
+    Map<String, dynamic> body,
+  ) async {
+    final clientId = body['clientId'] as String? ?? '';
+    final ivB64 = body['iv'] as String? ?? '';
+    final ctB64 = body['ct'] as String? ?? '';
+    final client = _clients[clientId];
+    if (client == null) {
+      response.statusCode = HttpStatus.unauthorized;
+      await _writeJson(response, {'ok': false, 'error': 'unpaired_client'});
+      return;
+    }
+
+    final iv = base64Decode(ivB64);
+    final ctWithTag = base64Decode(ctB64);
+    if (iv.length != 12 || ctWithTag.length < 16) {
+      response.statusCode = HttpStatus.badRequest;
+      await _writeJson(response, {'ok': false, 'error': 'invalid_cipher'});
+      return;
+    }
+
+    final cipherText = ctWithTag.sublist(0, ctWithTag.length - 16);
+    final mac = Mac(ctWithTag.sublist(ctWithTag.length - 16));
+    final secretKey = SecretKey(client.bridgeKeyBytes);
+
+    final Map<String, dynamic> reqPayload;
+    try {
+      final pt = await _aesGcm.decrypt(
+        SecretBox(cipherText, nonce: iv, mac: mac),
+        secretKey: secretKey,
+      );
+      reqPayload = jsonDecode(utf8.decode(pt)) as Map<String, dynamic>;
+    } catch (_) {
+      response.statusCode = HttpStatus.unauthorized;
+      await _writeJson(response, {'ok': false, 'error': 'decrypt_failed'});
+      return;
+    }
+
+    final seq = reqPayload['seq'];
+    if (seq is! int || seq <= client.lastSeq) {
+      response.statusCode = HttpStatus.conflict;
+      await _writeJson(response, {'ok': false, 'error': 'replay_detected'});
+      return;
+    }
+    client.lastSeq = seq;
+
+    final method = reqPayload['method'] as String? ?? '';
+    final params = (reqPayload['params'] as Map<String, dynamic>?) ?? const {};
+    final result = await _dispatchRpc(method, params);
+
+    final respIv = Uint8List.fromList(List.generate(12, (_) => _rng.nextInt(256)));
+    final respBox = await _aesGcm.encrypt(
+      utf8.encode(jsonEncode(result)),
+      secretKey: secretKey,
+      nonce: respIv,
+    );
+    final respWire = Uint8List.fromList([...respBox.cipherText, ...respBox.mac.bytes]);
+
+    await _writeJson(response, {
+      'ok': true,
+      'iv': base64Encode(respIv),
+      'ct': base64Encode(respWire),
+    });
+  }
+
+  Future<Map<String, dynamic>> _dispatchRpc(
+    String method,
+    Map<String, dynamic> params,
+  ) async {
+    switch (method) {
+      case 'status':
+        return {
+          'ok': true,
+          'unlocked': repository.isUnlocked,
+          'vaultCount': repository.isUnlocked ? repository.vaults.length : 0,
+          'itemCount': repository.isUnlocked ? repository.listAllItems().length : 0,
+        };
+      case 'match':
+        if (!repository.isUnlocked) {
+          return {'ok': true, 'locked': true, 'logins': [], 'cards': [], 'identities': []};
+        }
+        final url = params['url'] as String? ?? '';
+        final origin = httpsOrigin(url);
+        if (origin == null) {
+          return {'ok': true, 'locked': false, 'logins': [], 'cards': [], 'identities': []};
+        }
+        final items = repository.listAllItems().where(
+          (e) => !e.isDeleted && !e.payload.isArchived && e.payload.allowAutofill,
+        );
+        final logins = <Map<String, dynamic>>[];
+        final cards = <Map<String, dynamic>>[];
+        final identities = <Map<String, dynamic>>[];
+        for (final item in items) {
+          final p = item.payload;
+          if (item.type == VaultItemType.websiteLogin) {
+            if (p.urls.any((u) => matchesHttpsOrigin(url, u))) {
+              logins.add({
+                'id': item.id,
+                'title': p.title,
+                'username': p.username.isNotEmpty ? p.username : p.email,
+                'password': p.password,
+                'urls': p.urls,
+              });
+            }
+          } else if (item.type == VaultItemType.bankCard) {
+            cards.add({
+              'id': item.id,
+              'title': p.title,
+              'cardholder': p.extraFields['cardholder'] ?? '',
+              'cardNumber': p.extraFields['cardNumber'] ?? '',
+              'expiry': p.extraFields['expiry'] ?? '',
+              'cvv': p.extraFields['cvv'] ?? '',
+              'bankName': p.extraFields['bankName'] ?? '',
+            });
+          } else if (item.type == VaultItemType.identity) {
+            identities.add({
+              'id': item.id,
+              'title': p.title,
+              'fullName': p.extraFields['fullName'] ?? p.title,
+              'email': p.email,
+              'phone': p.phone,
+              'address': p.extraFields['address'] ?? '',
+              'idNumber': p.extraFields['idNumber'] ?? '',
+            });
+          }
+        }
+        return {
+          'ok': true,
+          'locked': false,
+          'logins': logins,
+          'cards': cards,
+          'identities': identities,
+        };
+      case 'save_credential':
+        if (!repository.isUnlocked) {
+          return {'ok': false, 'error': 'vault_locked'};
+        }
+        final url = (params['url'] as String? ?? '').trim();
+        final origin = httpsOrigin(url);
+        final username = (params['username'] as String? ?? '').trim();
+        final password = params['password'] as String? ?? '';
+        if (origin == null || password.isEmpty) {
+          return {'ok': false, 'error': 'invalid_credential'};
+        }
+        final host = Uri.parse(origin).host;
+        final title = (params['title'] as String? ?? '').trim();
+        final targetVaultId = repository.vaults.first.id;
+        final created = await repository.createItem(
+          vaultId: targetVaultId,
+          type: VaultItemType.websiteLogin,
+          payload: VaultItemPayload(
+            title: title.isNotEmpty ? title : host,
+            username: username,
+            password: password,
+            urls: [origin],
+          ),
+        );
+        await onVaultMutated?.call();
+        return {'ok': true, 'id': created.id};
+      case 'update_credential':
+        if (!repository.isUnlocked) {
+          return {'ok': false, 'error': 'vault_locked'};
+        }
+        final id = (params['id'] as String? ?? '').trim();
+        final password = params['password'] as String? ?? '';
+        if (id.isEmpty || password.isEmpty) {
+          return {'ok': false, 'error': 'invalid_update'};
+        }
+        final existing = repository.listAllItems().where((i) => i.id == id && !i.isDeleted).firstOrNull;
+        if (existing == null) {
+          return {'ok': false, 'error': 'item_not_found'};
+        }
+        final updatedUsername = (params['username'] as String?)?.trim();
+        await repository.upsertItem(
+          existing.copyWith(
+            payload: existing.payload.copyWith(
+              username: (updatedUsername != null && updatedUsername.isNotEmpty)
+                  ? updatedUsername
+                  : existing.payload.username,
+              password: password,
+            ),
+            updatedAt: DateTime.now().toUtc(),
+          ),
+        );
+        await onVaultMutated?.call();
+        return {'ok': true, 'id': existing.id};
+      case 'generate_password':
+        final len = ((params['length'] as int?) ?? 18).clamp(8, 64);
+        const alphabet =
+            'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789!@#\$%^&*()-_=+';
+        final pwd = List.generate(
+          len,
+          (_) => alphabet[_rng.nextInt(alphabet.length)],
+        ).join();
+        return {'ok': true, 'password': pwd};
+      case 'passkey_list':
+        return _handlePasskeyList(params);
+      case 'passkey_save':
+        return _handlePasskeySave(params);
+      case 'passkey_get_secret':
+        return _handlePasskeyGetSecret(params);
+      default:
+        return {'ok': false, 'error': 'unknown_method'};
+    }
+  }
+
+  Map<String, dynamic> _handlePasskeyList(Map<String, dynamic> params) {
+    if (!repository.isUnlocked) {
+      return {'ok': true, 'locked': true, 'passkeys': []};
+    }
+    final rpId = normalizeRpId(params['rpId'] as String?);
+    if (rpId == null) {
+      return {'ok': false, 'error': 'invalid_rp_id'};
+    }
+    final rawAllow = params['allowCredentialIds'];
+    final allowSet = rawAllow is List
+        ? rawAllow.whereType<String>().where((s) => s.isNotEmpty).toSet()
+        : const <String>{};
+
+    final results = <Map<String, dynamic>>[];
+    final items = repository.listAllItems().where(
+      (e) => !e.isDeleted && !e.payload.isArchived && e.payload.allowAutofill,
+    );
+    for (final item in items) {
+      for (final pk in item.payload.passkeys) {
+        if (pk.rpId.toLowerCase() != rpId) continue;
+        if (allowSet.isNotEmpty && !allowSet.contains(pk.credentialId)) continue;
+        results.add({
+          'itemId': item.id,
+          'title': item.payload.title,
+          'credentialId': pk.credentialId,
+          'rpId': pk.rpId,
+          'userHandle': pk.userHandle,
+          'username': pk.username,
+          'createdAt': pk.createdAt.toUtc().toIso8601String(),
+        });
+      }
+    }
+    return {'ok': true, 'locked': false, 'passkeys': results};
+  }
+
+  Future<Map<String, dynamic>> _handlePasskeySave(
+    Map<String, dynamic> params,
+  ) async {
+    if (!repository.isUnlocked) {
+      return {'ok': false, 'error': 'vault_locked'};
+    }
+    final rpId = normalizeRpId(params['rpId'] as String?);
+    final credentialId = (params['credentialId'] as String? ?? '').trim();
+    final userHandle = (params['userHandle'] as String? ?? '').trim();
+    final username = (params['username'] as String? ?? '').trim();
+    final privateKeyPkcs8 = (params['privateKeyPkcs8'] as String? ?? '').trim();
+    final rpName = (params['rpName'] as String? ?? '').trim();
+    final origin = httpsOrigin(params['origin'] as String?) ?? 'https://$rpId';
+
+    if (rpId == null ||
+        username.isEmpty ||
+        username.length > 256 ||
+        _decodeBase64UrlRange(credentialId, 16, 128) == null ||
+        _decodeBase64UrlRange(userHandle, 1, 64) == null ||
+        _decodeBase64UrlRange(privateKeyPkcs8, 64, 190) == null) {
+      return {'ok': false, 'error': 'invalid_passkey_params'};
+    }
+
+    final newPasskey = PasskeyCredential(
+      credentialId: credentialId,
+      rpId: rpId,
+      userHandle: userHandle,
+      username: username,
+      privateKeyPkcs8: privateKeyPkcs8,
+      createdAt: DateTime.now().toUtc(),
+    );
+
+    final activeItems = repository.listAllItems().where((i) => !i.isDeleted).toList();
+    VaultItem? target;
+    for (final item in activeItems) {
+      if (item.type != VaultItemType.websiteLogin) continue;
+      final p = item.payload;
+      final sameRp = p.passkeys.any((k) => k.rpId.toLowerCase() == rpId) ||
+          p.urls.any((u) {
+            final itemOrigin = httpsOrigin(u);
+            if (itemOrigin == null) return false;
+            final h = Uri.parse(itemOrigin).host.toLowerCase();
+            return h == rpId || h.endsWith('.$rpId');
+          });
+      if (!sameRp) continue;
+      final sameUser = p.username.trim().toLowerCase() == username.toLowerCase() ||
+          p.email.trim().toLowerCase() == username.toLowerCase() ||
+          p.passkeys.any((k) => k.userHandle == userHandle);
+      if (sameUser) {
+        target = item;
+        break;
+      }
+    }
+
+    late final String savedItemId;
+    if (target != null) {
+      final merged = [
+        ...target.payload.passkeys.where((k) => k.credentialId != credentialId),
+        newPasskey,
+      ];
+      await repository.upsertItem(
+        target.copyWith(
+          payload: target.payload.copyWith(passkeys: merged),
+          updatedAt: DateTime.now().toUtc(),
+        ),
+      );
+      savedItemId = target.id;
+    } else {
+      final targetVaultId = repository.vaults.first.id;
+      final created = await repository.createItem(
+        vaultId: targetVaultId,
+        type: VaultItemType.websiteLogin,
+        payload: VaultItemPayload(
+          title: rpName.isNotEmpty ? rpName : rpId,
+          username: username,
+          urls: [origin],
+          passkeys: [newPasskey],
+        ),
+      );
+      savedItemId = created.id;
+    }
+
+    await onVaultMutated?.call();
+    return {
+      'ok': true,
+      'itemId': savedItemId,
+      'credentialId': credentialId,
+    };
+  }
+
+  Map<String, dynamic> _handlePasskeyGetSecret(Map<String, dynamic> params) {
+    if (!repository.isUnlocked) {
+      return {'ok': false, 'error': 'vault_locked'};
+    }
+    final rpId = normalizeRpId(params['rpId'] as String?);
+    final credentialId = (params['credentialId'] as String? ?? '').trim();
+    if (rpId == null || credentialId.isEmpty) {
+      return {'ok': false, 'error': 'invalid_passkey_params'};
+    }
+
+    final items = repository.listAllItems().where(
+      (e) => !e.isDeleted && !e.payload.isArchived && e.payload.allowAutofill,
+    );
+    for (final item in items) {
+      for (final pk in item.payload.passkeys) {
+        if (pk.rpId.toLowerCase() == rpId && pk.credentialId == credentialId) {
+          return {
+            'ok': true,
+            'itemId': item.id,
+            'credentialId': pk.credentialId,
+            'rpId': pk.rpId,
+            'userHandle': pk.userHandle,
+            'username': pk.username,
+            'privateKeyPkcs8': pk.privateKeyPkcs8,
+          };
+        }
+      }
+    }
+    return {'ok': false, 'error': 'passkey_not_found'};
+  }
+
+  Future<Map<String, dynamic>> _readJsonBody(HttpRequest request) async {
+    final builder = BytesBuilder(copy: false);
+    await for (final chunk in request) {
+      if (builder.length + chunk.length > _maxBodyBytes) {
+        throw const FormatException('payload_too_large');
+      }
+      builder.add(chunk);
+    }
+    final decoded = jsonDecode(utf8.decode(builder.takeBytes()));
+    if (decoded is! Map<String, dynamic>) {
+      throw const FormatException('invalid_json');
+    }
+    return decoded;
+  }
+
+  Future<void> _writeJson(HttpResponse response, Map<String, dynamic> data) async {
+    response.headers.contentType = ContentType.json;
+    response.write(jsonEncode(data));
+    await response.close();
+  }
+
+  static bool _constantTimeEquals(String a, String b) {
+    if (a.length != b.length) return false;
+    var diff = 0;
+    for (var i = 0; i < a.length; i++) {
+      diff |= a.codeUnitAt(i) ^ b.codeUnitAt(i);
+    }
+    return diff == 0;
+  }
+}
