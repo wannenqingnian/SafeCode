@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="autofill_focus_service_description">在登录表单中显示 SafeCode 填充入口，并在候选关闭后重新唤起系统自动填充。SafeCode 不会读取输入内容。</string>
+</resources>

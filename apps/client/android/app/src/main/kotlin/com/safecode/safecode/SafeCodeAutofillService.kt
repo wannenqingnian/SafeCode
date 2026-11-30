@@ -8,6 +8,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.CancellationSignal
+import android.util.Log
 import android.service.autofill.AutofillService
 import android.service.autofill.Dataset
 import android.service.autofill.FillCallback
@@ -41,16 +42,31 @@ class SafeCodeAutofillService : AutofillService() {
         callback: FillCallback
     ) {
         val structure = request.fillContexts.lastOrNull()?.structure
-        val target = structure?.let { AutofillFormParser.parse(this, it, cancellationSignal) }
+        val caller = structure?.activityComponent?.packageName
+        val target = runCatching {
+            structure?.let { AutofillFormParser.parse(this, it, cancellationSignal) }
+        }.onFailure {
+            Log.w(TAG, "fill parse failed for $caller", it)
+        }.getOrNull()
         if (cancellationSignal.isCanceled) return
         if (target == null) {
+            Log.d(TAG, "no fill target for $caller")
             callback.onSuccess(null)
             return
         }
 
-        callback.onSuccess(
+        val response = runCatching {
             buildAutofillSuggestion(this, target, suggestionState(request), structure)
+        }.onFailure {
+            Log.w(TAG, "build fill response failed for $caller", it)
+        }.getOrNull()
+        Log.d(
+            TAG,
+            "fill target pkg=$caller web=${target.webAuthority} " +
+                "user=${target.fields.username != null} pwd=${target.fields.password != null} " +
+                "response=${response != null}",
         )
+        callback.onSuccess(response)
     }
 
     override fun onSaveRequest(request: SaveRequest, callback: SaveCallback) {
@@ -58,6 +74,7 @@ class SafeCodeAutofillService : AutofillService() {
         if (target == null ||
             (target.fields.username == null && target.fields.password == null)
         ) {
+            Log.d(TAG, "save rejected: missing target")
             callback.onFailure("未检测到可保存的账号或密码")
             return
         }
@@ -69,9 +86,15 @@ class SafeCodeAutofillService : AutofillService() {
         val username = values?.first.orEmpty()
         val password = values?.second.orEmpty()
         if (username.isEmpty() && password.isEmpty()) {
+            Log.d(TAG, "save rejected: empty fields for ${target.packageName}")
             callback.onFailure("未检测到账号或密码内容")
             return
         }
+        Log.d(
+            TAG,
+            "save request pkg=${target.packageName} web=${target.webAuthority} " +
+                "hasUser=${username.isNotEmpty()} hasPwd=${password.isNotEmpty()}",
+        )
 
         val saveIntent = Intent(this, AutofillAuthenticationActivity::class.java).apply {
             action = MainActivity.ACTION_AUTOFILL_SAVE
@@ -128,6 +151,7 @@ class SafeCodeAutofillService : AutofillService() {
     }
 }
 
+private const val TAG = "SafeCodeAutofill"
 private const val INLINE_SPEC = "safecode.autofill.inline_spec"
 private const val TARGET_PACKAGE = "safecode.autofill.package"
 private const val TARGET_DOMAIN = "safecode.autofill.domain"
@@ -185,7 +209,13 @@ internal fun buildAutofillSuggestion(
         PendingIntent.FLAG_UPDATE_CURRENT or
             (if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) PendingIntent.FLAG_MUTABLE else 0)
     val pendingIntent = PendingIntent.getActivity(context, 0, authIntent, flags)
-    val inline = runCatching { inlinePresentation(clientState, pendingIntent) }.getOrNull()
+    val inline = runCatching {
+        if (AutofillUiPreferences.inlineSuggestionsEnabled(context)) {
+            inlinePresentation(clientState, pendingIntent)
+        } else {
+            null
+        }
+    }.getOrNull()
 
     @Suppress("DEPRECATION")
     val dataset = Dataset.Builder(presentation)

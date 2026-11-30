@@ -1199,6 +1199,8 @@ class AppThemeState {
     this.clientSecurity = const ClientSecuritySettings(),
     this.maxFailedAttemptsBeforeWipe = 0,
     this.autofillCopyTotp = true,
+    this.autofillInlineSuggestions = true,
+    this.autofillAccessibilityFallback = false,
     this.useBuiltInBrowser = true,
     this.favoritesOnTop = true,
     this.searchByPassword = false,
@@ -1222,6 +1224,8 @@ class AppThemeState {
   final ClientSecuritySettings clientSecurity;
   final int maxFailedAttemptsBeforeWipe;
   final bool autofillCopyTotp;
+  final bool autofillInlineSuggestions;
+  final bool autofillAccessibilityFallback;
   final bool useBuiltInBrowser;
   final bool favoritesOnTop;
   final bool searchByPassword;
@@ -1245,6 +1249,8 @@ class AppThemeState {
     ClientSecuritySettings? clientSecurity,
     int? maxFailedAttemptsBeforeWipe,
     bool? autofillCopyTotp,
+    bool? autofillInlineSuggestions,
+    bool? autofillAccessibilityFallback,
     bool? useBuiltInBrowser,
     bool? favoritesOnTop,
     bool? searchByPassword,
@@ -1269,6 +1275,10 @@ class AppThemeState {
       maxFailedAttemptsBeforeWipe:
           maxFailedAttemptsBeforeWipe ?? this.maxFailedAttemptsBeforeWipe,
       autofillCopyTotp: autofillCopyTotp ?? this.autofillCopyTotp,
+      autofillInlineSuggestions:
+          autofillInlineSuggestions ?? this.autofillInlineSuggestions,
+      autofillAccessibilityFallback:
+          autofillAccessibilityFallback ?? this.autofillAccessibilityFallback,
       useBuiltInBrowser: useBuiltInBrowser ?? this.useBuiltInBrowser,
       favoritesOnTop: favoritesOnTop ?? this.favoritesOnTop,
       searchByPassword: searchByPassword ?? this.searchByPassword,
@@ -1344,6 +1354,12 @@ class AppThemeNotifier extends StateNotifier<AppThemeState> {
                 state.maxFailedAttemptsBeforeWipe,
             autofillCopyTotp:
                 m['autofillCopyTotp'] as bool? ?? state.autofillCopyTotp,
+            autofillInlineSuggestions:
+                m['autofillInlineSuggestions'] as bool? ??
+                state.autofillInlineSuggestions,
+            autofillAccessibilityFallback:
+                m['autofillAccessibilityFallback'] as bool? ??
+                state.autofillAccessibilityFallback,
             useBuiltInBrowser:
                 m['useBuiltInBrowser'] as bool? ?? state.useBuiltInBrowser,
             favoritesOnTop:
@@ -1369,6 +1385,12 @@ class AppThemeNotifier extends StateNotifier<AppThemeState> {
           _security.defaultClearAfter = Duration(
             seconds: state.clipboardClearSeconds,
           );
+          await _security.setAutofillInlineSuggestions(
+            state.autofillInlineSuggestions,
+          );
+          await _security.setAutofillAccessibilityFallback(
+            state.autofillAccessibilityFallback,
+          );
           await _security.setScreenSecure(state.screenSecure);
           return;
         }
@@ -1376,6 +1398,12 @@ class AppThemeNotifier extends StateNotifier<AppThemeState> {
       if (loadedSync != null) {
         state = state.copyWith(syncConfig: loadedSync);
       }
+      await _security.setAutofillInlineSuggestions(
+        state.autofillInlineSuggestions,
+      );
+      await _security.setAutofillAccessibilityFallback(
+        state.autofillAccessibilityFallback,
+      );
     } catch (_) {
       // ignore corrupted/missing config
     }
@@ -1396,6 +1424,8 @@ class AppThemeNotifier extends StateNotifier<AppThemeState> {
           'clientSecurity': state.clientSecurity.toJson(),
           'maxFailedAttemptsBeforeWipe': state.maxFailedAttemptsBeforeWipe,
           'autofillCopyTotp': state.autofillCopyTotp,
+          'autofillInlineSuggestions': state.autofillInlineSuggestions,
+          'autofillAccessibilityFallback': state.autofillAccessibilityFallback,
           'useBuiltInBrowser': state.useBuiltInBrowser,
           'favoritesOnTop': state.favoritesOnTop,
           'searchByPassword': state.searchByPassword,
@@ -1454,6 +1484,18 @@ class AppThemeNotifier extends StateNotifier<AppThemeState> {
 
   void setAutofillCopyTotp(bool v) {
     state = state.copyWith(autofillCopyTotp: v);
+    _savePrefs();
+  }
+
+  void setAutofillInlineSuggestions(bool v) {
+    state = state.copyWith(autofillInlineSuggestions: v);
+    unawaited(_security.setAutofillInlineSuggestions(v));
+    _savePrefs();
+  }
+
+  void setAutofillAccessibilityFallback(bool v) {
+    state = state.copyWith(autofillAccessibilityFallback: v);
+    unawaited(_security.setAutofillAccessibilityFallback(v));
     _savePrefs();
   }
 

@@ -282,6 +282,24 @@ open class MainActivity : FlutterFragmentActivity() {
                         AutofillBrowserTrust.confirm(this)
                         result.success(null)
                     }
+                    "setAutofillInlineSuggestions" -> {
+                        AutofillUiPreferences.setInlineSuggestionsEnabled(
+                            this,
+                            call.argument<Boolean>("enabled") ?: true,
+                        )
+                        result.success(null)
+                    }
+                    "setAutofillAccessibilityFallback" -> {
+                        AutofillUiPreferences.setAccessibilityFallbackEnabled(
+                            this,
+                            call.argument<Boolean>("enabled") ?: false,
+                        )
+                        result.success(null)
+                    }
+                    "openAutofillAccessibilitySettings" -> {
+                        startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                        result.success(null)
+                    }
                     "getPasskeyProviderStatus" -> result.success(PasskeyProviderSettings.status(this))
                     "isAutofillHost" -> result.success(this is AutofillAuthenticationActivity)
                     "openPasskeyProviderSettings" -> {

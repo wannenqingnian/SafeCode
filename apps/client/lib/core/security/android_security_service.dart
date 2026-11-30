@@ -158,6 +158,34 @@ class AndroidSecurityService {
   Future<void> confirmAutofillBrowser() =>
       _channel.invokeMethod<void>('confirmAutofillBrowser');
 
+  Future<void> setAutofillInlineSuggestions(bool enabled) async {
+    try {
+      await _channel.invokeMethod<void>('setAutofillInlineSuggestions', {
+        'enabled': enabled,
+      });
+    } on MissingPluginException {
+      // 非 Android 测试环境忽略
+    }
+  }
+
+  Future<void> setAutofillAccessibilityFallback(bool enabled) async {
+    try {
+      await _channel.invokeMethod<void>('setAutofillAccessibilityFallback', {
+        'enabled': enabled,
+      });
+    } on MissingPluginException {
+      // 非 Android 测试环境忽略
+    }
+  }
+
+  Future<void> openAutofillAccessibilitySettings() async {
+    try {
+      await _channel.invokeMethod<void>('openAutofillAccessibilitySettings');
+    } on MissingPluginException {
+      // 非 Android 测试环境忽略
+    }
+  }
+
   Future<void> setScreenSecure(bool enabled) async {
     try {
       await _channel.invokeMethod<void>('setScreenSecure', {

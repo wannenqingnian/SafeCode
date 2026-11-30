@@ -673,6 +673,25 @@ class SettingsScreen extends ConsumerWidget {
                 onChanged: (v) => themeNotifier.setAutofillCopyTotp(v),
               ),
               SwitchListTile(
+                secondary: const Icon(Icons.keyboard_alt_outlined),
+                title: const Text('在输入法中显示自动填充'),
+                subtitle: const Text('关闭后改用系统浮动候选，适合小布等键盘'),
+                value: themeState.autofillInlineSuggestions,
+                onChanged: (v) => themeNotifier.setAutofillInlineSuggestions(v),
+              ),
+              SwitchListTile(
+                secondary: const Icon(Icons.touch_app_outlined),
+                title: const Text('键盘弹出后保留填充入口'),
+                subtitle: const Text('首次开启会打开系统无障碍设置；候选消失后可点击悬浮入口重新唤起'),
+                value: themeState.autofillAccessibilityFallback,
+                onChanged: (v) async {
+                  themeNotifier.setAutofillAccessibilityFallback(v);
+                  if (v) {
+                    await ref.read(androidSecurityProvider).openAutofillAccessibilitySettings();
+                  }
+                },
+              ),
+              SwitchListTile(
                 secondary: const Icon(Icons.public_rounded),
                 title: const Text('使用内置浏览器'),
                 value: themeState.useBuiltInBrowser,

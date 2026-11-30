@@ -134,8 +134,12 @@ internal object AutofillFormParser {
         if (form == null) return null
         val targets = expected ?: selectAutofillTargets(form.fields, focusedForms.isEmpty()) ?: return null
         val web = form.web || browser
+        // WebViews embedded in regular apps must be usable too; only browsers need the
+        // browser-package trust gate, while every caller still requires HTTPS.
         val safeDomain = if (web) exactHttpsAutofillAuthority(
-            form.domain, form.scheme, AutofillBrowserTrust.isTrusted(context, caller),
+            form.domain,
+            form.scheme,
+            !browser || AutofillBrowserTrust.isTrusted(context, caller),
         ) else null
         if (web && safeDomain == null) return null
         return AutofillFormTarget(caller, safeDomain, targets)
