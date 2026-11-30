@@ -211,28 +211,34 @@ class _ItemDetailScreenState extends ConsumerState<ItemDetailScreen> {
                 ),
               ),
             ),
-          if (payload.username.isNotEmpty)
+          if (payload.username.isNotEmpty) ...[
+            const SizedBox(height: 8),
             _FieldCard(
               label: '用户名',
               value: payload.username,
               onCopy: () => _copySensitive('用户名', payload.username),
             ),
-          if (payload.password.isNotEmpty)
+          ],
+          if (payload.password.isNotEmpty) ...[
+            const SizedBox(height: 8),
             Card(
               clipBehavior: Clip.antiAlias,
               child: ListTile(
                 onTap: () => _copySensitive('密码', payload.password),
                 title: const Text('密码', style: TextStyle(fontSize: 12)),
-                subtitle: _showPassword
-                    ? _ColoredPasswordText(password: payload.password)
-                    : const Text(
-                        '••••••••••••••••',
-                        style: TextStyle(
-                          fontFamily: 'monospace',
-                          fontSize: 16,
-                          fontWeight: FontWeight.w600,
+                subtitle: Padding(
+                  padding: const EdgeInsets.only(top: 4),
+                  child: _showPassword
+                      ? _ColoredPasswordText(password: payload.password)
+                      : const Text(
+                          '••••••••••••••••',
+                          style: TextStyle(
+                            fontFamily: 'monospace',
+                            fontSize: 16,
+                            fontWeight: FontWeight.w600,
+                          ),
                         ),
-                      ),
+                ),
                 trailing: IconButton(
                   tooltip: _showPassword ? '隐藏密码' : '显示密码',
                   icon: Icon(
@@ -245,6 +251,7 @@ class _ItemDetailScreenState extends ConsumerState<ItemDetailScreen> {
                 ),
               ),
             ),
+          ],
           if (_totpCode != null) ...[
             const SizedBox(height: 8),
             Card(
@@ -609,7 +616,10 @@ class _FieldCard extends StatelessWidget {
       child: ListTile(
         onTap: onCopy,
         title: Text(label, style: const TextStyle(fontSize: 12)),
-        subtitle: Text(value, style: const TextStyle(fontSize: 15)),
+        subtitle: Padding(
+          padding: const EdgeInsets.only(top: 4),
+          child: Text(value, style: const TextStyle(fontSize: 15)),
+        ),
       ),
     );
   }
