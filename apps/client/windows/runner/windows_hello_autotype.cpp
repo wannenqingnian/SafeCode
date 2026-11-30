@@ -1,17 +1,9 @@
 #include "windows_hello_autotype.h"
 
-#include <dpapi.h>
+#include "windows_hello_key.h"
 #include <flutter/standard_method_codec.h>
-#include <roapi.h>
-#include <shlobj.h>
-#include <userconsentverifierinterop.h>
-#include <windows.foundation.h>
-#include <windows.security.credentials.ui.h>
-#include <wrl.h>
-#include <wrl/wrappers/corewrappers.h>
 
 #include <filesystem>
-#include <fstream>
 #include <thread>
 #include <variant>
 #include <vector>
@@ -19,21 +11,6 @@
 namespace {
 
 constexpr int kAutoTypeHotkeyId = 0x5C01;
-constexpr const char* kDpapiEntropy = "SafeCode.WindowsHello.UserKey.v1";
-
-using Microsoft::WRL::Callback;
-using Microsoft::WRL::ComPtr;
-using Microsoft::WRL::Wrappers::HString;
-using Microsoft::WRL::Wrappers::HStringReference;
-using ABI::Windows::Foundation::AsyncStatus;
-using ABI::Windows::Foundation::IAsyncOperation;
-using ABI::Windows::Foundation::IAsyncOperationCompletedHandler;
-using ABI::Windows::Security::Credentials::UI::IUserConsentVerifierStatics;
-using ABI::Windows::Security::Credentials::UI::UserConsentVerificationResult;
-using ABI::Windows::Security::Credentials::UI::UserConsentVerificationResult_Verified;
-using ABI::Windows::Security::Credentials::UI::UserConsentVerifierAvailability;
-using ABI::Windows::Security::Credentials::UI::UserConsentVerifierAvailability_Available;
-
 std::wstring Utf8ToWide(const std::string& str) {
   if (str.empty()) return {};
   int len = MultiByteToWideChar(CP_UTF8, 0, str.data(),
@@ -53,153 +30,6 @@ std::string WideToUtf8(const std::wstring& str) {
   WideCharToMultiByte(CP_UTF8, 0, str.data(), static_cast<int>(str.size()),
                       out.data(), len, nullptr, nullptr);
   return out;
-}
-
-std::filesystem::path GetKeyFilePath() {
-  PWSTR raw_path = nullptr;
-  std::filesystem::path base;
-  if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_LocalAppData, 0, nullptr, &raw_path)) &&
-      raw_path != nullptr) {
-    base = std::filesystem::path(raw_path) / L"SafeCode";
-    CoTaskMemFree(raw_path);
-  } else {
-    base = std::filesystem::temp_directory_path() / L"SafeCode";
-  }
-  std::error_code ec;
-  std::filesystem::create_directories(base, ec);
-  return base / L"windows_hello_key.dpapi";
-}
-
-bool ProtectAndStoreKey(const std::vector<uint8_t>& plain_key) {
-  DATA_BLOB in_blob{};
-  in_blob.pbData = const_cast<BYTE*>(plain_key.data());
-  in_blob.cbData = static_cast<DWORD>(plain_key.size());
-
-  DATA_BLOB entropy{};
-  entropy.pbData = reinterpret_cast<BYTE*>(const_cast<char*>(kDpapiEntropy));
-  entropy.cbData = static_cast<DWORD>(strlen(kDpapiEntropy));
-
-  DATA_BLOB out_blob{};
-  if (!CryptProtectData(&in_blob, L"SafeCodeMasterKey", &entropy, nullptr,
-                        nullptr, CRYPTPROTECT_UI_FORBIDDEN, &out_blob)) {
-    return false;
-  }
-  auto path = GetKeyFilePath();
-  std::ofstream ofs(path, std::ios::binary | std::ios::trunc);
-  bool ok = false;
-  if (ofs) {
-    ofs.write(reinterpret_cast<const char*>(out_blob.pbData), out_blob.cbData);
-    ok = ofs.good();
-  }
-  SecureZeroMemory(out_blob.pbData, out_blob.cbData);
-  LocalFree(out_blob.pbData);
-  return ok;
-}
-
-bool LoadAndUnprotectKey(std::vector<uint8_t>* out_key) {
-  auto path = GetKeyFilePath();
-  std::ifstream ifs(path, std::ios::binary);
-  if (!ifs) return false;
-  std::vector<uint8_t> cipher((std::istreambuf_iterator<char>(ifs)),
-                              std::istreambuf_iterator<char>());
-  if (cipher.empty()) return false;
-
-  DATA_BLOB in_blob{};
-  in_blob.pbData = cipher.data();
-  in_blob.cbData = static_cast<DWORD>(cipher.size());
-
-  DATA_BLOB entropy{};
-  entropy.pbData = reinterpret_cast<BYTE*>(const_cast<char*>(kDpapiEntropy));
-  entropy.cbData = static_cast<DWORD>(strlen(kDpapiEntropy));
-
-  DATA_BLOB out_blob{};
-  if (!CryptUnprotectData(&in_blob, nullptr, &entropy, nullptr, nullptr,
-                          CRYPTPROTECT_UI_FORBIDDEN, &out_blob)) {
-    return false;
-  }
-  out_key->assign(out_blob.pbData, out_blob.pbData + out_blob.cbData);
-  SecureZeroMemory(out_blob.pbData, out_blob.cbData);
-  LocalFree(out_blob.pbData);
-  return true;
-}
-
-void DeleteStoredKey() {
-  auto path = GetKeyFilePath();
-  std::error_code ec;
-  if (std::filesystem::exists(path, ec)) {
-    std::ofstream ofs(path, std::ios::binary | std::ios::trunc);
-    if (ofs) {
-      char zeros[64] = {0};
-      ofs.write(zeros, sizeof(zeros));
-      ofs.flush();
-    }
-    std::filesystem::remove(path, ec);
-  }
-}
-
-bool CheckWindowsHelloAvailableSync() {
-  RoInitialize(RO_INIT_MULTITHREADED);
-  ComPtr<IUserConsentVerifierStatics> statics;
-  HRESULT hr = RoGetActivationFactory(
-      HStringReference(
-          RuntimeClass_Windows_Security_Credentials_UI_UserConsentVerifier)
-          .Get(),
-      IID_PPV_ARGS(&statics));
-  if (FAILED(hr) || !statics) return false;
-
-  ComPtr<IAsyncOperation<UserConsentVerifierAvailability>> op;
-  hr = statics->CheckAvailabilityAsync(&op);
-  if (FAILED(hr) || !op) return false;
-
-  HANDLE evt = CreateEventW(nullptr, TRUE, FALSE, nullptr);
-  if (!evt) return false;
-  auto handler = Callback<IAsyncOperationCompletedHandler<
-      UserConsentVerifierAvailability>>(
-      [evt](IAsyncOperation<UserConsentVerifierAvailability>*, AsyncStatus) {
-        SetEvent(evt);
-        return S_OK;
-      });
-  op->put_Completed(handler.Get());
-  WaitForSingleObject(evt, 5000);
-  CloseHandle(evt);
-
-  UserConsentVerifierAvailability avail{};
-  if (FAILED(op->GetResults(&avail))) return false;
-  return avail == UserConsentVerifierAvailability_Available;
-}
-
-bool RequestWindowsHelloVerificationSync(HWND hwnd, const std::wstring& prompt) {
-  RoInitialize(RO_INIT_MULTITHREADED);
-  ComPtr<IUserConsentVerifierInterop> interop;
-  HRESULT hr = RoGetActivationFactory(
-      HStringReference(
-          RuntimeClass_Windows_Security_Credentials_UI_UserConsentVerifier)
-          .Get(),
-      IID_PPV_ARGS(&interop));
-  if (FAILED(hr) || !interop) return false;
-
-  HString msg;
-  msg.Set(prompt.c_str());
-  ComPtr<IAsyncOperation<UserConsentVerificationResult>> op;
-  hr = interop->RequestVerificationForWindowAsync(hwnd, msg.Get(),
-                                                  IID_PPV_ARGS(&op));
-  if (FAILED(hr) || !op) return false;
-
-  HANDLE evt = CreateEventW(nullptr, TRUE, FALSE, nullptr);
-  if (!evt) return false;
-  auto handler = Callback<IAsyncOperationCompletedHandler<
-      UserConsentVerificationResult>>(
-      [evt](IAsyncOperation<UserConsentVerificationResult>*, AsyncStatus) {
-        SetEvent(evt);
-        return S_OK;
-      });
-  op->put_Completed(handler.Get());
-  WaitForSingleObject(evt, 60000);
-  CloseHandle(evt);
-
-  UserConsentVerificationResult res{};
-  if (FAILED(op->GetResults(&res))) return false;
-  return res == UserConsentVerificationResult_Verified;
 }
 
 bool SendVirtualKey(WORD vk) {
@@ -257,6 +87,7 @@ bool ExecuteAutoTypeTokens(HWND target, DWORD pid,
 WindowsHelloAndAutoType::WindowsHelloAndAutoType(
     HWND hwnd, flutter::BinaryMessenger* messenger)
     : hwnd_(hwnd) {
+  windows_hello_key::RemoveLegacyKey();
   security_channel_ =
       std::make_unique<flutter::MethodChannel<flutter::EncodableValue>>(
           messenger, "com.safecode.safecode/security",
@@ -335,16 +166,12 @@ void WindowsHelloAndAutoType::HandleSecurityCall(
   const auto& method = call.method_name();
   if (method == "isBiometricAvailable") {
     std::thread([res = std::move(result)]() mutable {
-      res->Success(flutter::EncodableValue(CheckWindowsHelloAvailableSync()));
+      res->Success(flutter::EncodableValue(windows_hello_key::IsAvailable()));
     }).detach();
     return;
   }
   if (method == "isBiometricEnrolled") {
-    std::error_code ec;
-    auto path = GetKeyFilePath();
-    bool exists = std::filesystem::exists(path, ec) &&
-                  std::filesystem::file_size(path, ec) > 0;
-    result->Success(flutter::EncodableValue(exists));
+    result->Success(flutter::EncodableValue(windows_hello_key::HasKey()));
     return;
   }
   if (method == "enrollBiometric") {
@@ -362,9 +189,7 @@ void WindowsHelloAndAutoType::HandleSecurityCall(
     auto key_bytes = std::get<std::vector<uint8_t>>(it->second);
     HWND hwnd = hwnd_;
     std::thread([hwnd, key = std::move(key_bytes), res = std::move(result)]() mutable {
-      bool verified = RequestWindowsHelloVerificationSync(
-          hwnd, L"Verify Windows Hello to enable SafeCode quick unlock");
-      bool stored = verified && ProtectAndStoreKey(key);
+      const bool stored = windows_hello_key::Enroll(hwnd, key);
       if (!key.empty()) SecureZeroMemory(key.data(), key.size());
       if (stored) {
         res->Success(flutter::EncodableValue(true));
@@ -377,14 +202,8 @@ void WindowsHelloAndAutoType::HandleSecurityCall(
   if (method == "unlockWithBiometric") {
     HWND hwnd = hwnd_;
     std::thread([hwnd, res = std::move(result)]() mutable {
-      bool verified = RequestWindowsHelloVerificationSync(
-          hwnd, L"Verify Windows Hello to unlock SafeCode vault");
-      if (!verified) {
-        res->Error("WIN_HELLO_CANCELLED", "Windows Hello verification cancelled");
-        return;
-      }
       std::vector<uint8_t> plain_key;
-      if (!LoadAndUnprotectKey(&plain_key) || plain_key.size() != 32) {
+      if (!windows_hello_key::Unlock(hwnd, &plain_key)) {
         res->Error("WIN_HELLO_KEY_FAIL", "Failed to unprotect local Windows Hello key");
         return;
       }
@@ -394,8 +213,11 @@ void WindowsHelloAndAutoType::HandleSecurityCall(
     return;
   }
   if (method == "clearBiometric") {
-    DeleteStoredKey();
-    result->Success(flutter::EncodableValue(true));
+    if (windows_hello_key::Clear()) {
+      result->Success(flutter::EncodableValue(true));
+    } else {
+      result->Error("WIN_HELLO_CLEAR_FAIL", "Failed to remove the local Windows Hello key");
+    }
     return;
   }
   result->NotImplemented();

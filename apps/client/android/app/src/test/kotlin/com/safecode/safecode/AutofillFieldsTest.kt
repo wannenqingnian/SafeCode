@@ -2,9 +2,23 @@ package com.safecode.safecode
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class AutofillFieldsTest {
+    @Test
+    fun originalFieldsRemainValidWhenFocusMovesButCannotBeReplacedByAnotherForm() {
+        val target = AutofillTargets("account", "password")
+        val account = AutofillField("account", AutofillRole.TEXT)
+        val password = AutofillField("password", AutofillRole.PASSWORD)
+        val submit = AutofillField("submit", AutofillRole.EXCLUDED, focused = true)
+        assertTrue(target.matchesForm(listOf(account, password, submit)))
+        assertFalse(target.matchesForm(listOf(account, password.copy(id = "another-password"), submit)))
+        assertFalse(target.matchesForm(listOf(account, password.copy(role = AutofillRole.EXCLUDED), submit)))
+        assertFalse(target.matchesForm(listOf(account, password, password)))
+    }
+
     @Test
     fun reloadsSelectTheCurrentDocumentFieldsWithOrWithoutVirtualFocus() {
         for (load in 1..3) {

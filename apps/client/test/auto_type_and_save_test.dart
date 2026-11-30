@@ -91,10 +91,18 @@ void main() {
     const invalid = AutofillSaveRequestInfo(
       packageName: 'com.tencent.mobileqq',
       webDomain: '',
-      username: '123456',
+      username: '',
       password: '',
     );
     expect(invalid.isValid, isFalse);
+
+    const usernameOnly = AutofillSaveRequestInfo(
+      packageName: 'com.tencent.mobileqq',
+      webDomain: '',
+      username: '123456',
+      password: '',
+    );
+    expect(usernameOnly.isValid, isTrue);
   });
 
   test('system save only updates a unique exact website and account', () {

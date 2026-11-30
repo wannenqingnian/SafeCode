@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createSyncServer } from '../src/server.mjs';
@@ -94,4 +94,71 @@ test('Upgrade retains the stored revision and requires devices to enroll again',
     await new Promise((resolve) => server.close(resolve));
     await rm(root, { recursive: true, force: true });
   }
+});
+
+test('A damaged or missing primary cannot overwrite a persisted vault', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'safecode-corruption-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const dataFile = join(root, 'vault.json');
+  const backup = JSON.stringify({ revision: 7, entities: [{ id: 'saved' }], devices: [] });
+  await writeFile(`${dataFile}.bak`, backup);
+  assert.throws(() => createSyncServer({ dataFile }), /Cannot open vault storage/);
+  for (const damaged of ['{"revision":7,', '{"revision":7,"entities":null}']) {
+    await writeFile(dataFile, damaged);
+    assert.throws(() => createSyncServer({ dataFile }), /Cannot open vault storage/);
+    assert.equal(await readFile(dataFile, 'utf8'), damaged);
+    assert.equal(await readFile(`${dataFile}.bak`, 'utf8'), backup);
+  }
+});
+
+test('Persisted revisions survive restart and failed replacement stops writes', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'safecode-snapshot-'));
+  const dataFile = join(root, 'vault.json');
+  const enrollmentKey = 'fixture-key-for-snapshots';
+  let server;
+  t.after(async () => {
+    if (server?.listening) await new Promise((resolve) => server.close(resolve));
+    await rm(root, { recursive: true, force: true });
+  });
+  async function start() {
+    server = createSyncServer({ enrollmentKey, dataFile });
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    return `http://127.0.0.1:${server.address().port}`;
+  }
+  let base = await start();
+  const registered = await fetch(`${base}/api/v1/auth/register`, {
+    method: 'POST',
+    body: JSON.stringify({ authKey: enrollmentKey }),
+  });
+  assert.equal(registered.status, 201);
+  const headers = { Authorization: `Bearer ${(await registered.json()).token}` };
+  function push(baseRevision) {
+    return fetch(`${base}/api/v1/sync/push`, {
+      method: 'POST', headers,
+      body: JSON.stringify({ base_revision: baseRevision, entities: [{ id: 'item-1' }] }),
+    });
+  }
+  assert.equal((await push(0)).status, 200);
+  assert.equal((await push(1)).status, 200);
+  const committed = await readFile(dataFile, 'utf8');
+  assert.equal(JSON.parse(committed).revision, 2);
+  assert.equal(JSON.parse(await readFile(`${dataFile}.bak`, 'utf8')).revision, 1);
+  await new Promise((resolve) => server.close(resolve));
+  base = await start();
+  const pulled = await fetch(`${base}/api/v1/sync/pull`, { headers });
+  assert.equal(pulled.status, 200);
+  assert.deepEqual(await pulled.json(), {
+    revision: 2,
+    entities: [{ id: 'item-1', revision: 2 }],
+  });
+
+  // Force the backup replacement to fail before the acknowledged primary is touched.
+  await rm(`${dataFile}.bak`);
+  await mkdir(`${dataFile}.bak`);
+  const failed = await push(2);
+  assert.equal(failed.status, 503);
+  assert.equal((await failed.json()).error, 'storage_unavailable');
+  assert.equal((await fetch(`${base}/health`)).status, 503);
+  assert.equal(await readFile(dataFile, 'utf8'), committed);
+  assert.deepEqual((await readdir(root)).sort(), ['vault.json', 'vault.json.bak']);
 });

@@ -4,6 +4,30 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
+function writeSnapshot(file, contents) {
+  const temporary = `${file}.${crypto.randomUUID()}.tmp`;
+  try {
+    const fd = fs.openSync(temporary, 'wx', 0o600);
+    try {
+      fs.writeFileSync(fd, contents);
+      fs.fsyncSync(fd);
+    } finally {
+      fs.closeSync(fd);
+    }
+    fs.renameSync(temporary, file);
+    if (process.platform !== 'win32') {
+      const dir = fs.openSync(path.dirname(file), 'r');
+      try {
+        fs.fsyncSync(dir);
+      } finally {
+        fs.closeSync(dir);
+      }
+    }
+  } finally {
+    fs.rmSync(temporary, { force: true });
+  }
+}
+
 /**
  * SafeCode 自托管零知识同步服务端：
  * - 服务端不接触明文密码，仅验证客户端提交的 AuthKey 哈希并存储端到端密文
@@ -19,11 +43,24 @@ export function createSyncServer({ dataFile = null, enrollmentKey = '' } = {}) {
     devices: [],
     enrollmentHash,
   };
+  let lastPersisted = null;
+  let storageUnavailable = false;
 
-  if (dataFile && fs.existsSync(dataFile)) {
+  if (dataFile) {
     try {
-      state = JSON.parse(fs.readFileSync(dataFile, 'utf8'));
-    } catch {}
+      lastPersisted = fs.readFileSync(dataFile);
+      state = JSON.parse(lastPersisted.toString('utf8'));
+      if (!Number.isSafeInteger(state?.revision) || state.revision < 0 ||
+          !Array.isArray(state.entities) || !Array.isArray(state.devices) ||
+          state.entities.some((entry) => typeof entry?.id !== 'string' || !entry.id) ||
+          state.devices.some((device) => !device || typeof device !== 'object')) {
+        throw new Error('Invalid vault storage format');
+      }
+    } catch (error) {
+      if (error.code !== 'ENOENT' || fs.existsSync(`${dataFile}.bak`)) {
+        throw new Error('Cannot open vault storage. Check the primary file and its .bak backup.', { cause: error });
+      }
+    }
   }
   // The old registration endpoint could issue tokens without proving identity.
   // Preserve ciphertext and revision, but invalidate tokens from that version.
@@ -33,10 +70,21 @@ export function createSyncServer({ dataFile = null, enrollmentKey = '' } = {}) {
   state.enrollmentHash = enrollmentHash;
   delete state.authHash;
 
-  function persist() {
-    if (!dataFile) return;
-    fs.mkdirSync(path.dirname(dataFile), { recursive: true });
-    fs.writeFileSync(dataFile, JSON.stringify(state, null, 2));
+  function commit(nextState) {
+    if (storageUnavailable) throw new Error('storage_unavailable');
+    if (dataFile) {
+      try {
+        fs.mkdirSync(path.dirname(dataFile), { recursive: true });
+        const contents = Buffer.from(JSON.stringify(nextState, null, 2));
+        if (lastPersisted !== null) writeSnapshot(`${dataFile}.bak`, lastPersisted);
+        writeSnapshot(dataFile, contents);
+        lastPersisted = contents;
+      } catch (error) {
+        storageUnavailable = true;
+        throw error;
+      }
+    }
+    state = nextState;
   }
 
   function sendJson(res, status, obj) {
@@ -65,6 +113,7 @@ export function createSyncServer({ dataFile = null, enrollmentKey = '' } = {}) {
 
   return http.createServer({ requestTimeout: 60000, headersTimeout: 10000 }, async (req, res) => {
     try {
+      if (storageUnavailable) return sendJson(res, 503, { error: 'storage_unavailable' });
       const url = new URL(req.url || '/', 'http://127.0.0.1');
 
       if (req.method === 'GET' && url.pathname === '/health') {
@@ -78,13 +127,13 @@ export function createSyncServer({ dataFile = null, enrollmentKey = '' } = {}) {
           Buffer.from(digest(body.authKey), 'hex'), Buffer.from(enrollmentHash, 'hex'),
         )) return sendJson(res, 401, { error: 'unauthorized' });
         const token = crypto.randomBytes(24).toString('base64url');
-        state.devices.push({
+        const device = {
           id: crypto.randomUUID(),
           name: body.deviceName || 'SafeCode Device',
           tokenHash: digest(token),
           lastSeenAt: new Date().toISOString(),
-        });
-        persist();
+        };
+        commit({ ...state, devices: [...state.devices, device] });
         return sendJson(res, 201, { token, revision: state.revision });
       }
 
@@ -114,14 +163,16 @@ export function createSyncServer({ dataFile = null, enrollmentKey = '' } = {}) {
             entities: state.entities,
           });
         }
-        const incoming = Array.isArray(body.entities) ? body.entities : [];
-        state.revision += 1;
+        const incoming = body.entities;
+        if (!Array.isArray(incoming) || incoming.some((entry) => typeof entry?.id !== 'string' || !entry.id)) {
+          return sendJson(res, 400, { error: 'invalid_entities' });
+        }
+        const revision = state.revision + 1;
         const byId = new Map(state.entities.map((e) => [e.id, e]));
         for (const ent of incoming) {
-          byId.set(ent.id, { ...ent, revision: state.revision });
+          byId.set(ent.id, { ...ent, revision });
         }
-        state.entities = Array.from(byId.values());
-        persist();
+        commit({ ...state, revision, entities: Array.from(byId.values()) });
         return sendJson(res, 200, { revision: state.revision });
       }
 
@@ -137,6 +188,7 @@ export function createSyncServer({ dataFile = null, enrollmentKey = '' } = {}) {
 
       sendJson(res, 404, { error: 'not_found' });
     } catch (err) {
+      if (storageUnavailable) return sendJson(res, 503, { error: 'storage_unavailable' });
       if (err.status === 413) {
         res.setHeader('Connection', 'close');
         return sendJson(res, 413, { error: 'request_too_large' });

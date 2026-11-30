@@ -64,6 +64,11 @@ class VaultRepository {
 
   bool get isUnlocked => _userKey != null;
 
+  bool Function() captureUnlockedSession() {
+    final key = _userKey;
+    return () => key != null && identical(key, _userKey);
+  }
+
   /// 当前会话通过主密码解锁/初始化时保留的内存口令（锁定时自动清除，仅用于跨设备云同步密钥封装）
   String? get sessionMasterPassword => _sessionMasterPassword;
 

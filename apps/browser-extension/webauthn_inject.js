@@ -40,6 +40,7 @@
 
   function sendBridgeRequest(action, payload) {
     return new Promise((resolve) => {
+      const deadline = Date.now() + 65000;
       const requestId = `sc_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
       let settled = false;
       const timer = setTimeout(() => {
@@ -61,7 +62,7 @@
       }
 
       window.addEventListener('message', onMessage);
-      window.postMessage({ type: REQ_TYPE, requestId, action, payload }, location.origin);
+      window.postMessage({ type: REQ_TYPE, requestId, action, payload, deadline }, location.origin);
     });
   }
 

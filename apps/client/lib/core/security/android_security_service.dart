@@ -38,10 +38,14 @@ class AutofillRequestInfo {
     }
     if (pkg.isEmpty) return false;
     return item.payload.customFields.any(
-          (field) => field.fieldType == 'app' &&
-              InstalledAppInfo.extractPackageName(field.value).toLowerCase() == pkg,
-        ) || item.payload.urls.any(
-          (url) => InstalledAppInfo.extractPackageName(url).toLowerCase() == pkg,
+          (field) =>
+              field.fieldType == 'app' &&
+              InstalledAppInfo.extractPackageName(field.value).toLowerCase() ==
+                  pkg,
+        ) ||
+        item.payload.urls.any(
+          (url) =>
+              InstalledAppInfo.extractPackageName(url).toLowerCase() == pkg,
         );
   }
 }
@@ -59,19 +63,33 @@ class AutofillSaveRequestInfo {
   final String username;
   final String password;
 
-  bool get isValid => password.isNotEmpty && (packageName.isNotEmpty || webDomain.isNotEmpty);
+  bool get isValid =>
+      (username.isNotEmpty || password.isNotEmpty) &&
+      (packageName.isNotEmpty || webDomain.isNotEmpty);
 
   VaultItem? findExisting(Iterable<VaultItem> items) {
     final account = username.trim();
     if (account.isEmpty) return null;
-    final source = AutofillRequestInfo(packageName: packageName, webDomain: webDomain);
-    final matches = items.where((item) {
-      final payload = item.payload;
-      final savedAccount = payload.username.isEmpty ? payload.email : payload.username;
-      return !item.isDeleted && !payload.isArchived && payload.allowAutofill &&
-          (item.type == VaultItemType.appLogin || item.type == VaultItemType.websiteLogin) &&
-          savedAccount.trim() == account && source.matchesItem(item);
-    }).take(2).toList();
+    final source = AutofillRequestInfo(
+      packageName: packageName,
+      webDomain: webDomain,
+    );
+    final matches = items
+        .where((item) {
+          final payload = item.payload;
+          final savedAccount = payload.username.isEmpty
+              ? payload.email
+              : payload.username;
+          return !item.isDeleted &&
+              !payload.isArchived &&
+              payload.allowAutofill &&
+              (item.type == VaultItemType.appLogin ||
+                  item.type == VaultItemType.websiteLogin) &&
+              savedAccount.trim() == account &&
+              source.matchesItem(item);
+        })
+        .take(2)
+        .toList();
     return matches.length == 1 ? matches.single : null;
   }
 }
@@ -94,7 +112,11 @@ class InstalledAppInfo {
     final trimmed = raw.trim();
     if (trimmed.isEmpty) return '';
     if (trimmed.toLowerCase().startsWith('androidapp://')) {
-      final rest = trimmed.substring('androidapp://'.length).split('/').first.trim();
+      final rest = trimmed
+          .substring('androidapp://'.length)
+          .split('/')
+          .first
+          .trim();
       if (RegExp(r'^[a-zA-Z0-9_]+(?:\.[a-zA-Z0-9_-]+)+$').hasMatch(rest)) {
         return rest;
       }
@@ -112,9 +134,8 @@ class InstalledAppInfo {
   /// 从 "微信 (com.tencent.mm)" 中提取应用名称
   static String extractLabel(String raw) {
     final trimmed = raw.trim();
-    final match =
-        RegExp(r'^(.*?)\s*\([a-zA-Z0-9_]+(?:\.[a-zA-Z0-9_]+)+\)\s*$')
-            .firstMatch(trimmed);
+    final match = RegExp(r'^(.*?)\s*\([a-zA-Z0-9_]+(?:\.[a-zA-Z0-9_]+)+\)\s*$')
+        .firstMatch(trimmed);
     if (match != null) return match.group(1)!.trim();
     return trimmed;
   }
@@ -131,26 +152,24 @@ class AndroidSecurityService {
   bool autoClearClipboard = true;
   Duration defaultClearAfter = const Duration(seconds: 30);
 
-  String get copyFeedbackText => autoClearClipboard
-      ? '已复制，${defaultClearAfter.inSeconds} 秒后自动清除'
-      : '已复制';
+  String get copyFeedbackText =>
+      autoClearClipboard ? '已复制，${defaultClearAfter.inSeconds} 秒后自动清除' : '已复制';
 
   Future<void> confirmAutofillBrowser() =>
       _channel.invokeMethod<void>('confirmAutofillBrowser');
 
   Future<void> setScreenSecure(bool enabled) async {
     try {
-      await _channel.invokeMethod<void>('setScreenSecure', {'enabled': enabled});
+      await _channel.invokeMethod<void>('setScreenSecure', {
+        'enabled': enabled,
+      });
     } on MissingPluginException {
       // 非 Android 测试环境忽略
     }
   }
 
   /// 复制敏感内容至剪贴板（Android 13+ 自动标记 EXTRA_IS_SENSITIVE，按开关决定是否定时清除）
-  Future<void> copySensitive(
-    String value, {
-    Duration? clearAfter,
-  }) async {
+  Future<void> copySensitive(String value, {Duration? clearAfter}) async {
     _clipboardClearTimer?.cancel();
     try {
       await _channel.invokeMethod<void>('copySensitive', {'text': value});
@@ -181,7 +200,8 @@ class AndroidSecurityService {
 
   Future<bool> isBiometricAvailable() async {
     try {
-      return (await _channel.invokeMethod<bool>('isBiometricAvailable')) ?? false;
+      return (await _channel.invokeMethod<bool>('isBiometricAvailable')) ??
+          false;
     } on MissingPluginException {
       return false;
     }
@@ -189,14 +209,17 @@ class AndroidSecurityService {
 
   Future<bool> isBiometricEnrolled() async {
     try {
-      return (await _channel.invokeMethod<bool>('isBiometricEnrolled')) ?? false;
+      return (await _channel.invokeMethod<bool>('isBiometricEnrolled')) ??
+          false;
     } on MissingPluginException {
       return false;
     }
   }
 
   Future<void> enrollBiometric(Uint8List userKey) async {
-    final saved = await _channel.invokeMethod<bool>('enrollBiometric', {'userKey': userKey});
+    final saved = await _channel.invokeMethod<bool>('enrollBiometric', {
+      'userKey': userKey,
+    });
     if (saved != true) throw StateError('无法启用系统生物识别');
   }
 
@@ -236,12 +259,16 @@ class AndroidSecurityService {
       final rows = await _channel.invokeListMethod<Map<Object?, Object?>>(
         'listDevicePasskeys',
       );
-      return rows?.map((row) => (
-        id: row['id'] as String,
-        rpId: row['rpId'] as String,
-        username: row['username'] as String,
-        syncable: row['syncable'] == true,
-      )).toList();
+      return rows
+          ?.map(
+            (row) => (
+              id: row['id'] as String,
+              rpId: row['rpId'] as String,
+              username: row['username'] as String,
+              syncable: row['syncable'] == true,
+            ),
+          )
+          .toList();
     } on MissingPluginException {
       return null;
     }
@@ -254,22 +281,27 @@ class AndroidSecurityService {
         'peekPendingPasskeys',
       );
       if (rows == null) return const [];
-      return rows.map((row) {
-        final createdMs = (row['createdAt'] as num?)?.toInt() ?? 0;
-        return PasskeyCredential(
-          credentialId: row['id'] as String? ?? '',
-          rpId: row['rpId'] as String? ?? '',
-          userHandle: row['userHandle'] as String? ?? '',
-          username: row['username'] as String? ?? '',
-          privateKeyPkcs8: row['privateKeyPkcs8'] as String? ?? '',
-          createdAt: createdMs > 0
-              ? DateTime.fromMillisecondsSinceEpoch(createdMs, isUtc: true)
-              : DateTime.now().toUtc(),
-        );
-      }).where((e) =>
-          e.credentialId.isNotEmpty &&
-          e.rpId.isNotEmpty &&
-          e.privateKeyPkcs8.isNotEmpty).toList();
+      return rows
+          .map((row) {
+            final createdMs = (row['createdAt'] as num?)?.toInt() ?? 0;
+            return PasskeyCredential(
+              credentialId: row['id'] as String? ?? '',
+              rpId: row['rpId'] as String? ?? '',
+              userHandle: row['userHandle'] as String? ?? '',
+              username: row['username'] as String? ?? '',
+              privateKeyPkcs8: row['privateKeyPkcs8'] as String? ?? '',
+              createdAt: createdMs > 0
+                  ? DateTime.fromMillisecondsSinceEpoch(createdMs, isUtc: true)
+                  : DateTime.now().toUtc(),
+            );
+          })
+          .where(
+            (e) =>
+                e.credentialId.isNotEmpty &&
+                e.rpId.isNotEmpty &&
+                e.privateKeyPkcs8.isNotEmpty,
+          )
+          .toList();
     } on MissingPluginException {
       return const [];
     } catch (_) {
@@ -292,18 +324,21 @@ class AndroidSecurityService {
   /// 将已解锁加密保险库中的可同步通行密钥推送到本机 Android 系统通行密钥提供程序
   Future<int> syncPasskeysFromVault(List<PasskeyCredential> passkeys) async {
     try {
-      final payload = passkeys.map((pk) => {
-        'id': pk.credentialId,
-        'rpId': pk.rpId,
-        'userHandle': pk.userHandle,
-        'username': pk.username,
-        'privateKeyPkcs8': pk.privateKeyPkcs8,
-        'createdAt': pk.createdAt.toUtc().millisecondsSinceEpoch,
-      }).toList();
-      final count = await _channel.invokeMethod<int>(
-        'syncPasskeysFromVault',
-        {'passkeys': payload},
-      );
+      final payload = passkeys
+          .map(
+            (pk) => {
+              'id': pk.credentialId,
+              'rpId': pk.rpId,
+              'userHandle': pk.userHandle,
+              'username': pk.username,
+              'privateKeyPkcs8': pk.privateKeyPkcs8,
+              'createdAt': pk.createdAt.toUtc().millisecondsSinceEpoch,
+            },
+          )
+          .toList();
+      final count = await _channel.invokeMethod<int>('syncPasskeysFromVault', {
+        'passkeys': payload,
+      });
       return count ?? 0;
     } on MissingPluginException {
       return 0;
@@ -328,8 +363,11 @@ class AndroidSecurityService {
     }
   }
 
-  Future<({bool supported, bool enabled, bool browserTrusted})> getAutofillStatus() async {
-    final raw = await _channel.invokeMapMethod<String, bool>('getAutofillStatus');
+  Future<({bool supported, bool enabled, bool browserTrusted})>
+  getAutofillStatus() async {
+    final raw = await _channel.invokeMapMethod<String, bool>(
+      'getAutofillStatus',
+    );
     return (
       supported: raw?['supported'] == true,
       enabled: raw?['enabled'] == true,
@@ -347,7 +385,9 @@ class AndroidSecurityService {
 
   Future<bool> openExternalUrl(String url) async {
     try {
-      return (await _channel.invokeMethod<bool>('openExternalUrl', {'url': url})) ??
+      return (await _channel.invokeMethod<bool>('openExternalUrl', {
+            'url': url,
+          })) ??
           false;
     } on MissingPluginException {
       return false;
@@ -374,7 +414,9 @@ class AndroidSecurityService {
       return _cachedApps!;
     }
     try {
-      final raw = await _channel.invokeMethod<List<dynamic>>('getInstalledApps');
+      final raw = await _channel.invokeMethod<List<dynamic>>(
+        'getInstalledApps',
+      );
       if (raw == null) return const [];
       final apps = raw
           .whereType<Map<dynamic, dynamic>>()
@@ -491,8 +533,9 @@ class AndroidSecurityService {
 
   Future<AutofillSaveRequestInfo?> takePendingAutofillSaveRequest() async {
     try {
-      final raw = await _channel
-          .invokeMapMethod<String, dynamic>('takePendingAutofillSaveRequest');
+      final raw = await _channel.invokeMapMethod<String, dynamic>(
+        'takePendingAutofillSaveRequest',
+      );
       if (raw == null) return null;
       final req = AutofillSaveRequestInfo(
         packageName: (raw['packageName'] as String? ?? '').trim(),

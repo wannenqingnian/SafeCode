@@ -24,7 +24,9 @@ import '../vault/vault_database.dart';
 import '../vault/vault_models.dart';
 import '../vault/vault_repository.dart';
 
-final cryptoEngineProvider = Provider<CryptoEngine>((ref) => DartCryptoEngine());
+final cryptoEngineProvider = Provider<CryptoEngine>(
+  (ref) => DartCryptoEngine(),
+);
 final vaultDatabaseProvider = Provider<VaultDatabase>((ref) => VaultDatabase());
 
 final vaultRepositoryProvider = Provider<VaultRepository>((ref) {
@@ -34,8 +36,9 @@ final vaultRepositoryProvider = Provider<VaultRepository>((ref) {
   );
 });
 
-final passwordGeneratorProvider =
-    Provider<PasswordGenerator>((ref) => PasswordGenerator());
+final passwordGeneratorProvider = Provider<PasswordGenerator>(
+  (ref) => PasswordGenerator(),
+);
 
 final androidSecurityProvider = Provider<AndroidSecurityService>((ref) {
   final service = AndroidSecurityService();
@@ -53,7 +56,9 @@ final sicImporterProvider = Provider<SicImporterService>((ref) {
   return SicImporterService(ref.watch(vaultRepositoryProvider));
 });
 
-final generalImporterExporterProvider = Provider<GeneralImporterExporter>((ref) {
+final generalImporterExporterProvider = Provider<GeneralImporterExporter>((
+  ref,
+) {
   return GeneralImporterExporter(
     repo: ref.watch(vaultRepositoryProvider),
     crypto: ref.watch(cryptoEngineProvider),
@@ -131,8 +136,9 @@ class VaultSessionState {
     return VaultSessionState(
       status: status ?? this.status,
       vaults: vaults ?? this.vaults,
-      activeVaultId:
-          clearActiveVault ? null : (activeVaultId ?? this.activeVaultId),
+      activeVaultId: clearActiveVault
+          ? null
+          : (activeVaultId ?? this.activeVaultId),
       folders: folders ?? this.folders,
       items: items ?? this.items,
       corruptedItemIds: corruptedItemIds ?? this.corruptedItemIds,
@@ -178,9 +184,13 @@ class VaultSessionNotifier extends StateNotifier<VaultSessionState> {
   int _lockGeneration = 0;
 
   bool get canUseQuickPrefix =>
-      !_windowsSessionLocked && _clientSecurity.passwordPrefix && _quickUnlock.hasPrefix;
+      !_windowsSessionLocked &&
+      _clientSecurity.passwordPrefix &&
+      _quickUnlock.hasPrefix;
   String? get automaticAuthentication {
-    if (!_automaticAuthPending || _windowsSessionLocked || state.status != VaultAuthStatus.locked) {
+    if (!_automaticAuthPending ||
+        _windowsSessionLocked ||
+        state.status != VaultAuthStatus.locked) {
       return null;
     }
     if (state.preferredUnlockMethod == 'biometric' && state.biometricEnrolled) {
@@ -354,17 +364,30 @@ class VaultSessionNotifier extends StateNotifier<VaultSessionState> {
   }
 
   Future<bool> unlockWithBiometric() async {
+    if (!state.biometricEnrolled ||
+        state.status != VaultAuthStatus.locked ||
+        _windowsSessionLocked)
+      return false;
+    final generation = _lockGeneration;
     _automaticAuthPending = false;
     state = state.copyWith(clearError: true);
     Uint8List? userKey;
     try {
       userKey = await _security.unlockWithBiometric();
+      if (!mounted ||
+          generation != _lockGeneration ||
+          _windowsSessionLocked ||
+          state.status != VaultAuthStatus.locked)
+        return false;
       await _repo.unlockWithUserKey(userKey);
+      if (_unlockWasInterrupted(generation)) return false;
       await _repo.setPreferredUnlockMethod('biometric');
+      if (_unlockWasInterrupted(generation)) return false;
       _syncUnlockedState(failedAttempts: 0, preferredMethod: 'biometric');
       _resetIdleTimer();
       return true;
     } catch (e) {
+      if (!mounted || generation != _lockGeneration) return false;
       state = state.copyWith(errorMessage: '生物识别解锁失败: $e');
       return false;
     } finally {
@@ -380,7 +403,8 @@ class VaultSessionNotifier extends StateNotifier<VaultSessionState> {
   }
 
   Future<void> setQuickUnlockOptions(ClientSecuritySettings settings) async {
-    if (settings.passwordPrefix && !_clientSecurity.passwordPrefix &&
+    if (settings.passwordPrefix &&
+        !_clientSecurity.passwordPrefix &&
         (_repo.sessionMasterPassword?.runes.length ?? 0) < 8) {
       throw StateError('请先用至少八个字符的完整主密码解锁，再启用快捷解锁。');
     }
@@ -401,7 +425,10 @@ class VaultSessionNotifier extends StateNotifier<VaultSessionState> {
     }
   }
 
-  Future<void> _saveQuickUnlock(ClientSecuritySettings settings, String? password) async {
+  Future<void> _saveQuickUnlock(
+    ClientSecuritySettings settings,
+    String? password,
+  ) async {
     await _quickUnlock.load(await _repo.quickUnlockIdentity());
     if (!settings.passwordPrefix) {
       await _quickUnlock.clear();
@@ -432,16 +459,18 @@ class VaultSessionNotifier extends StateNotifier<VaultSessionState> {
         !const ['prefix', 'biometric'].contains(state.preferredUnlockMethod)) {
       return false;
     }
-    return _repo.updatePasswordReminder(dueAfterDays: _clientSecurity.reverifyDays);
+    return _repo.updatePasswordReminder(
+      dueAfterDays: _clientSecurity.reverifyDays,
+    );
   }
 
   void _refreshUnlockOptions() {
-    if (mounted && state.status == VaultAuthStatus.locked) state = state.copyWith();
+    if (mounted && state.status == VaultAuthStatus.locked)
+      state = state.copyWith();
   }
 
   void onWindowsSessionChanged(bool locked) {
     _windowsSessionLocked = locked;
-    if (!locked) _automaticAuthPending = true;
     if (locked && _clientSecurity.lockWithWindows) {
       lock();
     } else {
@@ -463,7 +492,8 @@ class VaultSessionNotifier extends StateNotifier<VaultSessionState> {
     required Future<void> Function() rotateCloudPassword,
   }) async {
     await _repo.changeMasterPassword(
-      currentPassword: currentPassword, newPassword: newPassword,
+      currentPassword: currentPassword,
+      newPassword: newPassword,
       rotateCloudPassword: rotateCloudPassword,
     );
     _lockGeneration++;
@@ -471,7 +501,8 @@ class VaultSessionNotifier extends StateNotifier<VaultSessionState> {
   }
 
   Future<bool> unlockWithQuickPrefix(String prefix) async {
-    if (state.status != VaultAuthStatus.locked || !canUseQuickPrefix) return false;
+    if (state.status != VaultAuthStatus.locked || !canUseQuickPrefix)
+      return false;
     _automaticAuthPending = false;
     final generation = _lockGeneration;
     try {
@@ -481,9 +512,9 @@ class VaultSessionNotifier extends StateNotifier<VaultSessionState> {
         return false;
       }
       if (key == null) {
-        state = state.copyWith(errorMessage: canUseQuickPrefix
-            ? '密码前四位不正确'
-            : '快捷解锁尝试次数过多，请使用完整主密码');
+        state = state.copyWith(
+          errorMessage: canUseQuickPrefix ? '密码前四位不正确' : '快捷解锁尝试次数过多，请使用完整主密码',
+        );
         return false;
       }
       return await _unlockWithQuickKey(key, generation, 'prefix');
@@ -495,15 +526,21 @@ class VaultSessionNotifier extends StateNotifier<VaultSessionState> {
   }
 
   bool _unlockWasInterrupted(int generation) {
-    if (mounted && generation == _lockGeneration && !_windowsSessionLocked) return false;
+    if (mounted && generation == _lockGeneration && !_windowsSessionLocked)
+      return false;
     _repo.lock();
     return true;
   }
 
-  Future<bool> _unlockWithQuickKey(Uint8List key, int generation, String method) async {
+  Future<bool> _unlockWithQuickKey(
+    Uint8List key,
+    int generation,
+    String method,
+  ) async {
     state = state.copyWith(clearError: true);
     try {
-      if (!mounted || generation != _lockGeneration || _windowsSessionLocked) return false;
+      if (!mounted || generation != _lockGeneration || _windowsSessionLocked)
+        return false;
       await _repo.unlockWithUserKey(key);
       if (_unlockWasInterrupted(generation)) return false;
       await _repo.setPreferredUnlockMethod(method);
@@ -526,7 +563,10 @@ class VaultSessionNotifier extends StateNotifier<VaultSessionState> {
     try {
       await _security.enrollBiometric(userKey);
       await _repo.setPreferredUnlockMethod('biometric');
-      state = state.copyWith(biometricEnrolled: true, preferredUnlockMethod: 'biometric');
+      state = state.copyWith(
+        biometricEnrolled: true,
+        preferredUnlockMethod: 'biometric',
+      );
       return true;
     } catch (_) {
       return false;
@@ -612,7 +652,8 @@ class VaultSessionNotifier extends StateNotifier<VaultSessionState> {
     if (_autoLockSuspendCount > 0) {
       _autoLockSuspendCount--;
     }
-    if (_autoLockSuspendCount == 0 && state.status == VaultAuthStatus.unlocked) {
+    if (_autoLockSuspendCount == 0 &&
+        state.status == VaultAuthStatus.unlocked) {
       _resetIdleTimer();
     }
   }
@@ -633,7 +674,8 @@ class VaultSessionNotifier extends StateNotifier<VaultSessionState> {
   void _resetIdleTimer() {
     _idleTimer?.cancel();
     if (_autoLockSuspendCount > 0) return;
-    if (idleLockDuration > Duration.zero) _idleTimer = Timer(idleLockDuration, lock);
+    if (idleLockDuration > Duration.zero)
+      _idleTimer = Timer(idleLockDuration, lock);
   }
 
   void lock() {
@@ -642,6 +684,7 @@ class VaultSessionNotifier extends StateNotifier<VaultSessionState> {
     _backgroundedAt = null;
     _repo.lock();
     if (state.status == VaultAuthStatus.unlocked) {
+      _automaticAuthPending = true;
       state = VaultSessionState(
         status: VaultAuthStatus.locked,
         preferredUnlockMethod: state.preferredUnlockMethod,
@@ -804,9 +847,7 @@ class VaultSessionNotifier extends StateNotifier<VaultSessionState> {
             .where((pk) => pk.credentialId != credentialId)
             .toList();
         await _repo.upsertItem(
-          item.copyWith(
-            payload: item.payload.copyWith(passkeys: remaining),
-          ),
+          item.copyWith(payload: item.payload.copyWith(passkeys: remaining)),
         );
         changed = true;
       }
@@ -920,12 +961,11 @@ class AutoSyncState {
     DateTime? lastAutoSyncedAt,
     String? lastError,
     bool clearError = false,
-  }) =>
-      AutoSyncState(
-        isSyncing: isSyncing ?? this.isSyncing,
-        lastAutoSyncedAt: lastAutoSyncedAt ?? this.lastAutoSyncedAt,
-        lastError: clearError ? null : (lastError ?? this.lastError),
-      );
+  }) => AutoSyncState(
+    isSyncing: isSyncing ?? this.isSyncing,
+    lastAutoSyncedAt: lastAutoSyncedAt ?? this.lastAutoSyncedAt,
+    lastError: clearError ? null : (lastError ?? this.lastError),
+  );
 }
 
 final autoSyncConnectivityProvider = StreamProvider<List<ConnectivityResult>>((
@@ -1024,17 +1064,17 @@ class AutoSyncCoordinator extends StateNotifier<AutoSyncState> {
       _resumePending = false;
       final last = cfg.lastSyncAt;
       if (cfg.autoSyncOnResume &&
-          (last == null || DateTime.now().difference(last) >= const Duration(minutes: 3))) {
+          (last == null ||
+              DateTime.now().difference(last) >= const Duration(minutes: 3))) {
         unawaited(runSilentSyncNow());
       }
     }
   }
 
-  void scheduleDebouncedSync({
-    Duration delay = const Duration(seconds: 6),
-  }) {
+  void scheduleDebouncedSync({Duration delay = const Duration(seconds: 6)}) {
     final cfg = _config;
-    if (!_unlockedAndActive || !_isConfigured(cfg) || !cfg.autoSyncOnChange) return;
+    if (!_unlockedAndActive || !_isConfigured(cfg) || !cfg.autoSyncOnChange)
+      return;
     _debounceTimer?.cancel();
     _debounceTimer = Timer(delay, () {
       if (_config.autoSyncOnChange) unawaited(runSilentSyncNow());
@@ -1043,7 +1083,11 @@ class AutoSyncCoordinator extends StateNotifier<AutoSyncState> {
 
   Future<void> runSilentSyncNow() async {
     final cfg = _config;
-    if (_running || !_unlockedAndActive || !_isConfigured(cfg) || !_allowsNetwork(cfg)) return;
+    if (_running ||
+        !_unlockedAndActive ||
+        !_isConfigured(cfg) ||
+        !_allowsNetwork(cfg))
+      return;
 
     _running = true;
     _debounceTimer?.cancel();
@@ -1061,7 +1105,8 @@ class AutoSyncCoordinator extends StateNotifier<AutoSyncState> {
         clearError: true,
       );
     } catch (e) {
-      if (mounted) state = state.copyWith(isSyncing: false, lastError: e.toString());
+      if (mounted)
+        state = state.copyWith(isSyncing: false, lastError: e.toString());
     } finally {
       _running = false;
     }
@@ -1075,28 +1120,42 @@ class AutoSyncCoordinator extends StateNotifier<AutoSyncState> {
   }
 }
 
-final StateNotifierProvider<AutoSyncCoordinator, AutoSyncState> autoSyncProvider =
-    StateNotifierProvider<AutoSyncCoordinator, AutoSyncState>((ref) {
+final StateNotifierProvider<AutoSyncCoordinator, AutoSyncState>
+autoSyncProvider = StateNotifierProvider<AutoSyncCoordinator, AutoSyncState>((
+  ref,
+) {
   final notifier = AutoSyncCoordinator(ref);
-  ref.listen(vaultSessionProvider.select((session) => session.status), (_, _) => notifier.refreshSchedule());
-  ref.listen(appThemeProvider.select((settings) => settings.syncConfig), (_, _) => notifier.refreshSchedule());
-  ref.listen(autoSyncConnectivityProvider, (_, _) => notifier.refreshSchedule());
+  ref.listen(
+    vaultSessionProvider.select((session) => session.status),
+    (_, _) => notifier.refreshSchedule(),
+  );
+  ref.listen(
+    appThemeProvider.select((settings) => settings.syncConfig),
+    (_, _) => notifier.refreshSchedule(),
+  );
+  ref.listen(
+    autoSyncConnectivityProvider,
+    (_, _) => notifier.refreshSchedule(),
+  );
   return notifier;
 });
 
 final vaultSessionProvider =
     StateNotifierProvider<VaultSessionNotifier, VaultSessionState>((ref) {
-  final notifier = VaultSessionNotifier(
-    ref.watch(vaultRepositoryProvider),
-    ref.watch(androidSecurityProvider),
-  );
-  notifier.onDataMutated = () {
-    ref.read(autoSyncProvider.notifier).scheduleDebouncedSync();
-  };
-  ref.listen(appThemeProvider.select((theme) => theme.clientSecurity),
-      (_, settings) => notifier.updateClientSecurity(settings), fireImmediately: true);
-  return notifier;
-});
+      final notifier = VaultSessionNotifier(
+        ref.watch(vaultRepositoryProvider),
+        ref.watch(androidSecurityProvider),
+      );
+      notifier.onDataMutated = () {
+        ref.read(autoSyncProvider.notifier).scheduleDebouncedSync();
+      };
+      ref.listen(
+        appThemeProvider.select((theme) => theme.clientSecurity),
+        (_, settings) => notifier.updateClientSecurity(settings),
+        fireImmediately: true,
+      );
+      return notifier;
+    });
 
 enum VaultSortMode {
   nameAsc('按名称 A-Z'),
@@ -1106,7 +1165,8 @@ enum VaultSortMode {
   const VaultSortMode(this.label);
   final String label;
 
-  static VaultSortMode fromName(String? name) => VaultSortMode.values.firstWhere(
+  static VaultSortMode fromName(String? name) =>
+      VaultSortMode.values.firstWhere(
         (e) => e.name == name,
         orElse: () => VaultSortMode.updatedDesc,
       );
@@ -1149,6 +1209,7 @@ class AppThemeState {
     this.autoClearClipboard = true,
     this.clipboardClearSeconds = 30,
     this.syncConfig = const SyncConfig(),
+    this.collapsedVaultPanels = const {},
   });
 
   final ThemeMode mode;
@@ -1171,6 +1232,7 @@ class AppThemeState {
   final bool autoClearClipboard;
   final int clipboardClearSeconds;
   final SyncConfig syncConfig;
+  final Set<String> collapsedVaultPanels;
 
   AppThemeState copyWith({
     ThemeMode? mode,
@@ -1193,6 +1255,7 @@ class AppThemeState {
     bool? autoClearClipboard,
     int? clipboardClearSeconds,
     SyncConfig? syncConfig,
+    Set<String>? collapsedVaultPanels,
   }) {
     return AppThemeState(
       mode: mode ?? this.mode,
@@ -1217,6 +1280,7 @@ class AppThemeState {
       clipboardClearSeconds:
           clipboardClearSeconds ?? this.clipboardClearSeconds,
       syncConfig: syncConfig ?? this.syncConfig,
+      collapsedVaultPanels: collapsedVaultPanels ?? this.collapsedVaultPanels,
     );
   }
 }
@@ -1260,25 +1324,30 @@ class AppThemeNotifier extends StateNotifier<AppThemeState> {
           final savedSeedArgb = m['seedColorArgb'] as int?;
           state = state.copyWith(
             syncConfig: loadedSync ?? state.syncConfig,
+            collapsedVaultPanels: (m['collapsedVaultPanels'] as List?)
+                ?.whereType<String>()
+                .toSet(),
             mode: savedMode,
             seedColor: savedSeedArgb != null
                 ? Color(savedSeedArgb)
                 : state.seedColor,
             liquidGlass: m['liquidGlass'] as bool? ?? state.liquidGlass,
             screenSecure: m['screenSecure'] as bool? ?? state.screenSecure,
-            idleLockMinutes: m['idleLockMinutes'] as int? ?? state.idleLockMinutes,
+            idleLockMinutes:
+                m['idleLockMinutes'] as int? ?? state.idleLockMinutes,
             lockOnExit: m['lockOnExit'] as bool? ?? state.lockOnExit,
             clientSecurity: ClientSecuritySettings.fromJson(
               m['clientSecurity'] as Map<String, dynamic>? ?? const {},
             ),
             maxFailedAttemptsBeforeWipe:
                 m['maxFailedAttemptsBeforeWipe'] as int? ??
-                    state.maxFailedAttemptsBeforeWipe,
+                state.maxFailedAttemptsBeforeWipe,
             autofillCopyTotp:
                 m['autofillCopyTotp'] as bool? ?? state.autofillCopyTotp,
             useBuiltInBrowser:
                 m['useBuiltInBrowser'] as bool? ?? state.useBuiltInBrowser,
-            favoritesOnTop: m['favoritesOnTop'] as bool? ?? state.favoritesOnTop,
+            favoritesOnTop:
+                m['favoritesOnTop'] as bool? ?? state.favoritesOnTop,
             searchByPassword:
                 m['searchByPassword'] as bool? ?? state.searchByPassword,
             expiryWarningDays:
@@ -1292,12 +1361,14 @@ class AppThemeNotifier extends StateNotifier<AppThemeState> {
                 : null,
             autoClearClipboard:
                 m['autoClearClipboard'] as bool? ?? state.autoClearClipboard,
-            clipboardClearSeconds: m['clipboardClearSeconds'] as int? ??
+            clipboardClearSeconds:
+                m['clipboardClearSeconds'] as int? ??
                 state.clipboardClearSeconds,
           );
           _security.autoClearClipboard = state.autoClearClipboard;
-          _security.defaultClearAfter =
-              Duration(seconds: state.clipboardClearSeconds);
+          _security.defaultClearAfter = Duration(
+            seconds: state.clipboardClearSeconds,
+          );
           await _security.setScreenSecure(state.screenSecure);
           return;
         }
@@ -1313,39 +1384,45 @@ class AppThemeNotifier extends StateNotifier<AppThemeState> {
   Future<void> _savePrefs() async {
     try {
       final db = await _db.open();
-      await db.insert(
-        'local_meta',
-        {
-          'key': _prefsMetaKey,
-          'value': jsonEncode({
-            'themeMode': state.mode.name,
-            'seedColorArgb': state.seedColor.toARGB32(),
-            'liquidGlass': state.liquidGlass,
-            'screenSecure': state.screenSecure,
-            'idleLockMinutes': state.idleLockMinutes,
-            'lockOnExit': state.lockOnExit,
-            'clientSecurity': state.clientSecurity.toJson(),
-            'maxFailedAttemptsBeforeWipe': state.maxFailedAttemptsBeforeWipe,
-            'autofillCopyTotp': state.autofillCopyTotp,
-            'useBuiltInBrowser': state.useBuiltInBrowser,
-            'favoritesOnTop': state.favoritesOnTop,
-            'searchByPassword': state.searchByPassword,
-            'expiryWarningDays': state.expiryWarningDays,
-            'sortMode': state.sortMode.name,
-            'autoBackupFrequency': state.autoBackupFrequency.name,
-            'lastAutoBackupAt': state.lastAutoBackupAt?.toUtc().toIso8601String(),
-            'autoClearClipboard': state.autoClearClipboard,
-            'clipboardClearSeconds': state.clipboardClearSeconds,
-          }),
-        },
-        conflictAlgorithm: ConflictAlgorithm.replace,
-      );
+      await db.insert('local_meta', {
+        'key': _prefsMetaKey,
+        'value': jsonEncode({
+          'themeMode': state.mode.name,
+          'seedColorArgb': state.seedColor.toARGB32(),
+          'liquidGlass': state.liquidGlass,
+          'screenSecure': state.screenSecure,
+          'idleLockMinutes': state.idleLockMinutes,
+          'lockOnExit': state.lockOnExit,
+          'clientSecurity': state.clientSecurity.toJson(),
+          'maxFailedAttemptsBeforeWipe': state.maxFailedAttemptsBeforeWipe,
+          'autofillCopyTotp': state.autofillCopyTotp,
+          'useBuiltInBrowser': state.useBuiltInBrowser,
+          'favoritesOnTop': state.favoritesOnTop,
+          'searchByPassword': state.searchByPassword,
+          'expiryWarningDays': state.expiryWarningDays,
+          'sortMode': state.sortMode.name,
+          'collapsedVaultPanels': state.collapsedVaultPanels.toList(),
+          'autoBackupFrequency': state.autoBackupFrequency.name,
+          'lastAutoBackupAt': state.lastAutoBackupAt?.toUtc().toIso8601String(),
+          'autoClearClipboard': state.autoClearClipboard,
+          'clipboardClearSeconds': state.clipboardClearSeconds,
+        }),
+      }, conflictAlgorithm: ConflictAlgorithm.replace);
     } catch (_) {}
   }
 
   void setThemeMode(ThemeMode mode) {
     state = state.copyWith(mode: mode);
     _savePrefs();
+  }
+
+  Future<void> toggleVaultPanel(String panel) async {
+    await _settingsLoaded;
+    if (!mounted) return;
+    final panels = {...state.collapsedVaultPanels};
+    if (!panels.remove(panel)) panels.add(panel);
+    state = state.copyWith(collapsedVaultPanels: Set.unmodifiable(panels));
+    await _savePrefs();
   }
 
   void setSeedColor(Color color) {
@@ -1462,7 +1539,8 @@ class AppThemeNotifier extends StateNotifier<AppThemeState> {
         }
         return config.copyWith(
           lastSyncAt: report.syncedAt,
-          highestSeenRevision: report.newVaultRevision > config.highestSeenRevision
+          highestSeenRevision:
+              report.newVaultRevision > config.highestSeenRevision
               ? report.newVaultRevision
               : config.highestSeenRevision,
         );
@@ -1495,10 +1573,11 @@ class AppThemeNotifier extends StateNotifier<AppThemeState> {
   }
 }
 
-final appThemeProvider =
-    StateNotifierProvider<AppThemeNotifier, AppThemeState>((ref) {
-  return AppThemeNotifier(
-    ref.watch(androidSecurityProvider),
-    ref.watch(vaultDatabaseProvider),
-  );
-});
+final appThemeProvider = StateNotifierProvider<AppThemeNotifier, AppThemeState>(
+  (ref) {
+    return AppThemeNotifier(
+      ref.watch(androidSecurityProvider),
+      ref.watch(vaultDatabaseProvider),
+    );
+  },
+);

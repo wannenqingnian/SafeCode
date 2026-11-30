@@ -25,7 +25,7 @@ class HomeShell extends ConsumerStatefulWidget {
 class _HomeShellState extends ConsumerState<HomeShell>
     with WidgetsBindingObserver {
   int _selectedIndex = 0;
-  bool _desktopSidebarCollapsed = false;
+  final _vaultTopRequest = ValueNotifier(0);
 
   bool _autofillDialogOpen = false;
 
@@ -57,11 +57,13 @@ class _HomeShellState extends ConsumerState<HomeShell>
 
   Future<void> _maybeRemindAboutPassword() async {
     try {
-      final due = await ref.read(vaultSessionProvider.notifier).takePasswordReminder();
+      final due = await ref
+          .read(vaultSessionProvider.notifier)
+          .takePasswordReminder();
       if (mounted && due) {
-        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-          content: Text('请记住保险库的完整主密码，并将恢复码保存在安全的地方。'),
-        ));
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('请记住保险库的完整主密码，并将恢复码保存在安全的地方。')),
+        );
       }
     } catch (_) {
       // Reminder failures should not affect vault access.
@@ -94,11 +96,20 @@ class _HomeShellState extends ConsumerState<HomeShell>
 
   @override
   void dispose() {
+    _vaultTopRequest.dispose();
     if (VaultSessionNotifier.isWindows) {
       AutoTypeService.channel.setMethodCallHandler(null);
     }
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
+  }
+
+  void _selectDestination(int index) {
+    if (index == 0 && _selectedIndex == 0) {
+      _vaultTopRequest.value++;
+    } else if (_selectedIndex != index) {
+      setState(() => _selectedIndex = index);
+    }
   }
 
   Future<void> _showAutoTypePicker({
@@ -118,15 +129,18 @@ class _HomeShellState extends ConsumerState<HomeShell>
     final candidates = matched.isNotEmpty
         ? matched
         : session.items
-            .where((i) =>
-                !i.isDeleted &&
-                !i.payload.isArchived &&
-                i.payload.allowAutofill &&
-                (i.payload.username.isNotEmpty || i.payload.password.isNotEmpty) &&
-                (i.type == VaultItemType.websiteLogin ||
-                    i.type == VaultItemType.appLogin))
-            .take(15)
-            .toList();
+              .where(
+                (i) =>
+                    !i.isDeleted &&
+                    !i.payload.isArchived &&
+                    i.payload.allowAutofill &&
+                    (i.payload.username.isNotEmpty ||
+                        i.payload.password.isNotEmpty) &&
+                    (i.type == VaultItemType.websiteLogin ||
+                        i.type == VaultItemType.appLogin),
+              )
+              .take(15)
+              .toList();
 
     final picked = await showDialog<VaultItem>(
       context: context,
@@ -181,17 +195,22 @@ class _HomeShellState extends ConsumerState<HomeShell>
     if (picked == null || !mounted) return;
     final current = ref.read(vaultSessionProvider);
     if (current.status != VaultAuthStatus.unlocked) return;
-    final item = current.items.where((item) => item.id == picked.id).firstOrNull;
-    if (item == null || item.isDeleted || item.payload.isArchived || !item.payload.allowAutofill) return;
+    final item = current.items
+        .where((item) => item.id == picked.id)
+        .firstOrNull;
+    if (item == null ||
+        item.isDeleted ||
+        item.payload.isArchived ||
+        !item.payload.allowAutofill)
+      return;
     final sent = await AutoTypeService.performAutoType(
       requestId: requestId,
       username: item.payload.username,
       password: item.payload.password,
     );
     if (!sent && mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-        content: Text('自动键入已停止，请确认目标窗口后重新触发。'),
-      ));
+      ScaffoldMessenger.of(context)
+          .showSnackBar(const SnackBar(content: Text('自动键入已停止，请确认目标窗口后重新触发。')));
     }
   }
 
@@ -209,8 +228,9 @@ class _HomeShellState extends ConsumerState<HomeShell>
 
   Future<void> _checkPendingAutofill() async {
     if (_autofillDialogOpen || !mounted) return;
-    final req =
-        await ref.read(androidSecurityProvider).getPendingAutofillRequest();
+    final req = await ref
+        .read(androidSecurityProvider)
+        .getPendingAutofillRequest();
     if (req == null || !mounted) {
       await _checkPendingAutofillSave();
       return;
@@ -311,11 +331,19 @@ class _HomeShellState extends ConsumerState<HomeShell>
       final savedTitle = title.trim().isEmpty ? defaultTitle : title.trim();
       if (existing != null && username.trim() == request.username.trim()) {
         final current = request.findExisting(repo.listAllItems());
-        if (current == null || current.id != existing.id || current.updatedAt != existing.updatedAt) return;
-        await repo.upsertItem(current.copyWith(
-          payload: current.payload.copyWith(title: savedTitle, password: request.password),
-          updatedAt: DateTime.now().toUtc(),
-        ));
+        if (current == null ||
+            current.id != existing.id ||
+            current.updatedAt != existing.updatedAt)
+          return;
+        await repo.upsertItem(
+          current.copyWith(
+            payload: current.payload.copyWith(
+              title: savedTitle,
+              password: request.password,
+            ),
+            updatedAt: DateTime.now().toUtc(),
+          ),
+        );
       } else {
         await repo.createItem(
           vaultId: defaultVault.id,
@@ -334,9 +362,8 @@ class _HomeShellState extends ConsumerState<HomeShell>
     } catch (_) {
       if (mounted) {
         returnToApp = false;
-        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-          content: Text('无法保存这次自动填充内容。'),
-        ));
+        ScaffoldMessenger.of(context)
+            .showSnackBar(const SnackBar(content: Text('无法保存这次自动填充内容。')));
       }
     } finally {
       _autofillDialogOpen = false;
@@ -409,8 +436,9 @@ class _HomeShellState extends ConsumerState<HomeShell>
           FilledButton(
             onPressed: () {
               final notifier = ref.read(vaultSessionProvider.notifier);
-              final postAction =
-                  ref.read(vaultSessionProvider).pendingPostSetupAction;
+              final postAction = ref
+                  .read(vaultSessionProvider)
+                  .pendingPostSetupAction;
               notifier.acknowledgeRecoveryCode();
               notifier.clearPostSetupAction();
               Navigator.of(ctx).pop();
@@ -441,18 +469,18 @@ class _HomeShellState extends ConsumerState<HomeShell>
     final themeState = ref.watch(appThemeProvider);
     final s = AppStrings(themeState.locale);
 
-    const pages = [
-      VaultListScreen(),
-      GeneratorScreen(),
-      SecurityCenterScreen(),
-      SettingsScreen(),
+    final pages = [
+      VaultListScreen(topRequest: _vaultTopRequest),
+      const GeneratorScreen(),
+      const SecurityCenterScreen(),
+      const SettingsScreen(),
     ];
 
     final navBar = TooltipVisibility(
       visible: false,
       child: NavigationBar(
         selectedIndex: _selectedIndex,
-        onDestinationSelected: (idx) => setState(() => _selectedIndex = idx),
+        onDestinationSelected: _selectDestination,
         destinations: [
           NavigationDestination(
             icon: const Icon(Icons.lock_outline_rounded),
@@ -485,13 +513,13 @@ class _HomeShellState extends ConsumerState<HomeShell>
     return CallbackShortcuts(
       bindings: {
         const SingleActivator(LogicalKeyboardKey.digit1, control: true): () =>
-            setState(() => _selectedIndex = 0),
+            _selectDestination(0),
         const SingleActivator(LogicalKeyboardKey.digit2, control: true): () =>
-            setState(() => _selectedIndex = 1),
+            _selectDestination(1),
         const SingleActivator(LogicalKeyboardKey.digit3, control: true): () =>
-            setState(() => _selectedIndex = 2),
+            _selectDestination(2),
         const SingleActivator(LogicalKeyboardKey.digit4, control: true): () =>
-            setState(() => _selectedIndex = 3),
+            _selectDestination(3),
         const SingleActivator(LogicalKeyboardKey.keyL, control: true): () =>
             ref.read(vaultSessionProvider.notifier).lock(),
       },
@@ -505,15 +533,17 @@ class _HomeShellState extends ConsumerState<HomeShell>
             builder: (context, constraints) {
               final isDesktopOrTablet = constraints.maxWidth >= 760;
               final canExpandSidebar = constraints.maxWidth >= 1080;
-              final isWideDesktop = canExpandSidebar && !_desktopSidebarCollapsed;
+              final isWideDesktop =
+                  canExpandSidebar &&
+                  !themeState.collapsedVaultPanels.contains('navigation');
 
               if (isDesktopOrTablet) {
                 final theme = Theme.of(context);
                 final isDark = theme.brightness == Brightness.dark;
                 final railBg = themeState.liquidGlass
                     ? (isDark
-                        ? const Color(0x99111827)
-                        : const Color(0xB8FFFFFF))
+                          ? const Color(0x99111827)
+                          : const Color(0xB8FFFFFF))
                     : theme.colorScheme.surfaceContainerLow;
 
                 final navItems = [
@@ -544,7 +574,7 @@ class _HomeShellState extends ConsumerState<HomeShell>
                 ];
 
                 final desktopPages = [
-                  const VaultListScreen(),
+                  VaultListScreen(topRequest: _vaultTopRequest),
                   Center(
                     child: ConstrainedBox(
                       constraints: const BoxConstraints(maxWidth: 880),
@@ -605,7 +635,8 @@ class _HomeShellState extends ConsumerState<HomeShell>
                                         errorBuilder: (_, _, _) => CircleAvatar(
                                           radius: 18,
                                           backgroundColor: theme
-                                              .colorScheme.primaryContainer,
+                                              .colorScheme
+                                              .primaryContainer,
                                           child: Icon(
                                             Icons.shield_rounded,
                                             size: 20,
@@ -633,9 +664,10 @@ class _HomeShellState extends ConsumerState<HomeShell>
                                               '零知识保险库',
                                               style: theme.textTheme.labelSmall
                                                   ?.copyWith(
-                                                color: theme.colorScheme
-                                                    .onSurfaceVariant,
-                                              ),
+                                                    color: theme
+                                                        .colorScheme
+                                                        .onSurfaceVariant,
+                                                  ),
                                             ),
                                           ],
                                         ),
@@ -646,11 +678,21 @@ class _HomeShellState extends ConsumerState<HomeShell>
                               ),
                               if (canExpandSidebar)
                                 Align(
-                                  alignment: isWideDesktop ? Alignment.centerRight : Alignment.center,
+                                  alignment: isWideDesktop
+                                      ? Alignment.centerRight
+                                      : Alignment.center,
                                   child: IconButton(
-                                    tooltip: isWideDesktop ? '折叠导航侧栏' : '展开导航侧栏',
-                                    icon: Icon(isWideDesktop ? Icons.chevron_left_rounded : Icons.chevron_right_rounded),
-                                    onPressed: () => setState(() => _desktopSidebarCollapsed = !_desktopSidebarCollapsed),
+                                    tooltip: isWideDesktop
+                                        ? '折叠导航侧栏'
+                                        : '展开导航侧栏',
+                                    icon: Icon(
+                                      isWideDesktop
+                                          ? Icons.chevron_left_rounded
+                                          : Icons.chevron_right_rounded,
+                                    ),
+                                    onPressed: () => ref
+                                        .read(appThemeProvider.notifier)
+                                        .toggleVaultPanel('navigation'),
                                   ),
                                 ),
                               Expanded(
@@ -669,26 +711,27 @@ class _HomeShellState extends ConsumerState<HomeShell>
                                       message: isWideDesktop
                                           ? '${item.label} (${item.shortcut})'
                                           : item.label,
-                                      waitDuration:
-                                          const Duration(milliseconds: 500),
+                                      waitDuration: const Duration(
+                                        milliseconds: 500,
+                                      ),
                                       child: Material(
                                         color: selected
                                             ? theme.colorScheme.primary
-                                                .withValues(
-                                                alpha: isDark ? 0.22 : 0.13,
-                                              )
+                                                  .withValues(
+                                                    alpha: isDark ? 0.22 : 0.13,
+                                                  )
                                             : Colors.transparent,
                                         borderRadius: BorderRadius.circular(14),
                                         child: InkWell(
-                                          borderRadius:
-                                              BorderRadius.circular(14),
-                                          onTap: () => setState(
-                                            () => _selectedIndex = idx,
+                                          borderRadius: BorderRadius.circular(
+                                            14,
                                           ),
+                                          onTap: () => _selectDestination(idx),
                                           child: Padding(
                                             padding: EdgeInsets.symmetric(
-                                              horizontal:
-                                                  isWideDesktop ? 12 : 0,
+                                              horizontal: isWideDesktop
+                                                  ? 12
+                                                  : 0,
                                               vertical: 11,
                                             ),
                                             child: Row(
@@ -703,9 +746,11 @@ class _HomeShellState extends ConsumerState<HomeShell>
                                                   size: 21,
                                                   color: selected
                                                       ? theme
-                                                          .colorScheme.primary
-                                                      : theme.colorScheme
-                                                          .onSurfaceVariant,
+                                                            .colorScheme
+                                                            .primary
+                                                      : theme
+                                                            .colorScheme
+                                                            .onSurfaceVariant,
                                                 ),
                                                 if (isWideDesktop) ...[
                                                   const SizedBox(width: 12),
@@ -718,10 +763,12 @@ class _HomeShellState extends ConsumerState<HomeShell>
                                                             : FontWeight.w500,
                                                         fontSize: 14,
                                                         color: selected
-                                                            ? theme.colorScheme
-                                                                .primary
-                                                            : theme.colorScheme
-                                                                .onSurface,
+                                                            ? theme
+                                                                  .colorScheme
+                                                                  .primary
+                                                            : theme
+                                                                  .colorScheme
+                                                                  .onSurface,
                                                       ),
                                                     ),
                                                   ),
@@ -757,8 +804,9 @@ class _HomeShellState extends ConsumerState<HomeShell>
                                         color: Colors.transparent,
                                         borderRadius: BorderRadius.circular(12),
                                         child: InkWell(
-                                          borderRadius:
-                                              BorderRadius.circular(12),
+                                          borderRadius: BorderRadius.circular(
+                                            12,
+                                          ),
                                           onTap: () => ref
                                               .read(appThemeProvider.notifier)
                                               .setLiquidGlass(
@@ -766,8 +814,9 @@ class _HomeShellState extends ConsumerState<HomeShell>
                                               ),
                                           child: Padding(
                                             padding: EdgeInsets.symmetric(
-                                              horizontal:
-                                                  isWideDesktop ? 12 : 0,
+                                              horizontal: isWideDesktop
+                                                  ? 12
+                                                  : 0,
                                               vertical: 9,
                                             ),
                                             child: Row(
@@ -778,15 +827,17 @@ class _HomeShellState extends ConsumerState<HomeShell>
                                                 Icon(
                                                   themeState.liquidGlass
                                                       ? Icons
-                                                          .auto_awesome_rounded
+                                                            .auto_awesome_rounded
                                                       : Icons
-                                                          .auto_awesome_outlined,
+                                                            .auto_awesome_outlined,
                                                   size: 19,
                                                   color: themeState.liquidGlass
                                                       ? theme
-                                                          .colorScheme.primary
-                                                      : theme.colorScheme
-                                                          .onSurfaceVariant,
+                                                            .colorScheme
+                                                            .primary
+                                                      : theme
+                                                            .colorScheme
+                                                            .onSurfaceVariant,
                                                 ),
                                                 if (isWideDesktop) ...[
                                                   const SizedBox(width: 10),
@@ -794,7 +845,8 @@ class _HomeShellState extends ConsumerState<HomeShell>
                                                     child: Text(
                                                       '液态玻璃',
                                                       style: theme
-                                                          .textTheme.bodyMedium,
+                                                          .textTheme
+                                                          .bodyMedium,
                                                     ),
                                                   ),
                                                 ],
@@ -813,8 +865,9 @@ class _HomeShellState extends ConsumerState<HomeShell>
                                         color: Colors.transparent,
                                         borderRadius: BorderRadius.circular(12),
                                         child: InkWell(
-                                          borderRadius:
-                                              BorderRadius.circular(12),
+                                          borderRadius: BorderRadius.circular(
+                                            12,
+                                          ),
                                           onTap: () => ref
                                               .read(
                                                 vaultSessionProvider.notifier,
@@ -822,8 +875,9 @@ class _HomeShellState extends ConsumerState<HomeShell>
                                               .lock(),
                                           child: Padding(
                                             padding: EdgeInsets.symmetric(
-                                              horizontal:
-                                                  isWideDesktop ? 12 : 0,
+                                              horizontal: isWideDesktop
+                                                  ? 12
+                                                  : 0,
                                               vertical: 9,
                                             ),
                                             child: Row(
@@ -834,7 +888,8 @@ class _HomeShellState extends ConsumerState<HomeShell>
                                                 Icon(
                                                   Icons.lock_outline_rounded,
                                                   size: 19,
-                                                  color: theme.colorScheme
+                                                  color: theme
+                                                      .colorScheme
                                                       .onSurfaceVariant,
                                                 ),
                                                 if (isWideDesktop) ...[
@@ -843,17 +898,20 @@ class _HomeShellState extends ConsumerState<HomeShell>
                                                     child: Text(
                                                       '锁定保险库',
                                                       style: theme
-                                                          .textTheme.bodyMedium,
+                                                          .textTheme
+                                                          .bodyMedium,
                                                     ),
                                                   ),
                                                   Text(
                                                     'Ctrl+L',
                                                     style: theme
-                                                        .textTheme.labelSmall
+                                                        .textTheme
+                                                        .labelSmall
                                                         ?.copyWith(
-                                                      color: theme
-                                                          .colorScheme.outline,
-                                                    ),
+                                                          color: theme
+                                                              .colorScheme
+                                                              .outline,
+                                                        ),
                                                   ),
                                                 ],
                                               ],

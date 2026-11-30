@@ -1,6 +1,7 @@
 package com.safecode.safecode
 
 import android.app.PendingIntent
+import android.app.ActivityOptions
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -18,6 +19,7 @@ import android.service.autofill.SaveCallback
 import android.service.autofill.SaveInfo
 import android.service.autofill.SaveRequest
 import android.view.autofill.AutofillId
+import android.view.autofill.AutofillManager
 import android.widget.RemoteViews
 import android.widget.inline.InlinePresentationSpec
 import androidx.annotation.RequiresApi
@@ -46,21 +48,28 @@ class SafeCodeAutofillService : AutofillService() {
             return
         }
 
-        callback.onSuccess(buildAutofillSuggestion(this, target, suggestionState(request)))
+        callback.onSuccess(
+            buildAutofillSuggestion(this, target, suggestionState(request), structure)
+        )
     }
 
     override fun onSaveRequest(request: SaveRequest, callback: SaveCallback) {
-        val structure = request.fillContexts.lastOrNull()?.structure
-        val target = structure?.let { AutofillFormParser.parse(this, it) }
-        if (structure == null || target == null) {
+        val target = suggestionTarget(request.clientState)
+        if (target == null ||
+            (target.fields.username == null && target.fields.password == null)
+        ) {
             callback.onFailure("未检测到可保存的账号或密码")
             return
         }
 
-        val values = extractFieldValues(structure, target.fields)
-        val password = values.second.orEmpty()
-        if (password.isEmpty()) {
-            callback.onFailure("未检测到密码内容")
+        val structure = request.fillContexts.asReversed().firstOrNull {
+            AutofillFormParser.parse(this, it.structure, expected = target.fields, forSave = true) == target
+        }?.structure
+        val values = structure?.let { extractFieldValues(it, target.fields) }
+        val username = values?.first.orEmpty()
+        val password = values?.second.orEmpty()
+        if (username.isEmpty() && password.isEmpty()) {
+            callback.onFailure("未检测到账号或密码内容")
             return
         }
 
@@ -70,13 +79,23 @@ class SafeCodeAutofillService : AutofillService() {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             putExtra("autofill_save_package", target.packageName)
             target.webAuthority?.let { putExtra("autofill_save_domain", it) }
-            putExtra("autofill_save_username", values.first.orEmpty())
+            putExtra("autofill_save_username", username)
             putExtra("autofill_save_password", password)
         }
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             val flags = PendingIntent.FLAG_ONE_SHOT or PendingIntent.FLAG_IMMUTABLE
-            val pi = PendingIntent.getActivity(this, 1001, saveIntent, flags)
+            val pi = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                // Android 14+ 限制后台启动界面；允许系统保存回调拉起保存页。
+                val options = ActivityOptions.makeBasic()
+                    .setPendingIntentBackgroundActivityStartMode(
+                        ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED
+                    )
+                    .toBundle()
+                PendingIntent.getActivity(this, 1001, saveIntent, flags, options)
+            } else {
+                PendingIntent.getActivity(this, 1001, saveIntent, flags)
+            }
             callback.onSuccess(pi.intentSender)
         } else {
             startActivity(saveIntent)
@@ -94,7 +113,6 @@ class SafeCodeAutofillService : AutofillService() {
             if (node == null) return
             val id = node.autofillId
             val text = node.autofillValue?.takeIf { it.isText }?.textValue?.toString()
-                ?: node.text?.toString()
             if (id != null && !text.isNullOrEmpty()) {
                 if (id == targets.username && username == null) username = text
                 if (id == targets.password && password == null) password = text
@@ -111,6 +129,20 @@ class SafeCodeAutofillService : AutofillService() {
 }
 
 private const val INLINE_SPEC = "safecode.autofill.inline_spec"
+private const val TARGET_PACKAGE = "safecode.autofill.package"
+private const val TARGET_DOMAIN = "safecode.autofill.domain"
+private const val TARGET_USERNAME = "safecode.autofill.username"
+private const val TARGET_PASSWORD = "safecode.autofill.password"
+
+@Suppress("DEPRECATION")
+@RequiresApi(Build.VERSION_CODES.O)
+private fun suggestionTarget(state: Bundle?): AutofillFormTarget? {
+    val pkg = state?.getString(TARGET_PACKAGE) ?: return null
+    return AutofillFormTarget(pkg, state.getString(TARGET_DOMAIN), AutofillTargets(
+        state.getParcelable<AutofillId>(TARGET_USERNAME),
+        state.getParcelable<AutofillId>(TARGET_PASSWORD),
+    ))
+}
 
 private fun suggestionState(request: FillRequest): Bundle? {
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return null
@@ -127,6 +159,7 @@ internal fun buildAutofillSuggestion(
     context: Context,
     target: AutofillFormTarget,
     clientState: Bundle?,
+    structure: AssistStructure? = null,
 ): FillResponse {
     val (caller, safeDomain, targets) = target
     val appLabel = runCatching {
@@ -141,14 +174,18 @@ internal fun buildAutofillSuggestion(
     val authIntent = Intent(context, AutofillAuthenticationActivity::class.java).apply {
         action = MainActivity.ACTION_AUTOFILL
         data = Uri.parse("safecode-autofill://request/${UUID.randomUUID()}")
+        structure?.let { putExtra(AutofillManager.EXTRA_ASSIST_STRUCTURE, it) }
+        clientState?.let { putExtra(AutofillManager.EXTRA_CLIENT_STATE, it) }
         putExtra("autofill_package_name", caller)
         safeDomain?.let { putExtra("autofill_web_domain", it) }
         targets.username?.let { putExtra("autofill_username_id", it) }
         targets.password?.let { putExtra("autofill_password_id", it) }
     }
-    val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) PendingIntent.FLAG_MUTABLE else 0
+    val flags =
+        PendingIntent.FLAG_UPDATE_CURRENT or
+            (if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) PendingIntent.FLAG_MUTABLE else 0)
     val pendingIntent = PendingIntent.getActivity(context, 0, authIntent, flags)
-    val inline = inlinePresentation(clientState, pendingIntent)
+    val inline = runCatching { inlinePresentation(clientState, pendingIntent) }.getOrNull()
 
     @Suppress("DEPRECATION")
     val dataset = Dataset.Builder(presentation)
@@ -162,19 +199,28 @@ internal fun buildAutofillSuggestion(
             dataset.setValue(id, null)
         }
     }
+    val state = Bundle(clientState ?: Bundle()).apply {
+        putString(TARGET_PACKAGE, caller)
+        putString(TARGET_DOMAIN, safeDomain)
+        putParcelable(TARGET_USERNAME, targets.username)
+        putParcelable(TARGET_PASSWORD, targets.password)
+    }
     val responseBuilder = FillResponse.Builder()
-        .setClientState(clientState)
+        .setClientState(state)
         .addDataset(dataset.setAuthentication(pendingIntent.intentSender).build())
 
-    val pwdId = targets.password
-    if (pwdId != null) {
-        var saveTypes = SaveInfo.SAVE_DATA_TYPE_PASSWORD
+    val saveIds = listOfNotNull(
+        targets.password,
+        targets.username,
+    )
+    if (saveIds.isNotEmpty()) {
+        var saveTypes = if (targets.password != null) SaveInfo.SAVE_DATA_TYPE_PASSWORD else 0
         if (targets.username != null) {
             saveTypes = saveTypes or SaveInfo.SAVE_DATA_TYPE_USERNAME
         }
-        val saveBuilder = SaveInfo.Builder(saveTypes, arrayOf(pwdId))
+        val saveBuilder = SaveInfo.Builder(saveTypes, saveIds.toTypedArray())
             .setFlags(SaveInfo.FLAG_SAVE_ON_ALL_VIEWS_INVISIBLE)
-        targets.username?.let { saveBuilder.setOptionalIds(arrayOf(it)) }
+            .setDescription(if (safeDomain == null) "应用：$targetLabel" else "网站：$safeDomain")
         responseBuilder.setSaveInfo(saveBuilder.build())
     }
 

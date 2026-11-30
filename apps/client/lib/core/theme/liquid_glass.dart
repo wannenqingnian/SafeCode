@@ -168,7 +168,9 @@ class AppGroupedSection extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final dividerColor = theme.colorScheme.outlineVariant.withValues(alpha: 0.35);
+    final dividerColor = theme.colorScheme.outlineVariant.withValues(
+      alpha: 0.35,
+    );
 
     final rows = [
       for (var i = 0; i < children.length; i++) ...[
@@ -185,11 +187,13 @@ class AppGroupedSection extends StatelessWidget {
     ];
     if (collapsible && title != null) {
       return Card(
+        margin: const EdgeInsets.symmetric(horizontal: 4, vertical: 7),
         clipBehavior: Clip.antiAlias,
         child: ExpansionTile(
           key: PageStorageKey<String>('settings:$title'),
           shape: const Border(),
           collapsedShape: const Border(),
+          tilePadding: const EdgeInsets.symmetric(horizontal: 18, vertical: 6),
           title: Text(title!),
           children: rows,
         ),
@@ -262,14 +266,38 @@ class LiquidGlassBackdrop extends StatelessWidget {
                         end: Alignment.bottomRight,
                         colors: isDark
                             ? [
-                                Color.lerp(const Color(0xFF0A0E1A), seedColor, 0.14)!,
-                                Color.lerp(const Color(0xFF11182A), hsl.withHue((hsl.hue + 32) % 360).toColor(), 0.16)!,
-                                Color.lerp(const Color(0xFF0B101D), hsl.withHue((hsl.hue + 320) % 360).toColor(), 0.12)!,
+                                Color.lerp(
+                                  const Color(0xFF0A0E1A),
+                                  seedColor,
+                                  0.14,
+                                )!,
+                                Color.lerp(
+                                  const Color(0xFF11182A),
+                                  hsl.withHue((hsl.hue + 32) % 360).toColor(),
+                                  0.16,
+                                )!,
+                                Color.lerp(
+                                  const Color(0xFF0B101D),
+                                  hsl.withHue((hsl.hue + 320) % 360).toColor(),
+                                  0.12,
+                                )!,
                               ]
                             : [
-                                Color.lerp(const Color(0xFFF6F8FC), seedColor, 0.14)!,
-                                Color.lerp(const Color(0xFFF9F7FD), hsl.withHue((hsl.hue + 36) % 360).toColor(), 0.12)!,
-                                Color.lerp(const Color(0xFFF3F8FA), hsl.withHue((hsl.hue + 320) % 360).toColor(), 0.10)!,
+                                Color.lerp(
+                                  const Color(0xFFF6F8FC),
+                                  seedColor,
+                                  0.14,
+                                )!,
+                                Color.lerp(
+                                  const Color(0xFFF9F7FD),
+                                  hsl.withHue((hsl.hue + 36) % 360).toColor(),
+                                  0.12,
+                                )!,
+                                Color.lerp(
+                                  const Color(0xFFF3F8FA),
+                                  hsl.withHue((hsl.hue + 320) % 360).toColor(),
+                                  0.10,
+                                )!,
                               ],
                       ),
                     ),
@@ -315,9 +343,7 @@ class _GlowOrb extends StatelessWidget {
         height: size,
         decoration: BoxDecoration(
           shape: BoxShape.circle,
-          gradient: RadialGradient(
-            colors: [color, color.withValues(alpha: 0)],
-          ),
+          gradient: RadialGradient(colors: [color, color.withValues(alpha: 0)]),
         ),
       ),
     );

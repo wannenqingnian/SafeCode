@@ -1,7 +1,7 @@
 name: safecode
 description: "SafeCode — Zero-knowledge, end-to-end encrypted multi-platform password manager."
 publish_to: 'none'
-version: 0.1.13+14
+version: 0.1.14+15
 
 environment:
   sdk: ^3.13.5
@@ -27,6 +27,9 @@ dependencies:
   webview_flutter: ^4.14.1
   flutter_secure_storage: ^11.2.0
   connectivity_plus: ^7.3.2
+  pointycastle: 4.0.0
+  public_suffix: 3.0.0
+  scrollable_positioned_list: 0.3.8
 
 dev_dependencies:
   flutter_test:
@@ -40,3 +43,4 @@ flutter:
   uses-material-design: true
   assets:
     - assets/icon/safecode_icon.png
+    - assets/public_suffix_list.dat

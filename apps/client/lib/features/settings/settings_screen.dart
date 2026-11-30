@@ -449,12 +449,6 @@ class SettingsScreen extends ConsumerWidget {
                   },
                 ),
               ),
-              if (windows)
-                const ListTile(
-                  leading: Icon(Icons.fingerprint_rounded),
-                  title: Text('Windows Hello 暂停使用'),
-                  subtitle: Text('请使用主密码或已启用的快捷解锁。'),
-                ),
               ListTile(
                 leading: const Icon(Icons.event_repeat_outlined),
                 title: const Text('主密码提醒间隔'),
@@ -469,20 +463,25 @@ class SettingsScreen extends ConsumerWidget {
                   },
                 ),
               ),
-              if (!windows)
               SwitchListTile(
                 secondary: const Icon(Icons.fingerprint_rounded),
-                title: const Text('强生物识别解锁'),
-                subtitle: const Text('使用符合系统强认证要求的指纹或人脸'),
+                title: Text(windows ? 'Windows Hello 解锁' : '强生物识别解锁'),
+                subtitle: Text(windows
+                    ? (session.biometricAvailable
+                        ? '启用时需完成 Windows Hello 注册和本机密钥验证'
+                        : '此设备当前无法使用 Windows Hello 解锁保险库')
+                    : '使用符合系统强认证要求的指纹或人脸'),
                 value: session.biometricEnrolled,
-                onChanged: !session.biometricAvailable
+                onChanged: !session.biometricAvailable && !session.biometricEnrolled
                     ? null
                     : (v) async {
                         if (v) {
                           final ok = await sessionNotifier.enableBiometricUnlock();
                           if (!ok && context.mounted) {
                             ScaffoldMessenger.of(context).showSnackBar(
-                              const SnackBar(content: Text('生物识别启用取消或失败')),
+                              SnackBar(content: Text(windows
+                                  ? 'Windows Hello 验证已取消或此设备不支持密钥解封'
+                                  : '生物识别启用取消或失败')),
                             );
                           }
                         } else {

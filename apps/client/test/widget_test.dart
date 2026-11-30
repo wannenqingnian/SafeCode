@@ -13,6 +13,7 @@ import 'package:safecode/features/auth/setup_unlock_screen.dart';
 import 'package:safecode/features/autofill/autofill_picker_screen.dart';
 import 'package:safecode/features/generator/generator_screen.dart';
 import 'package:safecode/features/generator/generator_preferences.dart';
+import 'package:safecode/features/home/home_shell.dart';
 import 'package:safecode/features/settings/passkey_settings_screen.dart';
 import 'package:safecode/features/settings/settings_screen.dart';
 import 'package:safecode/features/sync/sync_devices_screen.dart';
@@ -32,17 +33,11 @@ class _InMemoryGeneratorPreferencesStore extends GeneratorPreferencesStore {
 
 class _TestVaultSessionNotifier extends VaultSessionNotifier {
   _TestVaultSessionNotifier(List<VaultItem> items)
-      : super(
-          VaultRepository(
-            database: VaultDatabase(),
-            crypto: DartCryptoEngine(),
-          ),
-          AndroidSecurityService(),
-        ) {
-    state = VaultSessionState(
-      status: VaultAuthStatus.unlocked,
-      items: items,
-    );
+    : super(
+        VaultRepository(database: VaultDatabase(), crypto: DartCryptoEngine()),
+        AndroidSecurityService(),
+      ) {
+    state = VaultSessionState(status: VaultAuthStatus.unlocked, items: items);
   }
 
   @override
@@ -81,6 +76,9 @@ class _AutoBiometricNotifier extends _TestVaultSessionNotifier {
 
   int attempts = 0;
 
+  void simulateSuccessfulUnlock() =>
+      state = state.copyWith(status: VaultAuthStatus.unlocked);
+
   @override
   Future<bool> unlockWithBiometric() async {
     attempts++;
@@ -89,21 +87,41 @@ class _AutoBiometricNotifier extends _TestVaultSessionNotifier {
 }
 
 void main() {
-  testWidgets('Vault list marks passkeys and category groups can collapse', (tester) async {
+  testWidgets('Vault list marks passkeys and category groups can collapse', (
+    tester,
+  ) async {
     final now = DateTime.utc(2026);
     final entry = VaultItem(
-      id: 'key-item', vaultId: 'default', type: VaultItemType.websiteLogin,
+      id: 'key-item',
+      vaultId: 'default',
+      type: VaultItemType.websiteLogin,
       payload: VaultItemPayload(
-        title: 'Test account', username: 'tester',
-        passkeys: [PasskeyCredential(credentialId: 'fixture', rpId: 'example.com',
-          userHandle: '', username: 'tester', privateKeyPkcs8: '', createdAt: now)],
+        title: 'Test account',
+        username: 'tester',
+        passkeys: [
+          PasskeyCredential(
+            credentialId: 'fixture',
+            rpId: 'example.com',
+            userHandle: '',
+            username: 'tester',
+            privateKeyPkcs8: '',
+            createdAt: now,
+          ),
+        ],
       ),
-      createdAt: now, updatedAt: now,
+      createdAt: now,
+      updatedAt: now,
     );
-    await tester.pumpWidget(ProviderScope(
-      overrides: [vaultSessionProvider.overrideWith((_) => _TestVaultSessionNotifier([entry]))],
-      child: const MaterialApp(home: VaultListScreen()),
-    ));
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          vaultSessionProvider.overrideWith(
+            (_) => _TestVaultSessionNotifier([entry]),
+          ),
+        ],
+        child: const MaterialApp(home: VaultListScreen()),
+      ),
+    );
     await tester.pumpAndSettle();
     expect(find.text('通行密钥 · tester'), findsOneWidget);
     tester.state<ScaffoldState>(find.byType(Scaffold).first).openDrawer();
@@ -131,7 +149,9 @@ void main() {
     expect(find.text('信用卡'), findsOneWidget);
   });
 
-  testWidgets('Passkey setup stays available when the key list fails', (tester) async {
+  testWidgets('Passkey setup stays available when the key list fails', (
+    tester,
+  ) async {
     const channel = MethodChannel('com.safecode.safecode/security');
     final messenger = tester.binding.defaultBinaryMessenger;
     var status = 'disabled';
@@ -139,7 +159,8 @@ void main() {
     messenger.setMockMethodCallHandler(channel, (call) async {
       switch (call.method) {
         case 'getPasskeyProviderStatus':
-          if (status == 'unknown') throw PlatformException(code: 'status_error');
+          if (status == 'unknown')
+            throw PlatformException(code: 'status_error');
           return status;
         case 'listDevicePasskeys':
           throw PlatformException(code: 'fixture_error');
@@ -152,10 +173,18 @@ void main() {
     });
     addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
-    await tester.pumpWidget(ProviderScope(
-      overrides: [vaultSessionProvider.overrideWith((_) => _TestVaultSessionNotifier([]))],
-      child: MaterialApp(home: PasskeySettingsScreen(security: AndroidSecurityService())),
-    ));
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          vaultSessionProvider.overrideWith(
+            (_) => _TestVaultSessionNotifier([]),
+          ),
+        ],
+        child: MaterialApp(
+          home: PasskeySettingsScreen(security: AndroidSecurityService()),
+        ),
+      ),
+    );
     await tester.pumpAndSettle();
 
     final enableButton = find.text('在系统中启用 SafeCode');
@@ -181,21 +210,92 @@ void main() {
     expect(find.text('管理系统通行密钥设置'), findsOneWidget);
   });
 
-  testWidgets('Opening the locked app starts the last selected biometric method once', (tester) async {
-    final notifier = _AutoBiometricNotifier();
-    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
-    await tester.pumpWidget(ProviderScope(
-      overrides: [vaultSessionProvider.overrideWith((ref) => notifier)],
-      child: const MaterialApp(home: SetupUnlockScreen(isSetupMode: false)),
-    ));
-    await tester.pumpAndSettle();
-    expect(notifier.attempts, 1);
-    await tester.pump();
-    expect(notifier.attempts, 1);
-  });
+  testWidgets(
+    'Opening the locked app starts the last selected biometric method once',
+    (tester) async {
+      final notifier = _AutoBiometricNotifier();
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [vaultSessionProvider.overrideWith((ref) => notifier)],
+          child: const MaterialApp(home: SetupUnlockScreen(isSetupMode: false)),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(notifier.attempts, 1);
+      await tester.pump();
+      expect(notifier.attempts, 1);
+      notifier.simulateSuccessfulUnlock();
+      notifier.lock();
+      await tester.pumpAndSettle();
+      expect(notifier.attempts, 2);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pumpAndSettle();
+      expect(notifier.attempts, 2);
 
-  testWidgets('GeneratorScreen renders and switches modes cleanly',
-      (WidgetTester tester) async {
+      notifier.simulateSuccessfulUnlock();
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      notifier.lock();
+      await tester.pumpAndSettle();
+      expect(notifier.attempts, 2);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pumpAndSettle();
+      expect(notifier.attempts, 3);
+    },
+  );
+
+  testWidgets(
+    'Vault letter index jumps to an item and tapping Vault again returns to the top',
+    (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(390, 844);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(tester.view.resetPhysicalSize);
+      final now = DateTime.utc(2026);
+      final items = [
+        for (var i = 0; i < 31; i++)
+          VaultItem(
+            id: 'index-$i',
+            vaultId: 'default',
+            type: VaultItemType.websiteLogin,
+            payload: VaultItemPayload(
+              title: i == 30 ? 'Zebra entry' : 'Account $i',
+            ),
+            createdAt: now,
+            updatedAt: now.subtract(Duration(seconds: i)),
+          ),
+      ];
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            vaultSessionProvider.overrideWith(
+              (_) => _TestVaultSessionNotifier(items),
+            ),
+          ],
+          child: const MaterialApp(home: HomeShell()),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Account 0').hitTestable(), findsOneWidget);
+      await tester.tap(find.text('Z').hitTestable());
+      await tester.pumpAndSettle();
+      expect(find.text('Zebra entry').hitTestable(), findsOneWidget);
+      final nav = tester.widget<NavigationBar>(find.byType(NavigationBar));
+      expect(nav.selectedIndex, 0);
+      await tester.tap(
+        find
+            .text((nav.destinations.first as NavigationDestination).label)
+            .hitTestable(),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Account 0').hitTestable(), findsOneWidget);
+    },
+  );
+
+  testWidgets('GeneratorScreen renders and switches modes cleanly', (
+    WidgetTester tester,
+  ) async {
     await tester.pumpWidget(
       ProviderScope(
         overrides: [
@@ -218,14 +318,26 @@ void main() {
     expect(find.textContaining('PIN 长度'), findsOneWidget);
   });
 
-  testWidgets('Settings groups collapse and About shows autofill sources', (tester) async {
-    await tester.pumpWidget(ProviderScope(
-      overrides: [vaultSessionProvider.overrideWith((_) => _TestVaultSessionNotifier([]))],
-      child: const MaterialApp(home: SettingsScreen()),
-    ));
+  testWidgets('Settings groups collapse and About shows autofill sources', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          vaultSessionProvider.overrideWith(
+            (_) => _TestVaultSessionNotifier([]),
+          ),
+        ],
+        child: const MaterialApp(home: SettingsScreen()),
+      ),
+    );
     await tester.pumpAndSettle();
     final section = find.text('关于与更新');
-    await tester.scrollUntilVisible(section, 200, scrollable: find.byType(Scrollable).first);
+    await tester.scrollUntilVisible(
+      section,
+      200,
+      scrollable: find.byType(Scrollable).first,
+    );
     await tester.pumpAndSettle();
     expect(find.text('关于 SafeCode'), findsNothing);
     await tester.tap(section);
@@ -244,246 +356,263 @@ void main() {
     expect(find.text('关于 SafeCode'), findsNothing);
   });
 
-  testWidgets('Website autofill matches the saved HTTPS host and excludes unrelated entries',
-      (WidgetTester tester) async {
-    final now = DateTime.now().toUtc();
-    final items = [
-      VaultItem(
-        id: 'allowed-1',
-        vaultId: 'default',
-        type: VaultItemType.websiteLogin,
-        payload: const VaultItemPayload(
-          title: 'Allowed GitHub',
-          username: 'allowed@example.com',
-          urls: ['github.com/login'],
-          allowAutofill: true,
-        ),
-        createdAt: now,
-        updatedAt: now,
-      ),
-      VaultItem(
-        id: 'blocked-1',
-        vaultId: 'default',
-        type: VaultItemType.websiteLogin,
-        payload: const VaultItemPayload(
-          title: 'Blocked GitHub',
-          username: 'blocked@example.com',
-          urls: ['https://github.com'],
-          allowAutofill: false,
-        ),
-        createdAt: now,
-        updatedAt: now,
-      ),
-      for (final (id, url) in [
-        ('Different subdomain', 'https://login.github.com'),
-        ('Different WWW host', 'https://www.github.com'),
-        ('Different port', 'https://github.com:8443'),
-        ('Insecure URL', 'http://github.com'),
-        ('Other website', 'https://example.com'),
-      ])
+  testWidgets(
+    'Website autofill matches the saved HTTPS host and excludes unrelated entries',
+    (WidgetTester tester) async {
+      final now = DateTime.now().toUtc();
+      final items = [
         VaultItem(
-          id: id,
+          id: 'allowed-1',
           vaultId: 'default',
           type: VaultItemType.websiteLogin,
-          payload: VaultItemPayload(
-            title: id,
+          payload: const VaultItemPayload(
+            title: 'Allowed GitHub',
+            username: 'allowed@example.com',
+            urls: ['github.com/login'],
+            allowAutofill: true,
+          ),
+          createdAt: now,
+          updatedAt: now,
+        ),
+        VaultItem(
+          id: 'blocked-1',
+          vaultId: 'default',
+          type: VaultItemType.websiteLogin,
+          payload: const VaultItemPayload(
+            title: 'Blocked GitHub',
+            username: 'blocked@example.com',
+            urls: ['https://github.com'],
+            allowAutofill: false,
+          ),
+          createdAt: now,
+          updatedAt: now,
+        ),
+        for (final (id, url) in [
+          ('Different subdomain', 'https://login.github.com'),
+          ('Different WWW host', 'https://www.github.com'),
+          ('Different port', 'https://github.com:8443'),
+          ('Insecure URL', 'http://github.com'),
+          ('Other website', 'https://example.com'),
+        ])
+          VaultItem(
+            id: id,
+            vaultId: 'default',
+            type: VaultItemType.websiteLogin,
+            payload: VaultItemPayload(
+              title: id,
+              username: 'fixture-user',
+              urls: [url],
+              customFields: const [
+                CustomField(
+                  id: 'browser',
+                  label: 'App',
+                  value: 'com.example.browser',
+                  fieldType: 'app',
+                  isProtected: false,
+                ),
+              ],
+            ),
+            createdAt: now,
+            updatedAt: now,
+          ),
+      ];
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            vaultSessionProvider.overrideWith(
+              (_) => _TestVaultSessionNotifier(items),
+            ),
+          ],
+          child: const MaterialApp(
+            home: AutofillPickerScreen(
+              request: AutofillRequestInfo(
+                packageName: 'com.example.browser',
+                webDomain: 'github.com',
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Allowed GitHub'), findsOneWidget);
+      expect(find.text('Blocked GitHub'), findsNothing);
+      expect(find.text('匹配此网站的账号 (1)'), findsOneWidget);
+      expect(find.text('Different subdomain'), findsNothing);
+      expect(find.text('Different WWW host'), findsNothing);
+      expect(find.text('Different port'), findsNothing);
+      expect(find.text('Insecure URL'), findsNothing);
+      expect(find.text('Other website'), findsNothing);
+      expect(find.text('已按单条设置隐藏 1 条关闭自动填充的密码'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'An unlocked picker can close without filling and select an account when reopened',
+    (tester) async {
+      const channel = MethodChannel('com.safecode.safecode/security');
+      final messenger = tester.binding.defaultBinaryMessenger;
+      final actions = <String>[];
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        switch (call.method) {
+          case 'cancelAutofill':
+            actions.add(call.method);
+            return null;
+          case 'completeAutofill':
+            expect((call.arguments as Map)['username'], 'fixture-user');
+            actions.add(call.method);
+            return true;
+          default:
+            return null;
+        }
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+
+      const request = AutofillRequestInfo(
+        packageName: 'com.example.browser',
+        webDomain: 'example.com',
+      );
+      final now = DateTime.now().toUtc();
+      final notifier = _TestVaultSessionNotifier([
+        VaultItem(
+          id: 'autofill-fixture',
+          vaultId: 'default',
+          type: VaultItemType.websiteLogin,
+          payload: const VaultItemPayload(
+            title: 'Fixture login',
             username: 'fixture-user',
-            urls: [url],
-            customFields: const [
-              CustomField(id: 'browser', label: 'App', value: 'com.example.browser',
-                  fieldType: 'app', isProtected: false),
+            urls: ['https://example.com'],
+          ),
+          createdAt: now,
+          updatedAt: now,
+        ),
+      ]);
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [vaultSessionProvider.overrideWith((_) => notifier)],
+          child: MaterialApp(
+            home: Builder(
+              builder: (context) => Scaffold(
+                body: TextButton(
+                  onPressed: () => Navigator.of(context).push(
+                    MaterialPageRoute<void>(
+                      builder: (_) =>
+                          const AutofillPickerScreen(request: request),
+                    ),
+                  ),
+                  child: const Text('打开 SafeCode 填充'),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+
+      await tester.tap(find.text('打开 SafeCode 填充'));
+      await tester.pumpAndSettle();
+      expect(find.text('Fixture login'), findsOneWidget);
+      await tester.tap(find.byTooltip('关闭'));
+      await tester.pumpAndSettle();
+      expect(actions, ['cancelAutofill']);
+      expect(find.text('Fixture login'), findsNothing);
+
+      await tester.tap(find.text('打开 SafeCode 填充'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Fixture login'));
+      await tester.pumpAndSettle();
+      expect(actions, ['cancelAutofill', 'completeAutofill']);
+    },
+  );
+
+  testWidgets(
+    'App autofill matches strictly by Android package name in drawer',
+    (WidgetTester tester) async {
+      final now = DateTime.now().toUtc();
+      final items = [
+        VaultItem(
+          id: 'app-field-match',
+          vaultId: 'default',
+          type: VaultItemType.websiteLogin,
+          payload: const VaultItemPayload(
+            title: 'Gmail Work',
+            username: 'work@gmail.com',
+            customFields: [
+              CustomField(
+                id: 'app-1',
+                label: '应用程序',
+                value: 'Gmail (com.google.android.gm)',
+                fieldType: 'app',
+                isProtected: false,
+              ),
             ],
           ),
           createdAt: now,
           updatedAt: now,
         ),
-    ];
-
-    await tester.pumpWidget(
-      ProviderScope(
-        overrides: [
-          vaultSessionProvider.overrideWith(
-            (_) => _TestVaultSessionNotifier(items),
+        VaultItem(
+          id: 'androidapp-url-match',
+          vaultId: 'default',
+          type: VaultItemType.websiteLogin,
+          payload: const VaultItemPayload(
+            title: 'Gmail Personal',
+            username: 'me@gmail.com',
+            urls: ['androidapp://com.google.android.gm'],
           ),
-        ],
-        child: const MaterialApp(
-          home: AutofillPickerScreen(
-            request: AutofillRequestInfo(
-              packageName: 'com.example.browser',
-              webDomain: 'github.com',
-            ),
+          createdAt: now,
+          updatedAt: now,
+        ),
+        VaultItem(
+          id: 'unrelated-name-only',
+          vaultId: 'default',
+          type: VaultItemType.websiteLogin,
+          payload: const VaultItemPayload(
+            title: 'Gmail Fake By Name',
+            username: 'fake@example.com',
           ),
+          createdAt: now,
+          updatedAt: now,
         ),
-      ),
-    );
-    await tester.pumpAndSettle();
+      ];
 
-    expect(find.text('Allowed GitHub'), findsOneWidget);
-    expect(find.text('Blocked GitHub'), findsNothing);
-    expect(find.text('匹配此网站的账号 (1)'), findsOneWidget);
-    expect(find.text('Different subdomain'), findsNothing);
-    expect(find.text('Different WWW host'), findsNothing);
-    expect(find.text('Different port'), findsNothing);
-    expect(find.text('Insecure URL'), findsNothing);
-    expect(find.text('Other website'), findsNothing);
-    expect(find.text('已按单条设置隐藏 1 条关闭自动填充的密码'), findsOneWidget);
-  });
-
-  testWidgets('An unlocked picker can close without filling and select an account when reopened',
-      (tester) async {
-    const channel = MethodChannel('com.safecode.safecode/security');
-    final messenger = tester.binding.defaultBinaryMessenger;
-    final actions = <String>[];
-    messenger.setMockMethodCallHandler(channel, (call) async {
-      switch (call.method) {
-        case 'cancelAutofill':
-          actions.add(call.method);
-          return null;
-        case 'completeAutofill':
-          expect((call.arguments as Map)['username'], 'fixture-user');
-          actions.add(call.method);
-          return true;
-        default:
-          return null;
-      }
-    });
-    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
-
-    const request = AutofillRequestInfo(
-      packageName: 'com.example.browser',
-      webDomain: 'example.com',
-    );
-    final now = DateTime.now().toUtc();
-    final notifier = _TestVaultSessionNotifier([
-      VaultItem(
-        id: 'autofill-fixture',
-        vaultId: 'default',
-        type: VaultItemType.websiteLogin,
-        payload: const VaultItemPayload(
-          title: 'Fixture login',
-          username: 'fixture-user',
-          urls: ['https://example.com'],
-        ),
-        createdAt: now,
-        updatedAt: now,
-      ),
-    ]);
-    await tester.pumpWidget(ProviderScope(
-      overrides: [vaultSessionProvider.overrideWith((_) => notifier)],
-      child: MaterialApp(
-        home: Builder(
-          builder: (context) => Scaffold(
-            body: TextButton(
-              onPressed: () => Navigator.of(context).push(MaterialPageRoute<void>(
-                builder: (_) => const AutofillPickerScreen(request: request),
-              )),
-              child: const Text('打开 SafeCode 填充'),
-            ),
-          ),
-        ),
-      ),
-    ));
-
-    await tester.tap(find.text('打开 SafeCode 填充'));
-    await tester.pumpAndSettle();
-    expect(find.text('Fixture login'), findsOneWidget);
-    await tester.tap(find.byTooltip('关闭'));
-    await tester.pumpAndSettle();
-    expect(actions, ['cancelAutofill']);
-    expect(find.text('Fixture login'), findsNothing);
-
-    await tester.tap(find.text('打开 SafeCode 填充'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('Fixture login'));
-    await tester.pumpAndSettle();
-    expect(actions, ['cancelAutofill', 'completeAutofill']);
-  });
-
-  testWidgets('App autofill matches strictly by Android package name in drawer',
-      (WidgetTester tester) async {
-    final now = DateTime.now().toUtc();
-    final items = [
-      VaultItem(
-        id: 'app-field-match',
-        vaultId: 'default',
-        type: VaultItemType.websiteLogin,
-        payload: const VaultItemPayload(
-          title: 'Gmail Work',
-          username: 'work@gmail.com',
-          customFields: [
-            CustomField(
-              id: 'app-1',
-              label: '应用程序',
-              value: 'Gmail (com.google.android.gm)',
-              fieldType: 'app',
-              isProtected: false,
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            vaultSessionProvider.overrideWith(
+              (_) => _TestVaultSessionNotifier(items),
             ),
           ],
-        ),
-        createdAt: now,
-        updatedAt: now,
-      ),
-      VaultItem(
-        id: 'androidapp-url-match',
-        vaultId: 'default',
-        type: VaultItemType.websiteLogin,
-        payload: const VaultItemPayload(
-          title: 'Gmail Personal',
-          username: 'me@gmail.com',
-          urls: ['androidapp://com.google.android.gm'],
-        ),
-        createdAt: now,
-        updatedAt: now,
-      ),
-      VaultItem(
-        id: 'unrelated-name-only',
-        vaultId: 'default',
-        type: VaultItemType.websiteLogin,
-        payload: const VaultItemPayload(
-          title: 'Gmail Fake By Name',
-          username: 'fake@example.com',
-        ),
-        createdAt: now,
-        updatedAt: now,
-      ),
-    ];
-
-    await tester.pumpWidget(
-      ProviderScope(
-        overrides: [
-          vaultSessionProvider.overrideWith(
-            (_) => _TestVaultSessionNotifier(items),
-          ),
-        ],
-        child: const MaterialApp(
-          home: AutofillPickerScreen(
-            request: AutofillRequestInfo(
-              packageName: 'com.google.android.gm',
-              webDomain: '',
+          child: const MaterialApp(
+            home: AutofillPickerScreen(
+              request: AutofillRequestInfo(
+                packageName: 'com.google.android.gm',
+                webDomain: '',
+              ),
             ),
           ),
         ),
-      ),
-    );
-    await tester.pumpAndSettle();
+      );
+      await tester.pumpAndSettle();
 
-    // 默认严格按包名匹配，不展示仅名字相似的未绑定条目
-    expect(find.text('按包名匹配'), findsOneWidget);
-    expect(find.text('匹配此应用的账号 (2)'), findsOneWidget);
-    expect(find.text('Gmail Work'), findsOneWidget);
-    expect(find.text('Gmail Personal'), findsOneWidget);
-    expect(find.text('Gmail Fake By Name'), findsNothing);
+      // 默认严格按包名匹配，不展示仅名字相似的未绑定条目
+      expect(find.text('按包名匹配'), findsOneWidget);
+      expect(find.text('匹配此应用的账号 (2)'), findsOneWidget);
+      expect(find.text('Gmail Work'), findsOneWidget);
+      expect(find.text('Gmail Personal'), findsOneWidget);
+      expect(find.text('Gmail Fake By Name'), findsNothing);
 
-    // 主动展开全部条目后才显示搜索框和其他条目
-    await tester.tap(find.text('未找到？从全部条目中选择 (1)'));
-    await tester.pumpAndSettle();
-    await tester.drag(find.byType(ListView).first, const Offset(0, -300));
-    await tester.pumpAndSettle();
-    expect(find.text('Gmail Fake By Name'), findsOneWidget);
-  });
+      // 主动展开全部条目后才显示搜索框和其他条目
+      await tester.tap(find.text('未找到？从全部条目中选择 (1)'));
+      await tester.pumpAndSettle();
+      await tester.drag(find.byType(ListView).first, const Offset(0, -300));
+      await tester.pumpAndSettle();
+      expect(find.text('Gmail Fake By Name'), findsOneWidget);
+    },
+  );
 
-  testWidgets('VaultListScreen supports swipe-to-delete with undo',
-      (WidgetTester tester) async {
+  testWidgets('VaultListScreen supports swipe-to-delete with undo', (
+    WidgetTester tester,
+  ) async {
     final now = DateTime.now().toUtc();
     final items = [
       VaultItem(
@@ -533,8 +662,9 @@ void main() {
     expect(find.text('Swipe Me'), findsOneWidget);
   });
 
-  testWidgets('LiquidGlassBackdrop toggles without unmounting Navigator',
-      (WidgetTester tester) async {
+  testWidgets('LiquidGlassBackdrop toggles without unmounting Navigator', (
+    WidgetTester tester,
+  ) async {
     final enabled = ValueNotifier<bool>(false);
     addTearDown(enabled.dispose);
 
@@ -567,65 +697,65 @@ void main() {
     expect(find.text('Root'), findsOneWidget);
   });
 
-  testWidgets('Fresh setup onboarding and cloud restore render cleanly on narrow mobile',
-      (WidgetTester tester) async {
-    tester.view.physicalSize = const Size(360, 780);
-    tester.view.devicePixelRatio = 1.0;
-    addTearDown(tester.view.resetPhysicalSize);
-    addTearDown(tester.view.resetDevicePixelRatio);
+  testWidgets(
+    'Fresh setup onboarding and cloud restore render cleanly on narrow mobile',
+    (WidgetTester tester) async {
+      tester.view.physicalSize = const Size(360, 780);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
 
-    await tester.pumpWidget(
-      ProviderScope(
-        overrides: [
-          vaultSessionProvider.overrideWith(
-            (_) => _TestVaultSessionNotifier(const []),
-          ),
-        ],
-        child: const MaterialApp(
-          home: SetupUnlockScreen(isSetupMode: true),
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            vaultSessionProvider.overrideWith(
+              (_) => _TestVaultSessionNotifier(const []),
+            ),
+          ],
+          child: const MaterialApp(home: SetupUnlockScreen(isSetupMode: true)),
         ),
-      ),
-    );
-    await tester.pumpAndSettle();
-    expect(tester.takeException(), isNull);
-    expect(find.text('欢迎使用 SafeCode'), findsOneWidget);
-    expect(find.text('创建新保险库'), findsOneWidget);
-    expect(find.text('从云端恢复'), findsOneWidget);
-    expect(find.text('从其他密码库导入'), findsOneWidget);
+      );
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      expect(find.text('欢迎使用 SafeCode'), findsOneWidget);
+      expect(find.text('创建新保险库'), findsOneWidget);
+      expect(find.text('从云端恢复'), findsOneWidget);
+      expect(find.text('从其他密码库导入'), findsOneWidget);
 
-    await tester.tap(find.text('从云端恢复'));
-    await tester.pumpAndSettle();
-    expect(tester.takeException(), isNull);
-    expect(find.text('从云端恢复保险库'), findsOneWidget);
-    expect(find.text('原设备 SafeCode 主密码'), findsOneWidget);
-    expect(find.text('下一步：连接云端'), findsOneWidget);
-    // 云端恢复只需输入一次原密码，不显示确认密码框
-    expect(find.text('再次输入以确认主密码'), findsNothing);
+      await tester.tap(find.text('从云端恢复'));
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      expect(find.text('从云端恢复保险库'), findsOneWidget);
+      expect(find.text('原设备 SafeCode 主密码'), findsOneWidget);
+      expect(find.text('下一步：连接云端'), findsOneWidget);
+      // 云端恢复只需输入一次原密码，不显示确认密码框
+      expect(find.text('再次输入以确认主密码'), findsNothing);
 
-    await tester.pumpWidget(
-      ProviderScope(
-        overrides: [
-          vaultSessionProvider.overrideWith(
-            (_) => _TestVaultSessionNotifier(const []),
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            vaultSessionProvider.overrideWith(
+              (_) => _TestVaultSessionNotifier(const []),
+            ),
+          ],
+          child: const MaterialApp(
+            home: SyncDevicesScreen(isRestoreFlow: true),
           ),
-        ],
-        child: const MaterialApp(
-          home: SyncDevicesScreen(isRestoreFlow: true),
         ),
-      ),
-    );
-    await tester.pumpAndSettle();
-    expect(tester.takeException(), isNull);
-    expect(find.text('从云端恢复'), findsOneWidget);
-    expect(find.text('连接原设备云端网盘'), findsOneWidget);
-    expect(find.text('本地离线'), findsNothing);
-    await tester.scrollUntilVisible(
-      find.text('立即从云端恢复'),
-      200,
-      scrollable: find.byType(Scrollable).first,
-    );
-    await tester.pumpAndSettle();
-    expect(tester.takeException(), isNull);
-    expect(find.text('立即从云端恢复'), findsOneWidget);
-  });
+      );
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      expect(find.text('从云端恢复'), findsOneWidget);
+      expect(find.text('连接原设备云端网盘'), findsOneWidget);
+      expect(find.text('本地离线'), findsNothing);
+      await tester.scrollUntilVisible(
+        find.text('立即从云端恢复'),
+        200,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      expect(find.text('立即从云端恢复'), findsOneWidget);
+    },
+  );
 }

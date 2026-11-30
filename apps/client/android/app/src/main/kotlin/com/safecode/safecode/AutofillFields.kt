@@ -11,6 +11,15 @@ internal data class AutofillField<T>(
 
 internal data class AutofillTargets<T>(val username: T? = null, val password: T? = null)
 
+internal fun <T> AutofillTargets<T>.matchesForm(fields: List<AutofillField<T>>): Boolean {
+    if (username == null && password == null) return false
+    return (username == null || fields.count {
+        it.id == username && (it.role == AutofillRole.USERNAME || it.role == AutofillRole.TEXT)
+    } == 1) && (password == null || fields.count {
+        it.id == password && it.role == AutofillRole.PASSWORD
+    } == 1)
+}
+
 internal fun <T> selectAutofillTargets(
     fields: List<AutofillField<T>>,
     containerFocused: Boolean = false,

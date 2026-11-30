@@ -4,6 +4,8 @@ import 'dart:typed_data';
 
 import 'package:cryptography/cryptography.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:pointycastle/asn1.dart';
+import 'package:pointycastle/export.dart' as pc;
 import 'package:safecode/core/bridge/browser_bridge_server.dart';
 import 'package:safecode/core/crypto/crypto_engine.dart';
 import 'package:safecode/core/crypto/crypto_models.dart';
@@ -12,7 +14,10 @@ import 'package:safecode/core/vault/vault_models.dart';
 import 'package:safecode/core/vault/vault_repository.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
+class _LoopbackHttpOverrides extends HttpOverrides {}
+
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
   setUpAll(() {
     sqfliteFfiInit();
   });
@@ -76,15 +81,26 @@ void main() {
     );
 
     var mutationCount = 0;
+    var allowPasskey = false;
+    var promptCount = 0;
     final bridge = BrowserBridgeServer(
       repository: repo,
       port: 0,
       onVaultMutated: () async => mutationCount++,
+      authorizePasskey: (origin, rpId, username, _, __) async {
+        expect(origin, 'https://login.github.com');
+        expect(rpId, 'github.com');
+        expect(username, 'octocat');
+        promptCount++;
+        return allowPasskey;
+      },
     );
     final port = await bridge.start();
     addTearDown(bridge.stop);
 
-    final client = HttpClient();
+    final client = HttpOverrides.runWithHttpOverrides(
+      HttpClient.new, _LoopbackHttpOverrides(),
+    );
     addTearDown(() => client.close(force: true));
 
     Future<({int status, Map<String, dynamic> body})> postJson(
@@ -204,64 +220,119 @@ void main() {
     final updated = repo.listAllItems().firstWhere((e) => e.id == savedId);
     expect(updated.payload.password, 'RotatedPassword#2027');
 
-    // 6. Passkey RPC：保存 -> 列表查询（不含私钥 + 严格 RP 隔离）-> 获取私钥 -> 锁库保护
-    final credId = base64UrlEncode(List<int>.generate(32, (i) => i + 1)).replaceAll('=', '');
+    // 6. The desktop verifies the user, then creates and signs without exporting keys.
     final userHandle = base64UrlEncode(utf8.encode('user-octocat')).replaceAll('=', '');
-    final fakePkcs8 = base64UrlEncode(List<int>.generate(138, (i) => (i * 7) & 0xff)).replaceAll('=', '');
-
-    final pkSave = await callRpc('passkey_save', {
+    final createChallenge = base64UrlEncode(List<int>.filled(32, 1)).replaceAll('=', '');
+    final getChallenge = base64UrlEncode(List<int>.filled(32, 2)).replaceAll('=', '');
+    final site = {
       'rpId': 'github.com',
-      'rpName': 'GitHub',
-      'origin': 'https://github.com',
-      'credentialId': credId,
+      'origin': 'https://login.github.com',
+    };
+    final createParams = {
+      ...site,
+      'deadline': DateTime.now().millisecondsSinceEpoch + 25000,
+      'challenge': createChallenge,
       'userHandle': userHandle,
       'username': 'octocat',
-      'privateKeyPkcs8': fakePkcs8,
+    };
+    final deniedCreate = await callRpc('passkey_create', createParams);
+    expect(deniedCreate.body['error'], 'verification_failed');
+    expect(promptCount, 1);
+    expect(mutationCount, 2);
+
+    final unrelated = await callRpc('passkey_create', {
+      ...createParams, 'origin': 'https://evil-github.com',
     });
-    expect(pkSave.body['ok'], isTrue);
+    final publicSuffix = await callRpc('passkey_create', {
+      ...createParams, 'rpId': 'github.io', 'origin': 'https://sample.github.io',
+    });
+    expect(unrelated.body['error'], 'invalid_passkey_params');
+    expect(publicSuffix.body['error'], 'invalid_passkey_params');
+    expect(promptCount, 1);
+
+    allowPasskey = true;
+    final created = await callRpc('passkey_create', createParams);
+    expect(created.body['ok'], isTrue);
+    final registration = created.body['credential'] as Map<String, dynamic>;
+    final credId = registration['credentialId'] as String;
+    Uint8List decode(dynamic value) => base64Url.decode(base64Url.normalize(value as String));
+    expect(registration.keys, unorderedEquals([
+      'credentialId', 'clientDataJSON', 'authenticatorData',
+      'attestationObject', 'publicKeySpki', 'publicKeyAlgorithm',
+    ]));
+    expect(decode(registration['authenticatorData'])[32], 0x5d);
     expect(mutationCount, 3);
 
-    // 应自动合并到已有的 GitHub 登录条目，而非重复创建
     final githubItems = repo.listAllItems().where((e) => e.payload.title == 'GitHub').toList();
     expect(githubItems.length, 1);
     expect(githubItems.first.payload.passkeys.length, 1);
     expect(githubItems.first.payload.passkeys.first.credentialId, credId);
 
-    // passkey_list 绝不泄露 privateKeyPkcs8
-    final pkList = await callRpc('passkey_list', {'rpId': 'github.com'});
+    final pkList = await callRpc('passkey_list', site);
     expect(pkList.body['ok'], isTrue);
     final pkRows = pkList.body['passkeys'] as List;
     expect(pkRows.length, 1);
     expect(pkRows.first['credentialId'], credId);
     expect((pkRows.first as Map).containsKey('privateKeyPkcs8'), isFalse);
 
-    // 不同 RP 隔离
-    final otherList = await callRpc('passkey_list', {'rpId': 'evil-github.com'});
-    expect((otherList.body['passkeys'] as List), isEmpty);
-
-    // passkey_get_secret 返回正确私钥，跨 RP 被拒
-    final pkSecret = await callRpc('passkey_get_secret', {
-      'rpId': 'github.com',
+    final signParams = {
+      ...site,
+      'deadline': DateTime.now().millisecondsSinceEpoch + 25000,
+      'challenge': getChallenge,
       'credentialId': credId,
+    };
+    for (final method in ['passkey_get_secret', 'passkey_save']) {
+      final removed = await callRpc(method, signParams);
+      expect(removed.body['error'], 'unknown_method');
+    }
+    final excluded = await callRpc('passkey_create', {
+      ...createParams, 'excludeCredentialIds': [credId],
     });
-    expect(pkSecret.body['ok'], isTrue);
-    expect(pkSecret.body['privateKeyPkcs8'], fakePkcs8);
+    expect(excluded.body['error'], 'invalid_state');
+    expect(mutationCount, 3);
 
-    final wrongRpSecret = await callRpc('passkey_get_secret', {
-      'rpId': 'evil-github.com',
-      'credentialId': credId,
+    allowPasskey = false;
+    final deniedSign = await callRpc('passkey_sign', signParams);
+    expect(deniedSign.body['error'], 'verification_failed');
+    expect(deniedSign.body, isNot(contains('credential')));
+
+    allowPasskey = true;
+    final signed = await callRpc('passkey_sign', signParams);
+    expect(signed.body['ok'], isTrue);
+    final assertion = signed.body['credential'] as Map<String, dynamic>;
+    expect(assertion.keys, unorderedEquals([
+      'credentialId', 'clientDataJSON', 'authenticatorData', 'signature', 'userHandle',
+    ]));
+    expect(assertion['userHandle'], userHandle);
+    final clientData = decode(assertion['clientDataJSON']);
+    expect(jsonDecode(utf8.decode(clientData)), {
+      'type': 'webauthn.get',
+      'challenge': getChallenge,
+      'origin': site['origin'],
+      'crossOrigin': false,
     });
-    expect(wrongRpSecret.body['ok'], isFalse);
+    final authData = decode(assertion['authenticatorData']);
+    expect(authData.sublist(0, 32), (await Sha256().hash(utf8.encode('github.com'))).bytes);
+    expect(authData[32], 0x1d);
+    final spki = (ASN1Parser(decode(registration['publicKeySpki'])).nextObject()
+        as ASN1Sequence).elements!;
+    final signature = (ASN1Parser(decode(assertion['signature'])).nextObject()
+        as ASN1Sequence).elements!.cast<ASN1Integer>();
+    final curve = pc.ECCurve_secp256r1();
+    final publicPoint = Uint8List.fromList((spki[1] as ASN1BitString).stringValues!);
+    final verifier = pc.ECDSASigner(pc.SHA256Digest())
+      ..init(false, pc.PublicKeyParameter(pc.ECPublicKey(curve.curve.decodePoint(publicPoint), curve)));
+    expect(verifier.verifySignature(
+      Uint8List.fromList([...authData, ...(await Sha256().hash(clientData)).bytes]),
+      pc.ECSignature(signature[0].integer!, signature[1].integer!),
+    ), isTrue);
+    expect(promptCount, 5);
 
-    // 锁库后拒绝暴露 Passkey
     repo.lock();
-    final lockedList = await callRpc('passkey_list', {'rpId': 'github.com'});
+    final lockedList = await callRpc('passkey_list', site);
     expect(lockedList.body['locked'], isTrue);
     expect((lockedList.body['passkeys'] as List), isEmpty);
-    final lockedSecret = await callRpc('passkey_get_secret', {
-      'rpId': 'github.com',
-      'credentialId': credId,
-    });
+    final lockedSecret = await callRpc('passkey_sign', signParams);
     expect(lockedSecret.body['ok'], isFalse);
     expect(lockedSecret.body['error'], 'vault_locked');
   });

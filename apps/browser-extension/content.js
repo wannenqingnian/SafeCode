@@ -575,7 +575,7 @@
 
       const desc = document.createElement('div');
       desc.className = 'sc-pk-desc';
-      desc.textContent = `账号：${username || rpId}（域名 ${rpId}）。创建后将端到端加密存入桌面保险库并同步至你的其他设备。`;
+      desc.textContent = `账号：${username || rpId}（域名 ${rpId}）。选择保存后，请切换到 SafeCode 桌面端验证主密码。`;
 
       const actions = document.createElement('div');
       actions.className = 'sc-pk-actions';
@@ -635,6 +635,8 @@
       const title = document.createElement('div');
       title.className = 'sc-pk-title';
       title.textContent = `选择用于 ${rpId} 的通行密钥`;
+      const description = document.createElement('div');
+      description.textContent = '选择通行密钥后，请切换到 SafeCode 桌面端验证主密码。';
 
       const list = document.createElement('div');
       list.className = 'sc-pk-list';
@@ -666,7 +668,7 @@
       btnFallback.onclick = () => finish(null);
       actions.appendChild(btnFallback);
 
-      card.append(badge, title, list, actions);
+      card.append(badge, title, description, list, actions);
       shadow.append(style, card);
       document.documentElement.appendChild(passkeyHost);
     });
@@ -696,10 +698,6 @@
           reply({ fallback: true });
           return;
         }
-        if ((p.excludeCredentials || []).length > 0 && (probe.passkeys || []).length > 0) {
-          reply({ errorName: 'InvalidStateError' });
-          return;
-        }
         const confirmed = await showPasskeyCreatePrompt({
           rpId: p.rpId,
           rpName: p.rpName,
@@ -714,6 +712,7 @@
           rpId: p.rpId,
           rpName: p.rpName,
           challenge: p.challenge,
+          deadline: data.deadline,
           userHandle: p.userHandle,
           username: p.username || p.displayName || '',
           excludeCredentials: p.excludeCredentials || [],
@@ -750,6 +749,7 @@
           type: 'CONTENT_PASSKEY_GET',
           rpId: p.rpId,
           challenge: p.challenge,
+          deadline: data.deadline,
           credentialId: selectedCredId,
         });
         if (signed && signed.ok && signed.credential) {

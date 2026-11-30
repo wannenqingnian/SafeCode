@@ -638,7 +638,7 @@ class _SetupUnlockScreenState extends ConsumerState<SetupUnlockScreen> {
   Widget _buildUnlockForm(ThemeData theme, VaultSessionState session) {
     final scheme = theme.colorScheme;
     final notifier = ref.read(vaultSessionProvider.notifier);
-    if (!_autoAuthScheduled &&
+    if (!_autoAuthScheduled && !_submitting &&
         notifier.automaticAuthentication != null &&
         WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed) {
       _autoAuthScheduled = true;

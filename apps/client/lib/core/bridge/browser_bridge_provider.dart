@@ -28,6 +28,7 @@ class BrowserBridgeNotifier extends StateNotifier<BrowserBridgeState> {
 
   final Ref _ref;
   BrowserBridgeServer? _server;
+  BrowserPasskeyAuthorizer? passkeyAuthorizer;
 
   static bool get isDesktopPlatform =>
       !kIsWeb && (Platform.isWindows || Platform.isMacOS || Platform.isLinux);
@@ -37,6 +38,8 @@ class BrowserBridgeNotifier extends StateNotifier<BrowserBridgeState> {
     try {
       _server ??= BrowserBridgeServer(
         repository: _ref.read(vaultRepositoryProvider),
+        authorizePasskey: (origin, rpId, username, creating, remaining) async =>
+            await passkeyAuthorizer?.call(origin, rpId, username, creating, remaining) ?? false,
         onVaultMutated: () async {
           _ref.read(vaultSessionProvider.notifier).refreshAll();
           _ref.read(autoSyncProvider.notifier).scheduleDebouncedSync();

@@ -77,6 +77,7 @@ open class MainActivity : FlutterFragmentActivity() {
     private var pendingUsernameId: AutofillId? = null
     private var pendingPasswordId: AutofillId? = null
     private var pendingAutofillClientState: Bundle? = null
+    private var pendingAutofillStructure: AssistStructure? = null
     private var pendingSaveRequest: Map<String, String>? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -133,12 +134,13 @@ open class MainActivity : FlutterFragmentActivity() {
     @Suppress("DEPRECATION")
     private fun captureAutofillIntent(intent: Intent?) {
         if (this is AutofillAuthenticationActivity && intent?.action == ACTION_AUTOFILL_SAVE) {
+            val username = intent.getStringExtra("autofill_save_username").orEmpty()
             val pwd = intent.getStringExtra("autofill_save_password").orEmpty()
-            if (pwd.isNotEmpty()) {
+            if (username.isNotEmpty() || pwd.isNotEmpty()) {
                 pendingSaveRequest = mapOf(
                     "packageName" to intent.getStringExtra("autofill_save_package").orEmpty(),
                     "webDomain" to intent.getStringExtra("autofill_save_domain").orEmpty(),
-                    "username" to intent.getStringExtra("autofill_save_username").orEmpty(),
+                    "username" to username,
                     "password" to pwd,
                 )
             }
@@ -153,7 +155,6 @@ open class MainActivity : FlutterFragmentActivity() {
         } else {
             intent.getParcelableExtra<AssistStructure>(AutofillManager.EXTRA_ASSIST_STRUCTURE)
         } ?: return
-        val current = AutofillFormParser.parse(this, structure) ?: return
         val requestedFields = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             AutofillTargets(
                 intent.getParcelableExtra("autofill_username_id", AutofillId::class.java),
@@ -165,15 +166,16 @@ open class MainActivity : FlutterFragmentActivity() {
                 intent.getParcelableExtra<AutofillId>("autofill_password_id"),
             )
         }
+        val current = AutofillFormParser.parse(this, structure, expected = requestedFields) ?: return
         if (current.packageName != intent.getStringExtra("autofill_package_name") ||
-            current.webAuthority != intent.getStringExtra("autofill_web_domain") ||
-            current.fields != requestedFields) return
+            current.webAuthority != intent.getStringExtra("autofill_web_domain")) return
 
         pendingAutofillPackage = current.packageName
         pendingAutofillDomain = current.webAuthority
         pendingUsernameId = current.fields.username
         pendingPasswordId = current.fields.password
         pendingAutofillClientState = intent.getBundleExtra(AutofillManager.EXTRA_CLIENT_STATE)
+        pendingAutofillStructure = structure
     }
 
     protected fun hasPendingAutofill() = pendingUsernameId != null || pendingPasswordId != null
@@ -184,15 +186,20 @@ open class MainActivity : FlutterFragmentActivity() {
         val domain = pendingAutofillDomain
         val fields = AutofillTargets(pendingUsernameId, pendingPasswordId)
         val clientState = pendingAutofillClientState
+        val structure = pendingAutofillStructure
         clearPendingAutofill()
         if (domain != null && !AutofillBrowserTrust.isTrusted(this, caller)) return
 
         // A canceled Android authentication result destroys the current fill session.
         // Replace its response with a fresh selection entry containing no credentials.
-        val response = buildAutofillSuggestion(this, AutofillFormTarget(caller, domain, fields), clientState)
+        val response = buildAutofillSuggestion(
+            this,
+            AutofillFormTarget(caller, domain, fields),
+            clientState,
+            structure,
+        )
         setResult(Activity.RESULT_OK, Intent().apply {
             putExtra(AutofillManager.EXTRA_AUTHENTICATION_RESULT, response)
-            if (clientState != null) putExtra(AutofillManager.EXTRA_CLIENT_STATE, clientState)
         })
     }
 
@@ -224,6 +231,7 @@ open class MainActivity : FlutterFragmentActivity() {
         pendingUsernameId = null
         pendingPasswordId = null
         pendingAutofillClientState = null
+        pendingAutofillStructure = null
     }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {

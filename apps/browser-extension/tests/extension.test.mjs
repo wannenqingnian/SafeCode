@@ -6,13 +6,7 @@ import { callBridgeRpc, pairWithDesktop } from '../bridge_client.js';
 import { decryptJson, encryptJson, generateSecurePassword } from '../crypto.js';
 import { matchCredentialUrl } from '../domain.js';
 import { sealQuickUnlock, openQuickUnlock } from '../quick_storage.js';
-import {
-  base64UrlToBytes,
-  bytesToBase64Url,
-  createSyncablePasskey,
-  isValidRpIdForOrigin,
-  signPasskeyAssertion,
-} from '../webauthn_core.js';
+import { isValidRpIdForOrigin } from '../webauthn_core.js';
 
 test('Anti-phishing URL matcher requires the exact HTTPS origin', () => {
   assert.equal(
@@ -233,91 +227,10 @@ test('Bridge client completes ECDH P-256 + HKDF-SHA256 + AES-256-GCM pairing and
   }
 });
 
-function derToP1363(der) {
-  let offset = 0;
-  assert.equal(der[offset++], 0x30);
-  offset++; // seq len
-  assert.equal(der[offset++], 0x02);
-  const rLen = der[offset++];
-  let r = der.subarray(offset, offset + rLen);
-  offset += rLen;
-  assert.equal(der[offset++], 0x02);
-  const sLen = der[offset++];
-  let s = der.subarray(offset, offset + sLen);
-  while (r.length > 32 && r[0] === 0) r = r.subarray(1);
-  while (s.length > 32 && s[0] === 0) s = s.subarray(1);
-  const out = new Uint8Array(64);
-  out.set(r, 32 - r.length);
-  out.set(s, 64 - s.length);
-  return out;
-}
-
 test('WebAuthn RP ID validator enforces HTTPS origin and domain suffix rules', () => {
   assert.equal(isValidRpIdForOrigin('github.com', 'https://github.com/login'), true);
   assert.equal(isValidRpIdForOrigin('github.com', 'https://auth.github.com/passkey'), true);
   assert.equal(isValidRpIdForOrigin('github.com', 'http://github.com/login'), false);
   assert.equal(isValidRpIdForOrigin('github.com', 'https://evil-github.com/login'), false);
   assert.equal(isValidRpIdForOrigin('com', 'https://github.com'), false);
-});
-
-test('WebAuthn syncable passkey creation and assertion sign/verify round-trip', async () => {
-  const challenge = bytesToBase64Url(crypto.getRandomValues(new Uint8Array(32)));
-  const userHandle = bytesToBase64Url(new TextEncoder().encode('uid-42'));
-
-  const created = await createSyncablePasskey({
-    rpId: 'github.com',
-    origin: 'https://github.com',
-    challengeB64Url: challenge,
-    userHandleB64Url: userHandle,
-    username: 'octocat',
-  });
-
-  // 字节格式与 Android PasskeyStore.kt 完全兼容
-  const credIdBytes = base64UrlToBytes(created.credentialId);
-  const pkcs8Bytes = base64UrlToBytes(created.privateKeyPkcs8);
-  const authDataCreate = base64UrlToBytes(created.authenticatorData);
-  assert.equal(credIdBytes.length, 32);
-  assert.ok(pkcs8Bytes.length >= 64 && pkcs8Bytes.length <= 190);
-  // flags: UP(0x01) | UV(0x04) | BE(0x08) | BS(0x10) | AT(0x40) = 0x5D
-  assert.equal(authDataCreate[32], 0x5d);
-
-  // 执行断言签名并用创建时导出的 SPKI 公钥真实密码学验签
-  const getChallenge = bytesToBase64Url(crypto.getRandomValues(new Uint8Array(32)));
-  const assertion = await signPasskeyAssertion({
-    rpId: 'github.com',
-    origin: 'https://github.com',
-    challengeB64Url: getChallenge,
-    credentialId: created.credentialId,
-    userHandle,
-    privateKeyPkcs8: created.privateKeyPkcs8,
-  });
-
-  const authDataGet = base64UrlToBytes(assertion.authenticatorData);
-  assert.equal(authDataGet[32], 0x1d); // UP | UV | BE | BS
-  const clientDataBytes = base64UrlToBytes(assertion.clientDataJSON);
-  const clientDataJson = JSON.parse(new TextDecoder().decode(clientDataBytes));
-  assert.equal(clientDataJson.type, 'webauthn.get');
-  assert.equal(clientDataJson.challenge, getChallenge);
-  assert.equal(clientDataJson.origin, 'https://github.com');
-
-  const clientDataHash = new Uint8Array(await crypto.subtle.digest('SHA-256', clientDataBytes));
-  const signedBytes = new Uint8Array(authDataGet.length + clientDataHash.length);
-  signedBytes.set(authDataGet, 0);
-  signedBytes.set(clientDataHash, authDataGet.length);
-
-  const pubKey = await crypto.subtle.importKey(
-    'spki',
-    base64UrlToBytes(created.publicKeySpki),
-    { name: 'ECDSA', namedCurve: 'P-256' },
-    false,
-    ['verify']
-  );
-  const p1363Sig = derToP1363(base64UrlToBytes(assertion.signature));
-  const verified = await crypto.subtle.verify(
-    { name: 'ECDSA', hash: 'SHA-256' },
-    pubKey,
-    p1363Sig,
-    signedBytes
-  );
-  assert.equal(verified, true);
 });

@@ -8,11 +8,7 @@ import {
 import { decryptJsonWithKey, deriveAesKey, encryptJsonWithKey, generateSecurePassword } from './crypto.js';
 import { httpsOrigin, matchCredentialUrl } from './domain.js';
 import { clearQuickRecord, readQuickRecord, writeQuickRecord } from './quick_storage.js';
-import {
-  createSyncablePasskey,
-  isValidRpIdForOrigin,
-  signPasskeyAssertion,
-} from './webauthn_core.js';
+import { isValidRpIdForOrigin } from './webauthn_core.js';
 
 const quickIntervals = [1, 3, 7, 10, 14, 30];
 let unlockedItems = null;
@@ -415,6 +411,7 @@ async function handleContentMessage(msg, senderUrl) {
       }
       const bridgeRes = await queryBridgeOrNull('passkey_list', {
         rpId,
+        origin,
         allowCredentialIds: Array.isArray(msg.allowCredentials) ? msg.allowCredentials : [],
       });
       if (!bridgeRes || !bridgeRes.ok || bridgeRes.locked) {
@@ -432,81 +429,43 @@ async function handleContentMessage(msg, senderUrl) {
         passkeys: bridgeRes.passkeys || [],
       };
     }
-    case 'CONTENT_PASSKEY_CREATE': {
-      const rpId = (msg.rpId || '').trim().toLowerCase();
-      if (!isValidRpIdForOrigin(rpId, senderUrl) || !msg.challenge || !msg.userHandle || !msg.username) {
-        return { ok: false, fallback: true };
-      }
-      const exclude = Array.isArray(msg.excludeCredentials) ? msg.excludeCredentials : [];
-      if (exclude.length > 0) {
-        const existing = await queryBridgeOrNull('passkey_list', {
-          rpId,
-          allowCredentialIds: exclude,
-        });
-        if (existing?.ok && !existing.locked && (existing.passkeys || []).length > 0) {
-          return { ok: false, errorName: 'InvalidStateError' };
-        }
-      }
-      try {
-        const created = await createSyncablePasskey({
-          rpId,
-          origin,
-          challengeB64Url: msg.challenge,
-          userHandleB64Url: msg.userHandle,
-          username: String(msg.username).trim(),
-        });
-        const saved = await queryBridgeOrNull('passkey_save', {
-          rpId,
-          rpName: msg.rpName || rpId,
-          origin,
-          credentialId: created.credentialId,
-          userHandle: created.userHandle,
-          username: created.username,
-          privateKeyPkcs8: created.privateKeyPkcs8,
-        });
-        if (!saved?.ok) {
-          return { ok: false, fallback: true };
-        }
-        return {
-          ok: true,
-          credential: {
-            credentialId: created.credentialId,
-            clientDataJSON: created.clientDataJSON,
-            authenticatorData: created.authenticatorData,
-            attestationObject: created.attestationObject,
-            publicKeySpki: created.publicKeySpki,
-            publicKeyAlgorithm: created.publicKeyAlgorithm,
-          },
-        };
-      } catch {
-        return { ok: false, fallback: true };
-      }
-    }
+    case 'CONTENT_PASSKEY_CREATE':
     case 'CONTENT_PASSKEY_GET': {
       const rpId = (msg.rpId || '').trim().toLowerCase();
-      if (!isValidRpIdForOrigin(rpId, senderUrl) || !msg.challenge || !msg.credentialId) {
+      if (!isValidRpIdForOrigin(rpId, senderUrl) || typeof msg.challenge !== 'string' ||
+          !Number.isSafeInteger(msg.deadline) || msg.deadline <= Date.now()) {
         return { ok: false, fallback: true };
       }
-      const secret = await queryBridgeOrNull('passkey_get_secret', {
+      const creating = msg.type === 'CONTENT_PASSKEY_CREATE';
+      const result = await queryBridgeOrNull(creating ? 'passkey_create' : 'passkey_sign', {
         rpId,
+        origin,
+        challenge: msg.challenge,
+        deadline: Math.min(msg.deadline, Date.now() + 25000),
+        userHandle: msg.userHandle,
+        username: msg.username,
+        excludeCredentialIds: msg.excludeCredentials,
         credentialId: msg.credentialId,
       });
-      if (!secret?.ok || !secret.privateKeyPkcs8) {
-        return { ok: false, fallback: true };
+      if (result?.error === 'invalid_state') return { ok: false, errorName: 'InvalidStateError' };
+      if (result?.ok && result.credential) {
+        const credential = result.credential;
+        return { ok: true, credential: creating ? {
+          credentialId: credential.credentialId,
+          clientDataJSON: credential.clientDataJSON,
+          authenticatorData: credential.authenticatorData,
+          attestationObject: credential.attestationObject,
+          publicKeySpki: credential.publicKeySpki,
+          publicKeyAlgorithm: credential.publicKeyAlgorithm,
+        } : {
+          credentialId: credential.credentialId,
+          clientDataJSON: credential.clientDataJSON,
+          authenticatorData: credential.authenticatorData,
+          signature: credential.signature,
+          userHandle: credential.userHandle,
+        } };
       }
-      try {
-        const assertion = await signPasskeyAssertion({
-          rpId,
-          origin,
-          challengeB64Url: msg.challenge,
-          credentialId: secret.credentialId,
-          userHandle: secret.userHandle,
-          privateKeyPkcs8: secret.privateKeyPkcs8,
-        });
-        return { ok: true, credential: assertion };
-      } catch {
-        return { ok: false, fallback: true };
-      }
+      return { ok: false, fallback: true };
     }
     default:
       return { ok: false };

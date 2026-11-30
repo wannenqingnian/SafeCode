@@ -5,9 +5,16 @@ import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:cryptography/cryptography.dart';
+import 'package:flutter/services.dart' show rootBundle;
+import 'package:public_suffix/public_suffix.dart';
 
 import '../vault/vault_models.dart';
 import '../vault/vault_repository.dart';
+import 'desktop_passkey.dart';
+
+typedef BrowserPasskeyAuthorizer = Future<bool> Function(
+  String origin, String rpId, String username, bool creating, Duration remaining,
+);
 
 class PairedBrowserClient {
   PairedBrowserClient({
@@ -34,6 +41,7 @@ class BrowserBridgeServer {
   BrowserBridgeServer({
     required this.repository,
     this.onVaultMutated,
+    this.authorizePasskey,
     this.port = defaultPort,
   });
 
@@ -44,6 +52,7 @@ class BrowserBridgeServer {
 
   final VaultRepository repository;
   final Future<void> Function()? onVaultMutated;
+  final BrowserPasskeyAuthorizer? authorizePasskey;
   final int port;
 
   final _x25519 = X25519();
@@ -56,6 +65,10 @@ class BrowserBridgeServer {
   DateTime? _pairingExpiresAt;
   int _pairingFailedAttempts = 0;
   final Map<String, PairedBrowserClient> _clients = {};
+  late final Future<SuffixRules> _suffixRules = rootBundle
+      .loadString('assets/public_suffix_list.dat')
+      .then(SuffixRules.fromString);
+  bool _passkeyPromptActive = false;
 
   bool get isRunning => _server != null;
   int get boundPort => _server?.port ?? port;
@@ -164,12 +177,14 @@ class BrowserBridgeServer {
   }
 
   static Uint8List? _decodeBase64UrlRange(String raw, int minLen, int maxLen) {
-    if (raw.isEmpty || !_base64UrlRe.hasMatch(raw)) return null;
+    if (raw.isEmpty || raw.length > ((maxLen * 8 + 5) ~/ 6) ||
+        !_base64UrlRe.hasMatch(raw)) return null;
     try {
       final padded = raw.padRight((raw.length + 3) & ~3, '=');
       final bytes = base64Url.decode(padded);
-      if (bytes.length < minLen || bytes.length > maxLen) return null;
-      return Uint8List.fromList(bytes);
+      if (bytes.length < minLen || bytes.length > maxLen ||
+          DesktopPasskey.encode(bytes) != raw) return null;
+      return bytes;
     } catch (_) {
       return null;
     }
@@ -347,7 +362,7 @@ class BrowserBridgeServer {
 
     final method = reqPayload['method'] as String? ?? '';
     final params = (reqPayload['params'] as Map<String, dynamic>?) ?? const {};
-    final result = await _dispatchRpc(method, params);
+    final result = await _dispatchRpc(client, method, params);
 
     final respIv = Uint8List.fromList(List.generate(12, (_) => _rng.nextInt(256)));
     final respBox = await _aesGcm.encrypt(
@@ -365,6 +380,7 @@ class BrowserBridgeServer {
   }
 
   Future<Map<String, dynamic>> _dispatchRpc(
+    PairedBrowserClient client,
     String method,
     Map<String, dynamic> params,
   ) async {
@@ -496,82 +512,148 @@ class BrowserBridgeServer {
         return {'ok': true, 'password': pwd};
       case 'passkey_list':
         return _handlePasskeyList(params);
-      case 'passkey_save':
-        return _handlePasskeySave(params);
-      case 'passkey_get_secret':
-        return _handlePasskeyGetSecret(params);
+      case 'passkey_create':
+      case 'passkey_sign':
+        return _handlePasskeyOperation(client, params, creating: method == 'passkey_create');
       default:
         return {'ok': false, 'error': 'unknown_method'};
     }
   }
 
-  Map<String, dynamic> _handlePasskeyList(Map<String, dynamic> params) {
-    if (!repository.isUnlocked) {
-      return {'ok': true, 'locked': true, 'passkeys': []};
-    }
-    final rpId = normalizeRpId(params['rpId'] as String?);
-    if (rpId == null) {
-      return {'ok': false, 'error': 'invalid_rp_id'};
-    }
-    final rawAllow = params['allowCredentialIds'];
-    final allowSet = rawAllow is List
-        ? rawAllow.whereType<String>().where((s) => s.isNotEmpty).toSet()
-        : const <String>{};
+  Future<({String origin, String rpId})?> _passkeySite(Map<String, dynamic> params) async {
+    final rawOrigin = params['origin'];
+    final rawRp = params['rpId'];
+    if (rawOrigin is! String || rawRp is! String) return null;
+    final origin = httpsOrigin(rawOrigin);
+    final rpId = normalizeRpId(rawRp);
+    if (origin == null || rpId == null || InternetAddress.tryParse(rpId) != null) return null;
+    final host = Uri.parse(origin).host.toLowerCase();
+    if (host != rpId && !host.endsWith('.$rpId')) return null;
+    final suffix = PublicSuffix(urlString: 'https://$rpId', suffixRules: await _suffixRules);
+    if (!suffix.hasValidDomain()) return null;
+    return (origin: origin, rpId: rpId);
+  }
 
-    final results = <Map<String, dynamic>>[];
-    final items = repository.listAllItems().where(
-      (e) => !e.isDeleted && !e.payload.isArchived && e.payload.allowAutofill,
-    );
-    for (final item in items) {
-      for (final pk in item.payload.passkeys) {
-        if (pk.rpId.toLowerCase() != rpId) continue;
-        if (allowSet.isNotEmpty && !allowSet.contains(pk.credentialId)) continue;
-        results.add({
+  Iterable<({VaultItem item, PasskeyCredential passkey})> _passkeys(
+    String rpId, {
+    bool forAutofill = true,
+  }) sync* {
+    for (final item in repository.listAllItems()) {
+      if (item.isDeleted ||
+          (forAutofill && (item.payload.isArchived || !item.payload.allowAutofill))) continue;
+      for (final passkey in item.payload.passkeys) {
+        if (passkey.rpId.toLowerCase() == rpId) yield (item: item, passkey: passkey);
+      }
+    }
+  }
+
+  Future<Map<String, dynamic>> _handlePasskeyList(Map<String, dynamic> params) async {
+    if (authorizePasskey == null) return {'ok': false, 'error': 'passkeys_unavailable'};
+    final site = await _passkeySite(params);
+    if (site == null) return {'ok': false, 'error': 'invalid_rp_id'};
+    if (!repository.isUnlocked) return {'ok': true, 'locked': true, 'passkeys': []};
+    final rawAllow = params['allowCredentialIds'];
+    final allowSet = rawAllow is List ? rawAllow.whereType<String>().toSet() : const <String>{};
+    final results = [
+      for (final (:item, passkey: pk) in _passkeys(site.rpId))
+        if (allowSet.isEmpty || allowSet.contains(pk.credentialId)) {
           'itemId': item.id,
           'title': item.payload.title,
           'credentialId': pk.credentialId,
           'rpId': pk.rpId,
-          'userHandle': pk.userHandle,
           'username': pk.username,
-          'createdAt': pk.createdAt.toUtc().toIso8601String(),
-        });
-      }
-    }
+        },
+    ];
     return {'ok': true, 'locked': false, 'passkeys': results};
   }
 
-  Future<Map<String, dynamic>> _handlePasskeySave(
-    Map<String, dynamic> params,
-  ) async {
+  Future<Map<String, dynamic>> _handlePasskeyOperation(
+    PairedBrowserClient client,
+    Map<String, dynamic> params, {
+    required bool creating,
+  }) async {
+    final site = await _passkeySite(params);
+    final verifier = authorizePasskey;
+    final challenge = params['challenge'];
+    final rawDeadline = params['deadline'];
+    final now = DateTime.now().millisecondsSinceEpoch;
+    if (site == null || challenge is! String ||
+        _decodeBase64UrlRange(challenge, 16, 1024) == null ||
+        rawDeadline is! int || rawDeadline <= now || rawDeadline > now + 65000) {
+      return {'ok': false, 'error': 'invalid_passkey_params'};
+    }
     if (!repository.isUnlocked) {
       return {'ok': false, 'error': 'vault_locked'};
     }
-    final rpId = normalizeRpId(params['rpId'] as String?);
-    final credentialId = (params['credentialId'] as String? ?? '').trim();
-    final userHandle = (params['userHandle'] as String? ?? '').trim();
-    final username = (params['username'] as String? ?? '').trim();
-    final privateKeyPkcs8 = (params['privateKeyPkcs8'] as String? ?? '').trim();
-    final rpName = (params['rpName'] as String? ?? '').trim();
-    final origin = httpsOrigin(params['origin'] as String?) ?? 'https://$rpId';
-
-    if (rpId == null ||
-        username.isEmpty ||
-        username.length > 256 ||
-        _decodeBase64UrlRange(credentialId, 16, 128) == null ||
-        _decodeBase64UrlRange(userHandle, 1, 64) == null ||
-        _decodeBase64UrlRange(privateKeyPkcs8, 64, 190) == null) {
-      return {'ok': false, 'error': 'invalid_passkey_params'};
+    if (verifier == null || _passkeyPromptActive || _clients[client.clientId] != client) {
+      return {'ok': false, 'error': 'verification_unavailable'};
+    }
+    final (:origin, :rpId) = site;
+    final String username;
+    final userHandle = params['userHandle'];
+    final credentialId = params['credentialId'];
+    PasskeyCredential? signingKey;
+    if (creating) {
+      final rawUsername = params['username'];
+      if (rawUsername is! String || rawUsername.trim().isEmpty || rawUsername.length > 256 ||
+          userHandle is! String || _decodeBase64UrlRange(userHandle, 1, 64) == null) {
+        return {'ok': false, 'error': 'invalid_passkey_params'};
+      }
+      username = rawUsername.trim();
+    } else {
+      signingKey = _passkeys(rpId)
+          .where((row) => row.passkey.credentialId == credentialId)
+          .firstOrNull?.passkey;
+      if (signingKey == null) return {'ok': false, 'error': 'passkey_not_found'};
+      username = signingKey.username;
     }
 
-    final newPasskey = PasskeyCredential(
-      credentialId: credentialId,
-      rpId: rpId,
-      userHandle: userHandle,
-      username: username,
-      privateKeyPkcs8: privateKeyPkcs8,
-      createdAt: DateTime.now().toUtc(),
-    );
+    final sessionIsCurrent = repository.captureUnlockedSession();
+    _passkeyPromptActive = true;
+    try {
+      final remaining = Duration(milliseconds: min(rawDeadline - now, 45000));
+      if (!await verifier(origin, rpId, username, creating, remaining) ||
+          !sessionIsCurrent() || _clients[client.clientId] != client ||
+          DateTime.now().millisecondsSinceEpoch >= rawDeadline) {
+        return {'ok': false, 'error': 'verification_failed'};
+      }
+      if (!creating) {
+        final current = _passkeys(rpId)
+            .where((row) => row.passkey.credentialId == credentialId)
+            .firstOrNull?.passkey;
+        if (current == null || current != signingKey) {
+          return {'ok': false, 'error': 'passkey_not_found'};
+        }
+        try {
+          return {'ok': true, 'credential': DesktopPasskey.sign(
+            passkey: current, origin: origin, challenge: challenge,
+          )};
+        } catch (_) {
+          return {'ok': false, 'error': 'invalid_private_key'};
+        }
+      }
+      final rawExclude = params['excludeCredentialIds'];
+      if (rawExclude is List) {
+        final exclude = rawExclude.whereType<String>().toSet();
+        if (_passkeys(rpId, forAutofill: false).any((row) => exclude.contains(row.passkey.credentialId))) {
+          return {'ok': false, 'error': 'invalid_state'};
+        }
+      }
+      final created = DesktopPasskey.create(
+        rpId: rpId, origin: origin, challenge: challenge,
+        userHandle: userHandle as String, username: username,
+      );
+      await _storePasskey(created.passkey, origin);
+      return {'ok': true, 'credential': created.response};
+    } finally {
+      _passkeyPromptActive = false;
+    }
+  }
 
+  Future<void> _storePasskey(PasskeyCredential newPasskey, String origin) async {
+    final rpId = newPasskey.rpId;
+    final username = newPasskey.username;
+    final userHandle = newPasskey.userHandle;
     final activeItems = repository.listAllItems().where((i) => !i.isDeleted).toList();
     VaultItem? target;
     for (final item in activeItems) {
@@ -594,71 +676,28 @@ class BrowserBridgeServer {
       }
     }
 
-    late final String savedItemId;
     if (target != null) {
-      final merged = [
-        ...target.payload.passkeys.where((k) => k.credentialId != credentialId),
-        newPasskey,
-      ];
       await repository.upsertItem(
         target.copyWith(
-          payload: target.payload.copyWith(passkeys: merged),
+          payload: target.payload.copyWith(passkeys: [...target.payload.passkeys, newPasskey]),
           updatedAt: DateTime.now().toUtc(),
         ),
       );
-      savedItemId = target.id;
     } else {
       final targetVaultId = repository.vaults.first.id;
-      final created = await repository.createItem(
+      await repository.createItem(
         vaultId: targetVaultId,
         type: VaultItemType.websiteLogin,
         payload: VaultItemPayload(
-          title: rpName.isNotEmpty ? rpName : rpId,
+          title: rpId,
           username: username,
           urls: [origin],
           passkeys: [newPasskey],
         ),
       );
-      savedItemId = created.id;
     }
 
     await onVaultMutated?.call();
-    return {
-      'ok': true,
-      'itemId': savedItemId,
-      'credentialId': credentialId,
-    };
-  }
-
-  Map<String, dynamic> _handlePasskeyGetSecret(Map<String, dynamic> params) {
-    if (!repository.isUnlocked) {
-      return {'ok': false, 'error': 'vault_locked'};
-    }
-    final rpId = normalizeRpId(params['rpId'] as String?);
-    final credentialId = (params['credentialId'] as String? ?? '').trim();
-    if (rpId == null || credentialId.isEmpty) {
-      return {'ok': false, 'error': 'invalid_passkey_params'};
-    }
-
-    final items = repository.listAllItems().where(
-      (e) => !e.isDeleted && !e.payload.isArchived && e.payload.allowAutofill,
-    );
-    for (final item in items) {
-      for (final pk in item.payload.passkeys) {
-        if (pk.rpId.toLowerCase() == rpId && pk.credentialId == credentialId) {
-          return {
-            'ok': true,
-            'itemId': item.id,
-            'credentialId': pk.credentialId,
-            'rpId': pk.rpId,
-            'userHandle': pk.userHandle,
-            'username': pk.username,
-            'privateKeyPkcs8': pk.privateKeyPkcs8,
-          };
-        }
-      }
-    }
-    return {'ok': false, 'error': 'passkey_not_found'};
   }
 
   Future<Map<String, dynamic>> _readJsonBody(HttpRequest request) async {

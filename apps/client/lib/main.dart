@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io' show Platform;
 import 'dart:ui' show AppExitResponse;
 
@@ -8,6 +9,7 @@ import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
+import 'core/bridge/browser_bridge_provider.dart';
 import 'core/security/android_security_service.dart';
 import 'core/state/vault_providers.dart';
 import 'core/security/session_quick_unlock.dart';
@@ -36,22 +38,30 @@ class _SafeCodeAppState extends ConsumerState<SafeCodeApp> {
   final GlobalKey<NavigatorState> _navigatorKey = GlobalKey<NavigatorState>();
   AppLifecycleListener? _autoSyncLifecycle;
   AppLifecycleListener? _windowsLifecycle;
+  BrowserBridgeNotifier? _browserBridge;
 
   @override
   void initState() {
     super.initState();
     _initializeAutoSync();
+    if (BrowserBridgeNotifier.isDesktopPlatform) {
+      final bridge = ref.read(browserBridgeProvider.notifier);
+      bridge.passkeyAuthorizer = _authorizeBrowserPasskey;
+      _browserBridge = bridge;
+    }
     if (!VaultSessionNotifier.isWindows) return;
     WindowsSecurity.channel.setMethodCallHandler((call) async {
       if (call.method == 'sessionChanged' && mounted) {
-        ref.read(vaultSessionProvider.notifier)
+        ref
+            .read(vaultSessionProvider.notifier)
             .onWindowsSessionChanged(call.arguments == true);
       }
     });
     _windowsLifecycle = AppLifecycleListener(
       onInactive: _onWindowsBackground,
       onHide: _onWindowsBackground,
-      onResume: () => ref.read(vaultSessionProvider.notifier).onWindowsWindowActivated(),
+      onResume: () =>
+          ref.read(vaultSessionProvider.notifier).onWindowsWindowActivated(),
       onExitRequested: () async {
         ref.read(vaultSessionProvider.notifier).onWindowsWindowClosing();
         return AppExitResponse.exit;
@@ -61,16 +71,20 @@ class _SafeCodeAppState extends ConsumerState<SafeCodeApp> {
   }
 
   Future<void> _initializeAutoSync() async {
-    if (!kIsWeb && Platform.isAndroid &&
+    if (!kIsWeb &&
+        Platform.isAndroid &&
         await ref.read(androidSecurityProvider).isAutofillHost()) {
       return;
     }
     if (!mounted) return;
     final sync = ref.read(autoSyncProvider.notifier);
     final lifecycle = WidgetsBinding.instance.lifecycleState;
-    sync.setForeground(lifecycle == null || lifecycle == AppLifecycleState.resumed);
+    sync.setForeground(
+      lifecycle == null || lifecycle == AppLifecycleState.resumed,
+    );
     _autoSyncLifecycle = AppLifecycleListener(
-      onStateChange: (state) => sync.setForeground(state == AppLifecycleState.resumed),
+      onStateChange: (state) =>
+          sync.setForeground(state == AppLifecycleState.resumed),
     );
   }
 
@@ -89,8 +103,114 @@ class _SafeCodeAppState extends ConsumerState<SafeCodeApp> {
   void _onWindowsActivity() =>
       ref.read(vaultSessionProvider.notifier).recordUserActivity();
 
+  Future<bool> _authorizeBrowserPasskey(
+    String origin,
+    String rpId,
+    String username,
+    bool creating,
+    Duration remaining,
+  ) async {
+    final navigator = _navigatorKey.currentState;
+    final dialogContext = _navigatorKey.currentContext;
+    if (!mounted || navigator == null || dialogContext == null) return false;
+    final repository = ref.read(vaultRepositoryProvider);
+    final sessionIsCurrent = repository.captureUnlockedSession();
+    if (!sessionIsCurrent()) return false;
+    var password = '';
+    var checking = false;
+    var incorrect = false;
+    final english = ref.read(appThemeProvider).locale.languageCode == 'en';
+    late final DialogRoute<bool> route;
+    route = DialogRoute<bool>(
+      context: dialogContext,
+      barrierDismissible: false,
+      builder: (context) => StatefulBuilder(
+        builder: (context, setState) {
+          Future<void> confirm() async {
+            if (checking || password.isEmpty || !sessionIsCurrent()) return;
+            setState(() {
+              checking = true;
+              incorrect = false;
+            });
+            try {
+              await repository.verifyMasterPassword(password);
+              if (context.mounted && route.isCurrent)
+                navigator.pop(sessionIsCurrent());
+            } catch (_) {
+              if (context.mounted) {
+                setState(() {
+                  checking = false;
+                  incorrect = true;
+                });
+              }
+            }
+          }
+
+          return AlertDialog(
+            title: Text(
+              creating
+                  ? (english ? 'Create a browser passkey' : '创建浏览器通行密钥')
+                  : (english
+                        ? 'Sign in with a browser passkey'
+                        : '使用浏览器通行密钥登录'),
+            ),
+            content: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text('$origin\nRP ID  $rpId\n$username'),
+                  const SizedBox(height: 16),
+                  TextField(
+                    autofocus: true,
+                    obscureText: true,
+                    readOnly: checking,
+                    enableSuggestions: false,
+                    autocorrect: false,
+                    onChanged: (value) => password = value,
+                    onSubmitted: (_) => unawaited(confirm()),
+                    decoration: InputDecoration(
+                      labelText: english ? 'Master password' : '主密码',
+                      errorText: incorrect
+                          ? (english ? 'Verification failed' : '验证失败')
+                          : null,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => navigator.pop(false),
+                child: Text(
+                  MaterialLocalizations.of(context).cancelButtonLabel,
+                ),
+              ),
+              FilledButton(
+                onPressed: checking ? null : confirm,
+                child: Text(english ? 'Verify' : '验证'),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+    final result = navigator.push(route);
+    final timeout = Timer(remaining, () {
+      if (navigator.mounted && route.isActive)
+        navigator.removeRoute(route, false);
+    });
+    try {
+      return await result == true && sessionIsCurrent();
+    } finally {
+      timeout.cancel();
+      password = '';
+    }
+  }
+
   @override
   void dispose() {
+    _browserBridge?.passkeyAuthorizer = null;
     _autoSyncLifecycle?.dispose();
     if (_windowsLifecycle != null) {
       HardwareKeyboard.instance.removeHandler(_onWindowsKey);
@@ -163,8 +283,9 @@ class _SafeCodeAppState extends ConsumerState<SafeCodeApp> {
   }
 }
 
-final _pendingAutofillProvider =
-    FutureProvider<AutofillRequestInfo?>((ref) async {
+final _pendingAutofillProvider = FutureProvider<AutofillRequestInfo?>((
+  ref,
+) async {
   return ref.read(androidSecurityProvider).getPendingAutofillRequest();
 });
 
@@ -192,20 +313,18 @@ class _RootGate extends ConsumerWidget {
 
     return switch (status) {
       VaultAuthStatus.loading => const Scaffold(
-          key: ValueKey('loading'),
-          body: Center(child: CircularProgressIndicator()),
-        ),
+        key: ValueKey('loading'),
+        body: Center(child: CircularProgressIndicator()),
+      ),
       VaultAuthStatus.uninitialized => const SetupUnlockScreen(
-          key: ValueKey('setup'),
-          isSetupMode: true,
-        ),
+        key: ValueKey('setup'),
+        isSetupMode: true,
+      ),
       VaultAuthStatus.locked => const SetupUnlockScreen(
-          key: ValueKey('unlock'),
-          isSetupMode: false,
-        ),
-      VaultAuthStatus.unlocked => const HomeShell(
-          key: ValueKey('home'),
-        ),
+        key: ValueKey('unlock'),
+        isSetupMode: false,
+      ),
+      VaultAuthStatus.unlocked => const HomeShell(key: ValueKey('home')),
     };
   }
 }
@@ -232,9 +351,7 @@ class _AutofillUnlockDrawer extends StatelessWidget {
               child: GestureDetector(
                 behavior: HitTestBehavior.opaque,
                 onTap: onDismiss,
-                child: ColoredBox(
-                  color: Colors.black.withValues(alpha: 0.28),
-                ),
+                child: ColoredBox(color: Colors.black.withValues(alpha: 0.28)),
               ),
             ),
             Align(

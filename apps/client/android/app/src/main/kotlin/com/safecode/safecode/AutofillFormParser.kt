@@ -103,6 +103,8 @@ internal object AutofillFormParser {
         context: Context,
         structure: AssistStructure,
         cancellationSignal: CancellationSignal = CancellationSignal(),
+        expected: AutofillTargets<AutofillId>? = null,
+        forSave: Boolean = false,
     ): AutofillFormTarget? {
         val caller = structure.activityComponent?.packageName
         if (caller.isNullOrBlank() || caller == context.packageName) return null
@@ -111,26 +113,26 @@ internal object AutofillFormParser {
         val forms = mutableListOf<ParsedForm>()
         for (i in 0 until structure.windowNodeCount) {
             val root = ParsedForm().also(forms::add)
-            traverseNode(structure.getWindowNodeAt(i).rootViewNode, root, forms, cancellationSignal)
+            traverseNode(structure.getWindowNodeAt(i).rootViewNode, root, forms, cancellationSignal, forSave)
         }
         if (cancellationSignal.isCanceled) return null
 
         val focusedForms = forms.filter { form -> form.fields.any { it.focused } }
-        val form = if (focusedForms.isEmpty()) {
+        val form = if (expected != null) {
+            forms.singleOrNull { expected.matchesForm(it.fields) }
+        } else if (focusedForms.isEmpty()) {
             // After a reload, some browsers only report the form's virtual IDs.
             // Suggest only on those specific IDs when the reported document is unambiguous.
             val focusedDocument = forms.singleOrNull { it.web && it.containerFocused }
-            if (!browser && focusedDocument == null) return null
             forms.singleOrNull {
-                it.web && (focusedDocument == null ||
-                    (it.domain == focusedDocument.domain && it.scheme == focusedDocument.scheme)) &&
-                    it.fields.any { field ->
-                        field.role == AutofillRole.USERNAME || field.role == AutofillRole.PASSWORD
-                    }
+                val trustedDocument = it.web && (focusedDocument == null ||
+                    (it.domain == focusedDocument.domain && it.scheme == focusedDocument.scheme))
+                (trustedDocument || (!browser && !it.web && focusedDocument == null)) &&
+                    selectAutofillTargets(it.fields, containerFocused = true) != null
             }
         } else focusedForms.singleOrNull()
-        val targets = form?.let { selectAutofillTargets(it.fields, focusedForms.isEmpty()) }
-            ?: return null
+        if (form == null) return null
+        val targets = expected ?: selectAutofillTargets(form.fields, focusedForms.isEmpty()) ?: return null
         val web = form.web || browser
         val safeDomain = if (web) exactHttpsAutofillAuthority(
             form.domain, form.scheme, AutofillBrowserTrust.isTrusted(context, caller),
@@ -144,6 +146,7 @@ internal object AutofillFormParser {
         parent: ParsedForm,
         forms: MutableList<ParsedForm>,
         cancellationSignal: CancellationSignal,
+        forSave: Boolean,
     ) {
         if (cancellationSignal.isCanceled) return
         val html = node.htmlInfo
@@ -187,7 +190,7 @@ internal object AutofillFormParser {
         }
 
         val autofillId = node.autofillId
-        val editable = autofillId != null && node.visibility == View.VISIBLE && node.isEnabled &&
+        val editable = autofillId != null && (forSave || (node.visibility == View.VISIBLE && node.isEnabled)) &&
             (node.autofillType == View.AUTOFILL_TYPE_TEXT || tag == "input" || tag == "textarea" ||
                 node.className?.contains("EditText", ignoreCase = true) == true)
         if (editable && autofillId != null) {
@@ -197,7 +200,7 @@ internal object AutofillFormParser {
         }
 
         for (i in 0 until node.childCount) {
-            traverseNode(node.getChildAt(i), out, forms, cancellationSignal)
+            traverseNode(node.getChildAt(i), out, forms, cancellationSignal, forSave)
         }
     }
 

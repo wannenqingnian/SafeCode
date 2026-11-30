@@ -1,5 +1,7 @@
+import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:scrollable_positioned_list/scrollable_positioned_list.dart';
 
 import '../../core/security/android_security_service.dart';
 import '../../core/state/vault_providers.dart';
@@ -36,7 +38,9 @@ enum _VaultViewFilter {
 }
 
 class VaultListScreen extends ConsumerStatefulWidget {
-  const VaultListScreen({super.key});
+  const VaultListScreen({super.key, this.topRequest});
+
+  final ValueListenable<int>? topRequest;
 
   @override
   ConsumerState<VaultListScreen> createState() => _VaultListScreenState();
@@ -44,6 +48,8 @@ class VaultListScreen extends ConsumerStatefulWidget {
 
 class _VaultListScreenState extends ConsumerState<VaultListScreen> {
   final _searchController = TextEditingController();
+  final _itemScroll = ItemScrollController();
+  final _listColumnKey = GlobalKey();
   _VaultViewFilter _viewFilter = _VaultViewFilter.all;
   String? _selectedTag;
   String? _selectedFolderId;
@@ -51,13 +57,25 @@ class _VaultListScreenState extends ConsumerState<VaultListScreen> {
   String? _revealedItemId;
   bool _speedDialOpen = false;
   bool _syncing = false;
-  bool _categorySidebarCollapsed = false;
-  final _collapsedSidebarSections = <String>{};
 
   @override
   void initState() {
     super.initState();
+    widget.topRequest?.addListener(_scrollToTop);
     _prefetchItemAppIcons(ref.read(vaultSessionProvider).items);
+  }
+
+  @override
+  void didUpdateWidget(covariant VaultListScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.topRequest != widget.topRequest) {
+      oldWidget.topRequest?.removeListener(_scrollToTop);
+      widget.topRequest?.addListener(_scrollToTop);
+    }
+  }
+
+  void _scrollToTop() {
+    if (_itemScroll.isAttached) _itemScroll.jumpTo(index: 0);
   }
 
   void _prefetchItemAppIcons(List<VaultItem> items) {
@@ -77,6 +95,7 @@ class _VaultListScreenState extends ConsumerState<VaultListScreen> {
 
   @override
   void dispose() {
+    widget.topRequest?.removeListener(_scrollToTop);
     _searchController.dispose();
     super.dispose();
   }
@@ -136,8 +155,9 @@ class _VaultListScreenState extends ConsumerState<VaultListScreen> {
                   return ListTile(
                     leading: CircleAvatar(
                       radius: 18,
-                      backgroundColor:
-                          Theme.of(ctx).colorScheme.surfaceContainerHighest,
+                      backgroundColor: Theme.of(ctx)
+                          .colorScheme
+                          .surfaceContainerHighest,
                       child: Icon(
                         tpl.icon,
                         size: 20,
@@ -196,9 +216,8 @@ class _VaultListScreenState extends ConsumerState<VaultListScreen> {
     setState(() => _speedDialOpen = false);
     Navigator.of(context).push(
       MaterialPageRoute<void>(
-        builder: (_) => const ItemEditorScreen(
-          template: CardTemplate.noteTemplate,
-        ),
+        builder: (_) =>
+            const ItemEditorScreen(template: CardTemplate.noteTemplate),
       ),
     );
   }
@@ -227,9 +246,8 @@ class _VaultListScreenState extends ConsumerState<VaultListScreen> {
       }
     } catch (e) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('同步失败：$e')),
-        );
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text('同步失败：$e')));
       }
     } finally {
       if (mounted) setState(() => _syncing = false);
@@ -309,9 +327,7 @@ class _VaultListScreenState extends ConsumerState<VaultListScreen> {
       if (mounted) {
         final messenger = ScaffoldMessenger.of(context);
         messenger.hideCurrentSnackBar();
-        messenger.showSnackBar(
-          SnackBar(content: Text('已永久删除「$title」')),
-        );
+        messenger.showSnackBar(SnackBar(content: Text('已永久删除「$title」')));
       }
       return;
     }
@@ -418,8 +434,9 @@ class _VaultListScreenState extends ConsumerState<VaultListScreen> {
     final active = _activeItems(allItems);
     final auditReport = securitySvc.analyzeLocal(active);
     final weakIds = auditReport.weakItems.map((i) => i.id).toSet();
-    final reusedIds =
-        auditReport.reusedGroups.expand((g) => g.map((i) => i.id)).toSet();
+    final reusedIds = auditReport.reusedGroups
+        .expand((g) => g.map((i) => i.id))
+        .toSet();
 
     final now = DateTime.now();
     final warnLimit = now.add(Duration(days: themeState.expiryWarningDays));
@@ -440,14 +457,18 @@ class _VaultListScreenState extends ConsumerState<VaultListScreen> {
         .whereType<VaultItem>()
         .toList();
     final pwdCount = active
-        .where((i) =>
-            i.type == VaultItemType.websiteLogin ||
-            i.payload.password.isNotEmpty)
+        .where(
+          (i) =>
+              i.type == VaultItemType.websiteLogin ||
+              i.payload.password.isNotEmpty,
+        )
         .length;
-    final cardCount =
-        active.where((i) => i.type == VaultItemType.bankCard).length;
-    final noteCount =
-        active.where((i) => i.type == VaultItemType.secureNote).length;
+    final cardCount = active
+        .where((i) => i.type == VaultItemType.bankCard)
+        .length;
+    final noteCount = active
+        .where((i) => i.type == VaultItemType.secureNote)
+        .length;
     final imgCount = active
         .where((i) => i.payload.attachments.any(_isImageAttachment))
         .length;
@@ -456,8 +477,9 @@ class _VaultListScreenState extends ConsumerState<VaultListScreen> {
         .length;
     final expiringCount = active.where(isExpiringSoon).length;
     final expiredCount = active.where(isExpired).length;
-    final archivedCount =
-        allItems.where((i) => !i.isDeleted && i.payload.isArchived).length;
+    final archivedCount = allItems
+        .where((i) => !i.isDeleted && i.payload.isArchived)
+        .length;
     final trashCount = allItems.where((i) => i.isDeleted).length;
 
     final tagCounts = <String, int>{};
@@ -473,22 +495,30 @@ class _VaultListScreenState extends ConsumerState<VaultListScreen> {
       _VaultViewFilter.all => List<VaultItem>.from(active),
       _VaultViewFilter.favorites => active.where((i) => i.isFavorite).toList(),
       _VaultViewFilter.history => List<VaultItem>.from(historyItems),
-      _VaultViewFilter.passkeys => active.where((i) => i.payload.passkeys.isNotEmpty).toList(),
-      _VaultViewFilter.passwords => active
-          .where((i) =>
-              i.type == VaultItemType.websiteLogin ||
-              i.payload.password.isNotEmpty)
-          .toList(),
+      _VaultViewFilter.passkeys =>
+        active.where((i) => i.payload.passkeys.isNotEmpty).toList(),
+      _VaultViewFilter.passwords =>
+        active
+            .where(
+              (i) =>
+                  i.type == VaultItemType.websiteLogin ||
+                  i.payload.password.isNotEmpty,
+            )
+            .toList(),
       _VaultViewFilter.cards =>
         active.where((i) => i.type == VaultItemType.bankCard).toList(),
       _VaultViewFilter.notes =>
         active.where((i) => i.type == VaultItemType.secureNote).toList(),
-      _VaultViewFilter.images => active
-          .where((i) => i.payload.attachments.any(_isImageAttachment))
-          .toList(),
-      _VaultViewFilter.files => active
-          .where((i) => i.payload.attachments.any((a) => !_isImageAttachment(a)))
-          .toList(),
+      _VaultViewFilter.images =>
+        active
+            .where((i) => i.payload.attachments.any(_isImageAttachment))
+            .toList(),
+      _VaultViewFilter.files =>
+        active
+            .where(
+              (i) => i.payload.attachments.any((a) => !_isImageAttachment(a)),
+            )
+            .toList(),
       _VaultViewFilter.weakPasswords =>
         active.where((i) => weakIds.contains(i.id)).toList(),
       _VaultViewFilter.reusedPasswords =>
@@ -498,13 +528,20 @@ class _VaultListScreenState extends ConsumerState<VaultListScreen> {
       _VaultViewFilter.archived =>
         allItems.where((i) => !i.isDeleted && i.payload.isArchived).toList(),
       _VaultViewFilter.trash => allItems.where((i) => i.isDeleted).toList(),
-      _VaultViewFilter.folder => active
-          .where((i) => _selectedFolderId != null && i.folderId == _selectedFolderId)
-          .toList(),
-      _VaultViewFilter.tag => active
-          .where((i) =>
-              _selectedTag != null && i.payload.tags.contains(_selectedTag))
-          .toList(),
+      _VaultViewFilter.folder =>
+        active
+            .where(
+              (i) =>
+                  _selectedFolderId != null && i.folderId == _selectedFolderId,
+            )
+            .toList(),
+      _VaultViewFilter.tag =>
+        active
+            .where(
+              (i) =>
+                  _selectedTag != null && i.payload.tags.contains(_selectedTag),
+            )
+            .toList(),
     };
 
     // 搜索过滤（支持按偏好开关决定是否搜索密码内容）
@@ -519,11 +556,15 @@ class _VaultListScreenState extends ConsumerState<VaultListScreen> {
             p.urls.any((u) => u.toLowerCase().contains(q)) ||
             (p.passkeys.isNotEmpty &&
                 ('通行密钥'.contains(q) ||
-                    p.passkeys.any((key) => key.rpId.toLowerCase().contains(q)))) ||
+                    p.passkeys.any(
+                      (key) => key.rpId.toLowerCase().contains(q),
+                    ))) ||
             p.tags.any((t) => t.toLowerCase().contains(q)) ||
-            p.customFields.any((cf) =>
-                cf.label.toLowerCase().contains(q) ||
-                cf.value.toLowerCase().contains(q))) {
+            p.customFields.any(
+              (cf) =>
+                  cf.label.toLowerCase().contains(q) ||
+                  cf.value.toLowerCase().contains(q),
+            )) {
           return true;
         }
         if (themeState.searchByPassword &&
@@ -541,9 +582,9 @@ class _VaultListScreenState extends ConsumerState<VaultListScreen> {
           return a.isFavorite ? -1 : 1;
         }
         return switch (themeState.sortMode) {
-          VaultSortMode.nameAsc => a.payload.title
-              .toLowerCase()
-              .compareTo(b.payload.title.toLowerCase()),
+          VaultSortMode.nameAsc => a.payload.title.toLowerCase().compareTo(
+            b.payload.title.toLowerCase(),
+          ),
           VaultSortMode.updatedDesc => b.updatedAt.compareTo(a.updatedAt),
           VaultSortMode.createdDesc => b.createdAt.compareTo(a.createdAt),
         };
@@ -564,6 +605,21 @@ class _VaultListScreenState extends ConsumerState<VaultListScreen> {
     final screenWidth = MediaQuery.of(context).size.width;
     final isWideSplit = screenWidth >= 900;
     final isThreePaneDesktop = screenWidth >= 1120;
+    final panels = themeState.collapsedVaultPanels;
+    final categorySidebarCollapsed = panels.contains('categories');
+    final detailSidebarCollapsed = panels.contains('details');
+    bool sectionCollapsed(String title) => panels.contains('section:$title');
+    void togglePanel(String id) =>
+        ref.read(appThemeProvider.notifier).toggleVaultPanel(id);
+    final letterIndexes = <String, int>{};
+    for (var i = 0; i < filtered.length; i++) {
+      final title = filtered[i].payload.title.trimLeft().toUpperCase();
+      final first = title.isEmpty ? 0 : title.codeUnitAt(0);
+      final letter = first >= 65 && first <= 90
+          ? String.fromCharCode(first)
+          : '#';
+      letterIndexes.putIfAbsent(letter, () => i);
+    }
 
     void selectFilter(
       _VaultViewFilter f, {
@@ -583,19 +639,13 @@ class _VaultListScreenState extends ConsumerState<VaultListScreen> {
     }
 
     Widget sectionHeader(String title, {Color? color, VoidCallback? onEdit}) {
-      final collapsed = _collapsedSidebarSections.contains(title);
+      final collapsed = sectionCollapsed(title);
       return _DrawerSectionHeader(
         title,
         color: color,
         onEdit: onEdit,
         collapsed: collapsed,
-        onToggle: () => setState(() {
-          if (collapsed) {
-            _collapsedSidebarSections.remove(title);
-          } else {
-            _collapsedSidebarSections.add(title);
-          }
-        }),
+        onToggle: () => togglePanel('section:$title'),
       );
     }
 
@@ -679,38 +729,48 @@ class _VaultListScreenState extends ConsumerState<VaultListScreen> {
               ),
             ),
           ),
-          _DrawerItem(
-            icon: Icons.grid_view_rounded,
-            label: '全部项目',
-            count: active.length,
-            selected: _viewFilter == _VaultViewFilter.all,
-            onTap: () =>
-                selectFilter(_VaultViewFilter.all, closeDrawer: isDrawer),
-          ),
-          _DrawerItem(
-            icon: Icons.star_rounded,
-            iconColor: Colors.amber.shade700,
-            label: '收藏',
-            count: favCount,
-            selected: _viewFilter == _VaultViewFilter.favorites,
-            onTap: () =>
-                selectFilter(_VaultViewFilter.favorites, closeDrawer: isDrawer),
-          ),
-          _DrawerItem(
-            icon: Icons.history_rounded,
-            label: '历史记录',
-            count: historyItems.length,
-            selected: _viewFilter == _VaultViewFilter.history,
-            onTap: () =>
-                selectFilter(_VaultViewFilter.history, closeDrawer: isDrawer),
-          ),
-          _DrawerItem(
-            icon: Icons.vpn_key_outlined,
-            label: '通行密钥',
-            count: active.where((item) => item.payload.passkeys.isNotEmpty).length,
-            selected: _viewFilter == _VaultViewFilter.passkeys,
-            onTap: () => selectFilter(_VaultViewFilter.passkeys, closeDrawer: isDrawer),
-          ),
+          sectionHeader('常用'),
+          if (!sectionCollapsed('常用')) ...[
+            _DrawerItem(
+              icon: Icons.grid_view_rounded,
+              label: '全部项目',
+              count: active.length,
+              selected: _viewFilter == _VaultViewFilter.all,
+              onTap: () =>
+                  selectFilter(_VaultViewFilter.all, closeDrawer: isDrawer),
+            ),
+            _DrawerItem(
+              icon: Icons.star_rounded,
+              iconColor: Colors.amber.shade700,
+              label: '收藏',
+              count: favCount,
+              selected: _viewFilter == _VaultViewFilter.favorites,
+              onTap: () => selectFilter(
+                _VaultViewFilter.favorites,
+                closeDrawer: isDrawer,
+              ),
+            ),
+            _DrawerItem(
+              icon: Icons.history_rounded,
+              label: '历史记录',
+              count: historyItems.length,
+              selected: _viewFilter == _VaultViewFilter.history,
+              onTap: () =>
+                  selectFilter(_VaultViewFilter.history, closeDrawer: isDrawer),
+            ),
+            _DrawerItem(
+              icon: Icons.vpn_key_outlined,
+              label: '通行密钥',
+              count: active
+                  .where((item) => item.payload.passkeys.isNotEmpty)
+                  .length,
+              selected: _viewFilter == _VaultViewFilter.passkeys,
+              onTap: () => selectFilter(
+                _VaultViewFilter.passkeys,
+                closeDrawer: isDrawer,
+              ),
+            ),
+          ],
           const Divider(height: 16),
           sectionHeader(
             '分类',
@@ -723,70 +783,73 @@ class _VaultListScreenState extends ConsumerState<VaultListScreen> {
               );
             },
           ),
-          if (!_collapsedSidebarSections.contains('分类')) ...[
-          for (final folder in session.folders)
+          if (!sectionCollapsed('分类')) ...[
+            for (final folder in session.folders)
+              _DrawerItem(
+                icon: Icons.folder_outlined,
+                label: folder.name,
+                count: active.where((i) => i.folderId == folder.id).length,
+                selected:
+                    _viewFilter == _VaultViewFilter.folder &&
+                    _selectedFolderId == folder.id,
+                onTap: () => selectFilter(
+                  _VaultViewFilter.folder,
+                  folderId: folder.id,
+                  closeDrawer: isDrawer,
+                ),
+              ),
             _DrawerItem(
-              icon: Icons.folder_outlined,
-              label: folder.name,
-              count: active.where((i) => i.folderId == folder.id).length,
-              selected: _viewFilter == _VaultViewFilter.folder &&
-                  _selectedFolderId == folder.id,
+              icon: Icons.key_rounded,
+              label: '密码',
+              count: pwdCount,
+              selected: _viewFilter == _VaultViewFilter.passwords,
               onTap: () => selectFilter(
-                _VaultViewFilter.folder,
-                folderId: folder.id,
+                _VaultViewFilter.passwords,
                 closeDrawer: isDrawer,
               ),
             ),
-          _DrawerItem(
-            icon: Icons.key_rounded,
-            label: '密码',
-            count: pwdCount,
-            selected: _viewFilter == _VaultViewFilter.passwords,
-            onTap: () =>
-                selectFilter(_VaultViewFilter.passwords, closeDrawer: isDrawer),
-          ),
-          _DrawerItem(
-            icon: Icons.credit_card_rounded,
-            label: '信用卡',
-            count: cardCount,
-            selected: _viewFilter == _VaultViewFilter.cards,
-            onTap: () =>
-                selectFilter(_VaultViewFilter.cards, closeDrawer: isDrawer),
-          ),
-          _DrawerItem(
-            icon: Icons.note_alt_outlined,
-            label: '笔记',
-            count: noteCount,
-            selected: _viewFilter == _VaultViewFilter.notes,
-            onTap: () =>
-                selectFilter(_VaultViewFilter.notes, closeDrawer: isDrawer),
-          ),
-          _DrawerItem(
-            icon: Icons.image_outlined,
-            label: '图片',
-            count: imgCount,
-            selected: _viewFilter == _VaultViewFilter.images,
-            onTap: () =>
-                selectFilter(_VaultViewFilter.images, closeDrawer: isDrawer),
-          ),
-          _DrawerItem(
-            icon: Icons.attach_file_rounded,
-            label: '文件',
-            count: fileCount,
-            selected: _viewFilter == _VaultViewFilter.files,
-            onTap: () =>
-                selectFilter(_VaultViewFilter.files, closeDrawer: isDrawer),
-          ),
-          _DrawerItem(
-            icon: Icons.dashboard_customize_outlined,
-            label: '模板',
-            count: CardTemplate.builtins.length,
-            selected: false,
-            onTap: () {
-              if (isDrawer) Navigator.of(context).pop();
-              _openTemplatePickerDialog();
-            },
-          ),
+            _DrawerItem(
+              icon: Icons.credit_card_rounded,
+              label: '信用卡',
+              count: cardCount,
+              selected: _viewFilter == _VaultViewFilter.cards,
+              onTap: () =>
+                  selectFilter(_VaultViewFilter.cards, closeDrawer: isDrawer),
+            ),
+            _DrawerItem(
+              icon: Icons.note_alt_outlined,
+              label: '笔记',
+              count: noteCount,
+              selected: _viewFilter == _VaultViewFilter.notes,
+              onTap: () =>
+                  selectFilter(_VaultViewFilter.notes, closeDrawer: isDrawer),
+            ),
+            _DrawerItem(
+              icon: Icons.image_outlined,
+              label: '图片',
+              count: imgCount,
+              selected: _viewFilter == _VaultViewFilter.images,
+              onTap: () =>
+                  selectFilter(_VaultViewFilter.images, closeDrawer: isDrawer),
+            ),
+            _DrawerItem(
+              icon: Icons.attach_file_rounded,
+              label: '文件',
+              count: fileCount,
+              selected: _viewFilter == _VaultViewFilter.files,
+              onTap: () =>
+                  selectFilter(_VaultViewFilter.files, closeDrawer: isDrawer),
+            ),
+            _DrawerItem(
+              icon: Icons.dashboard_customize_outlined,
+              label: '模板',
+              count: CardTemplate.builtins.length,
+              selected: false,
+              onTap: () {
+                if (isDrawer) Navigator.of(context).pop();
+                _openTemplatePickerDialog();
+              },
+            ),
           ],
           if (sortedTags.isNotEmpty) ...[
             const Divider(height: 16),
@@ -801,85 +864,88 @@ class _VaultListScreenState extends ConsumerState<VaultListScreen> {
                 );
               },
             ),
-            if (!_collapsedSidebarSections.contains('标签'))
-            for (final tag in sortedTags)
-              _DrawerItem(
-                icon: Icons.label_outline_rounded,
-                label: tag,
-                count: tagCounts[tag] ?? 0,
-                selected:
-                    _viewFilter == _VaultViewFilter.tag && _selectedTag == tag,
-                onTap: () => selectFilter(
-                  _VaultViewFilter.tag,
-                  tag: tag,
-                  closeDrawer: isDrawer,
+            if (!sectionCollapsed('标签'))
+              for (final tag in sortedTags)
+                _DrawerItem(
+                  icon: Icons.label_outline_rounded,
+                  label: tag,
+                  count: tagCounts[tag] ?? 0,
+                  selected:
+                      _viewFilter == _VaultViewFilter.tag &&
+                      _selectedTag == tag,
+                  onTap: () => selectFilter(
+                    _VaultViewFilter.tag,
+                    tag: tag,
+                    closeDrawer: isDrawer,
+                  ),
                 ),
-              ),
           ],
           const Divider(height: 16),
           sectionHeader('安全管理', color: theme.colorScheme.error),
-          if (!_collapsedSidebarSections.contains('安全管理')) ...[
-          _DrawerItem(
-            icon: Icons.lock_open_rounded,
-            iconColor: weakIds.isNotEmpty ? theme.colorScheme.error : null,
-            label: '弱密码',
-            count: weakIds.length,
-            selected: _viewFilter == _VaultViewFilter.weakPasswords,
-            onTap: () => selectFilter(
-              _VaultViewFilter.weakPasswords,
-              closeDrawer: isDrawer,
+          if (!sectionCollapsed('安全管理')) ...[
+            _DrawerItem(
+              icon: Icons.lock_open_rounded,
+              iconColor: weakIds.isNotEmpty ? theme.colorScheme.error : null,
+              label: '弱密码',
+              count: weakIds.length,
+              selected: _viewFilter == _VaultViewFilter.weakPasswords,
+              onTap: () => selectFilter(
+                _VaultViewFilter.weakPasswords,
+                closeDrawer: isDrawer,
+              ),
             ),
-          ),
-          _DrawerItem(
-            icon: Icons.warning_amber_rounded,
-            iconColor: reusedIds.isNotEmpty ? theme.colorScheme.error : null,
-            label: '密码相同',
-            count: reusedIds.length,
-            selected: _viewFilter == _VaultViewFilter.reusedPasswords,
-            onTap: () => selectFilter(
-              _VaultViewFilter.reusedPasswords,
-              closeDrawer: isDrawer,
+            _DrawerItem(
+              icon: Icons.warning_amber_rounded,
+              iconColor: reusedIds.isNotEmpty ? theme.colorScheme.error : null,
+              label: '密码相同',
+              count: reusedIds.length,
+              selected: _viewFilter == _VaultViewFilter.reusedPasswords,
+              onTap: () => selectFilter(
+                _VaultViewFilter.reusedPasswords,
+                closeDrawer: isDrawer,
+              ),
             ),
-          ),
           ],
           const Divider(height: 16),
           sectionHeader('特殊'),
-          if (!_collapsedSidebarSections.contains('特殊')) ...[
-          _DrawerItem(
-            icon: Icons.hourglass_bottom_rounded,
-            label: '即将到期',
-            count: expiringCount,
-            selected: _viewFilter == _VaultViewFilter.expiringSoon,
-            onTap: () => selectFilter(
-              _VaultViewFilter.expiringSoon,
-              closeDrawer: isDrawer,
+          if (!sectionCollapsed('特殊')) ...[
+            _DrawerItem(
+              icon: Icons.hourglass_bottom_rounded,
+              label: '即将到期',
+              count: expiringCount,
+              selected: _viewFilter == _VaultViewFilter.expiringSoon,
+              onTap: () => selectFilter(
+                _VaultViewFilter.expiringSoon,
+                closeDrawer: isDrawer,
+              ),
             ),
-          ),
-          _DrawerItem(
-            icon: Icons.event_busy_rounded,
-            label: '已过期',
-            count: expiredCount,
-            selected: _viewFilter == _VaultViewFilter.expired,
-            onTap: () =>
-                selectFilter(_VaultViewFilter.expired, closeDrawer: isDrawer),
-          ),
-          _DrawerItem(
-            icon: Icons.archive_outlined,
-            label: '已归档',
-            count: archivedCount,
-            selected: _viewFilter == _VaultViewFilter.archived,
-            onTap: () =>
-                selectFilter(_VaultViewFilter.archived, closeDrawer: isDrawer),
-          ),
-          _DrawerItem(
-            icon: Icons.delete_outline_rounded,
-            label: '回收站',
-            count: trashCount,
-            selected: _viewFilter == _VaultViewFilter.trash,
-            onTap: () =>
-                selectFilter(_VaultViewFilter.trash, closeDrawer: isDrawer),
-          ),
-          const SizedBox(height: 24),
+            _DrawerItem(
+              icon: Icons.event_busy_rounded,
+              label: '已过期',
+              count: expiredCount,
+              selected: _viewFilter == _VaultViewFilter.expired,
+              onTap: () =>
+                  selectFilter(_VaultViewFilter.expired, closeDrawer: isDrawer),
+            ),
+            _DrawerItem(
+              icon: Icons.archive_outlined,
+              label: '已归档',
+              count: archivedCount,
+              selected: _viewFilter == _VaultViewFilter.archived,
+              onTap: () => selectFilter(
+                _VaultViewFilter.archived,
+                closeDrawer: isDrawer,
+              ),
+            ),
+            _DrawerItem(
+              icon: Icons.delete_outline_rounded,
+              label: '回收站',
+              count: trashCount,
+              selected: _viewFilter == _VaultViewFilter.trash,
+              onTap: () =>
+                  selectFilter(_VaultViewFilter.trash, closeDrawer: isDrawer),
+            ),
+            const SizedBox(height: 24),
           ],
         ],
       );
@@ -890,112 +956,123 @@ class _VaultListScreenState extends ConsumerState<VaultListScreen> {
           ? null
           : AppBar(
               title: Text(appBarTitle),
-        actions: [
-          if (_syncing)
-            const Padding(
-              padding: EdgeInsets.symmetric(horizontal: 12),
-              child: SizedBox(
-                width: 18,
-                height: 18,
-                child: CircularProgressIndicator(strokeWidth: 2),
-              ),
-            ),
-          PopupMenuButton<String>(
-            onSelected: (value) {
-              switch (value) {
-                case 'sync':
-                  _triggerQuickSync();
-                case 'browser':
-                  Navigator.of(context).push(
-                    MaterialPageRoute<void>(
-                      builder: (_) => const InAppBrowserScreen(
-                        initialUrl: 'https://www.bing.com',
+              actions: [
+                if (isWideSplit)
+                  IconButton(
+                    tooltip: detailSidebarCollapsed ? '展开详情侧栏' : '折叠详情侧栏',
+                    icon: const Icon(Icons.view_sidebar_outlined),
+                    onPressed: () => togglePanel('details'),
+                  ),
+                if (_syncing)
+                  const Padding(
+                    padding: EdgeInsets.symmetric(horizontal: 12),
+                    child: SizedBox(
+                      width: 18,
+                      height: 18,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    ),
+                  ),
+                PopupMenuButton<String>(
+                  onSelected: (value) {
+                    switch (value) {
+                      case 'sync':
+                        _triggerQuickSync();
+                      case 'browser':
+                        Navigator.of(context).push(
+                          MaterialPageRoute<void>(
+                            builder: (_) => const InAppBrowserScreen(
+                              initialUrl: 'https://www.bing.com',
+                            ),
+                          ),
+                        );
+                      case 'sort':
+                        _showSortDialog();
+                      case 'tags':
+                        Navigator.of(context).push(
+                          MaterialPageRoute<void>(
+                            builder: (_) =>
+                                const VaultManageScreen(initialTabIndex: 1),
+                          ),
+                        );
+                      case 'history':
+                        _showGlobalPasswordHistory();
+                      case 'lock':
+                        WidgetsBinding.instance.addPostFrameCallback((_) {
+                          if (mounted) {
+                            ref.read(vaultSessionProvider.notifier).lock();
+                          }
+                        });
+                    }
+                  },
+                  itemBuilder: (_) => [
+                    PopupMenuItem(
+                      value: 'sync',
+                      child: ListTile(
+                        dense: true,
+                        contentPadding: EdgeInsets.zero,
+                        leading: const Icon(
+                          Icons.cloud_sync_outlined,
+                          size: 20,
+                        ),
+                        title: const Text('同步'),
+                        subtitle:
+                            themeState.syncConfig.formattedLastSyncAt != null
+                            ? Text(
+                                '最近：${themeState.syncConfig.formattedLastSyncAt}',
+                                style: theme.textTheme.labelSmall,
+                              )
+                            : null,
                       ),
                     ),
-                  );
-                case 'sort':
-                  _showSortDialog();
-                case 'tags':
-                  Navigator.of(context).push(
-                    MaterialPageRoute<void>(
-                      builder: (_) => const VaultManageScreen(initialTabIndex: 1),
+                    const PopupMenuItem(
+                      value: 'browser',
+                      child: ListTile(
+                        dense: true,
+                        contentPadding: EdgeInsets.zero,
+                        leading: Icon(Icons.public_rounded, size: 20),
+                        title: Text('内置浏览器'),
+                      ),
                     ),
-                  );
-                case 'history':
-                  _showGlobalPasswordHistory();
-                case 'lock':
-                  WidgetsBinding.instance.addPostFrameCallback((_) {
-                    if (mounted) {
-                      ref.read(vaultSessionProvider.notifier).lock();
-                    }
-                  });
-              }
-            },
-            itemBuilder: (_) => [
-              PopupMenuItem(
-                value: 'sync',
-                child: ListTile(
-                  dense: true,
-                  contentPadding: EdgeInsets.zero,
-                  leading: const Icon(Icons.cloud_sync_outlined, size: 20),
-                  title: const Text('同步'),
-                  subtitle: themeState.syncConfig.formattedLastSyncAt != null
-                      ? Text(
-                          '最近：${themeState.syncConfig.formattedLastSyncAt}',
-                          style: theme.textTheme.labelSmall,
-                        )
-                      : null,
+                    const PopupMenuItem(
+                      value: 'sort',
+                      child: ListTile(
+                        dense: true,
+                        contentPadding: EdgeInsets.zero,
+                        leading: Icon(Icons.sort_rounded, size: 20),
+                        title: Text('排序'),
+                      ),
+                    ),
+                    const PopupMenuItem(
+                      value: 'tags',
+                      child: ListTile(
+                        dense: true,
+                        contentPadding: EdgeInsets.zero,
+                        leading: Icon(Icons.folder_outlined, size: 20),
+                        title: Text('管理分类与标签'),
+                      ),
+                    ),
+                    const PopupMenuItem(
+                      value: 'history',
+                      child: ListTile(
+                        dense: true,
+                        contentPadding: EdgeInsets.zero,
+                        leading: Icon(Icons.history_rounded, size: 20),
+                        title: Text('密码历史记录'),
+                      ),
+                    ),
+                    const PopupMenuItem(
+                      value: 'lock',
+                      child: ListTile(
+                        dense: true,
+                        contentPadding: EdgeInsets.zero,
+                        leading: Icon(Icons.lock_rounded, size: 20),
+                        title: Text('锁定'),
+                      ),
+                    ),
+                  ],
                 ),
-              ),
-              const PopupMenuItem(
-                value: 'browser',
-                child: ListTile(
-                  dense: true,
-                  contentPadding: EdgeInsets.zero,
-                  leading: Icon(Icons.public_rounded, size: 20),
-                  title: Text('内置浏览器'),
-                ),
-              ),
-              const PopupMenuItem(
-                value: 'sort',
-                child: ListTile(
-                  dense: true,
-                  contentPadding: EdgeInsets.zero,
-                  leading: Icon(Icons.sort_rounded, size: 20),
-                  title: Text('排序'),
-                ),
-              ),
-              const PopupMenuItem(
-                value: 'tags',
-                child: ListTile(
-                  dense: true,
-                  contentPadding: EdgeInsets.zero,
-                  leading: Icon(Icons.folder_outlined, size: 20),
-                  title: Text('管理分类与标签'),
-                ),
-              ),
-              const PopupMenuItem(
-                value: 'history',
-                child: ListTile(
-                  dense: true,
-                  contentPadding: EdgeInsets.zero,
-                  leading: Icon(Icons.history_rounded, size: 20),
-                  title: Text('密码历史记录'),
-                ),
-              ),
-              const PopupMenuItem(
-                value: 'lock',
-                child: ListTile(
-                  dense: true,
-                  contentPadding: EdgeInsets.zero,
-                  leading: Icon(Icons.lock_rounded, size: 20),
-                  title: Text('锁定'),
-                ),
-              ),
-            ],
-          ),
-        ],
-      ),
+              ],
+            ),
       drawer: isThreePaneDesktop
           ? null
           : Drawer(child: buildCategorySidebar(isDrawer: true)),
@@ -1009,10 +1086,15 @@ class _VaultListScreenState extends ConsumerState<VaultListScreen> {
                   child: Row(
                     children: [
                       IconButton(
-                        tooltip: _categorySidebarCollapsed ? '展开分类侧栏' : '折叠分类侧栏',
+                        tooltip: categorySidebarCollapsed ? '展开分类侧栏' : '折叠分类侧栏',
                         visualDensity: VisualDensity.compact,
-                        icon: Icon(_categorySidebarCollapsed ? Icons.menu_open_rounded : Icons.menu_rounded, size: 20),
-                        onPressed: () => setState(() => _categorySidebarCollapsed = !_categorySidebarCollapsed),
+                        icon: Icon(
+                          categorySidebarCollapsed
+                              ? Icons.menu_open_rounded
+                              : Icons.menu_rounded,
+                          size: 20,
+                        ),
+                        onPressed: () => togglePanel('categories'),
                       ),
                       Expanded(
                         child: Row(
@@ -1034,7 +1116,8 @@ class _VaultListScreenState extends ConsumerState<VaultListScreen> {
                                 vertical: 2,
                               ),
                               decoration: BoxDecoration(
-                                color: theme.colorScheme.surfaceContainerHighest,
+                                color:
+                                    theme.colorScheme.surfaceContainerHighest,
                                 borderRadius: BorderRadius.circular(10),
                               ),
                               child: Text(
@@ -1047,6 +1130,12 @@ class _VaultListScreenState extends ConsumerState<VaultListScreen> {
                           ],
                         ),
                       ),
+                      IconButton(
+                        tooltip: detailSidebarCollapsed ? '展开详情侧栏' : '折叠详情侧栏',
+                        visualDensity: VisualDensity.compact,
+                        icon: const Icon(Icons.view_sidebar_outlined, size: 20),
+                        onPressed: () => togglePanel('details'),
+                      ),
                       if (_syncing)
                         const Padding(
                           padding: EdgeInsets.symmetric(horizontal: 6),
@@ -1058,8 +1147,8 @@ class _VaultListScreenState extends ConsumerState<VaultListScreen> {
                         )
                       else
                         IconButton(
-                          tooltip: themeState.syncConfig.formattedLastSyncAt !=
-                                  null
+                          tooltip:
+                              themeState.syncConfig.formattedLastSyncAt != null
                               ? '立即同步（最近同步：${themeState.syncConfig.formattedLastSyncAt}）'
                               : '立即同步',
                           visualDensity: VisualDensity.compact,
@@ -1161,179 +1250,250 @@ class _VaultListScreenState extends ConsumerState<VaultListScreen> {
                           ],
                         ),
                       )
-                    : ListView.separated(
-                        padding: const EdgeInsets.fromLTRB(16, 2, 16, 116),
-                        itemCount: filtered.length,
-                        separatorBuilder: (_, _) => const SizedBox(height: 10),
-                        itemBuilder: (context, index) {
-                          final item = filtered[index];
-                          final payload = item.payload;
-                          final subtitle = payload.username.isNotEmpty
-                              ? payload.username
-                              : (payload.tags.isNotEmpty ? payload.tags.join(' · ') : item.type.labelZh);
-                          final boundApp = _resolveItemApp(item);
-                          final isDesktopSelected =
-                              isWideSplit && _desktopSelectedItemId == item.id;
-                          final isRevealed = _revealedItemId == item.id;
-                          return _SwipeRevealDeleteTile(
-                            key: ValueKey(
-                              'vault-item-${item.id}-${isTrash ? 'trash' : 'active'}',
-                            ),
-                            isRevealed: isRevealed,
-                            actionLabel: isTrash ? '永久删除' : '删除',
-                            actionIcon: isTrash
-                                ? Icons.delete_forever_rounded
-                                : Icons.delete_outline_rounded,
-                            actionWidth: isTrash ? 108 : 88,
-                            onRevealChanged: (open) {
-                              if (open) {
-                                if (_revealedItemId != item.id) {
-                                  setState(() => _revealedItemId = item.id);
-                                }
-                              } else if (_revealedItemId == item.id) {
-                                setState(() => _revealedItemId = null);
-                              }
-                            },
-                            onDeletePressed: () =>
-                                _handleRevealDeleteTap(item, isTrash),
-                            child: Card(
-                            margin: EdgeInsets.zero,
-                            color: isDesktopSelected
-                                ? theme.colorScheme.primaryContainer
-                                    .withValues(alpha: 0.45)
-                                : null,
-                            shape: isDesktopSelected
-                                ? RoundedRectangleBorder(
-                                    borderRadius: BorderRadius.circular(20),
-                                    side: BorderSide(
-                                      color: theme.colorScheme.primary
-                                          .withValues(alpha: 0.7),
-                                      width: 1.4,
+                    : Row(
+                        children: [
+                          Expanded(
+                            child: ScrollablePositionedList.builder(
+                              itemScrollController: _itemScroll,
+                              padding: const EdgeInsets.fromLTRB(16, 2, 2, 116),
+                              itemCount: filtered.length,
+                              itemBuilder: (context, index) {
+                                final item = filtered[index];
+                                final payload = item.payload;
+                                final subtitle = payload.username.isNotEmpty
+                                    ? payload.username
+                                    : (payload.tags.isNotEmpty
+                                          ? payload.tags.join(' · ')
+                                          : item.type.labelZh);
+                                final boundApp = _resolveItemApp(item);
+                                final isDesktopSelected =
+                                    isWideSplit &&
+                                    _desktopSelectedItemId == item.id;
+                                final isRevealed = _revealedItemId == item.id;
+                                return Padding(
+                                  key: ValueKey(item.id),
+                                  padding: const EdgeInsets.only(bottom: 10),
+                                  child: _SwipeRevealDeleteTile(
+                                    key: ValueKey(
+                                      'vault-item-${item.id}-${isTrash ? 'trash' : 'active'}',
                                     ),
-                                  )
-                                : null,
-                            child: ListTile(
-                              contentPadding: const EdgeInsets.symmetric(
-                                horizontal: 12,
-                                vertical: 4,
-                              ),
-                              leading: (boundApp?.iconBytes != null &&
-                                      boundApp!.iconBytes!.isNotEmpty)
-                                  ? ClipRRect(
-                                      borderRadius: BorderRadius.circular(10),
-                                      child: Image.memory(
-                                        boundApp.iconBytes!,
-                                        width: 42,
-                                        height: 42,
-                                        fit: BoxFit.cover,
-                                        gaplessPlayback: true,
-                                      ),
-                                    )
-                                  : CircleAvatar(
-                                      backgroundColor: VaultCardStyle.parseHex(
-                                            item.payload.colorHex,
-                                          ) ??
-                                          theme.colorScheme.primaryContainer,
-                                      child: Icon(
-                                        VaultCardStyle.iconByName(
-                                              item.payload.iconName,
-                                            ) ??
-                                            item.type.icon,
-                                        color: item.payload.colorHex != null
-                                            ? Colors.white
-                                            : theme.colorScheme
-                                                .onPrimaryContainer,
-                                      ),
-                                    ),
-                              title: Text(
-                                item.payload.title.isEmpty
-                                    ? '未命名条目'
-                                    : item.payload.title,
-                                softWrap: true,
-                                maxLines: 3,
-                                style: const TextStyle(
-                                  fontWeight: FontWeight.w500,
-                                ),
-                              ),
-                              subtitle: Text(
-                                payload.passkeys.isEmpty ? subtitle : '通行密钥 · $subtitle',
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                              ),
-                              trailing: Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  if (item.payload.password.isNotEmpty && !isTrash)
-                                    IconButton(
-                                      tooltip: '复制密码',
-                                      visualDensity: VisualDensity.compact,
-                                      constraints: const BoxConstraints(
-                                        minWidth: 34,
-                                        minHeight: 34,
-                                      ),
-                                      icon: const Icon(Icons.copy_rounded, size: 19),
-                                      onPressed: () async {
-                                        final sec =
-                                            ref.read(androidSecurityProvider);
-                                        await sec.copySensitive(
-                                            item.payload.password);
-                                        if (context.mounted) {
-                                          ScaffoldMessenger.of(context)
-                                              .showSnackBar(
-                                            SnackBar(
-                                              content: Text(
-                                                  '密码 ${sec.copyFeedbackText}'),
-                                            ),
+                                    isRevealed: isRevealed,
+                                    actionLabel: isTrash ? '永久删除' : '删除',
+                                    actionIcon: isTrash
+                                        ? Icons.delete_forever_rounded
+                                        : Icons.delete_outline_rounded,
+                                    actionWidth: isTrash ? 108 : 88,
+                                    onRevealChanged: (open) {
+                                      if (open) {
+                                        if (_revealedItemId != item.id) {
+                                          setState(
+                                            () => _revealedItemId = item.id,
                                           );
                                         }
-                                      },
+                                      } else if (_revealedItemId == item.id) {
+                                        setState(() => _revealedItemId = null);
+                                      }
+                                    },
+                                    onDeletePressed: () =>
+                                        _handleRevealDeleteTap(item, isTrash),
+                                    child: Card(
+                                      margin: EdgeInsets.zero,
+                                      color: isDesktopSelected
+                                          ? theme.colorScheme.primaryContainer
+                                                .withValues(alpha: 0.45)
+                                          : null,
+                                      shape: isDesktopSelected
+                                          ? RoundedRectangleBorder(
+                                              borderRadius:
+                                                  BorderRadius.circular(20),
+                                              side: BorderSide(
+                                                color: theme.colorScheme.primary
+                                                    .withValues(alpha: 0.7),
+                                                width: 1.4,
+                                              ),
+                                            )
+                                          : null,
+                                      child: ListTile(
+                                        contentPadding:
+                                            const EdgeInsets.symmetric(
+                                              horizontal: 12,
+                                              vertical: 4,
+                                            ),
+                                        leading:
+                                            (boundApp?.iconBytes != null &&
+                                                boundApp!.iconBytes!.isNotEmpty)
+                                            ? ClipRRect(
+                                                borderRadius:
+                                                    BorderRadius.circular(10),
+                                                child: Image.memory(
+                                                  boundApp.iconBytes!,
+                                                  width: 42,
+                                                  height: 42,
+                                                  fit: BoxFit.cover,
+                                                  gaplessPlayback: true,
+                                                ),
+                                              )
+                                            : CircleAvatar(
+                                                backgroundColor:
+                                                    VaultCardStyle.parseHex(
+                                                      item.payload.colorHex,
+                                                    ) ??
+                                                    theme
+                                                        .colorScheme
+                                                        .primaryContainer,
+                                                child: Icon(
+                                                  VaultCardStyle.iconByName(
+                                                        item.payload.iconName,
+                                                      ) ??
+                                                      item.type.icon,
+                                                  color:
+                                                      item.payload.colorHex !=
+                                                          null
+                                                      ? Colors.white
+                                                      : theme
+                                                            .colorScheme
+                                                            .onPrimaryContainer,
+                                                ),
+                                              ),
+                                        title: Text(
+                                          item.payload.title.isEmpty
+                                              ? '未命名条目'
+                                              : item.payload.title,
+                                          softWrap: true,
+                                          maxLines: 3,
+                                          style: const TextStyle(
+                                            fontWeight: FontWeight.w500,
+                                          ),
+                                        ),
+                                        subtitle: Text(
+                                          payload.passkeys.isEmpty
+                                              ? subtitle
+                                              : '通行密钥 · $subtitle',
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                        ),
+                                        trailing: Row(
+                                          mainAxisSize: MainAxisSize.min,
+                                          children: [
+                                            if (item
+                                                    .payload
+                                                    .password
+                                                    .isNotEmpty &&
+                                                !isTrash)
+                                              IconButton(
+                                                tooltip: '复制密码',
+                                                visualDensity:
+                                                    VisualDensity.compact,
+                                                constraints:
+                                                    const BoxConstraints(
+                                                      minWidth: 34,
+                                                      minHeight: 34,
+                                                    ),
+                                                icon: const Icon(
+                                                  Icons.copy_rounded,
+                                                  size: 19,
+                                                ),
+                                                onPressed: () async {
+                                                  final sec = ref.read(
+                                                    androidSecurityProvider,
+                                                  );
+                                                  await sec.copySensitive(
+                                                    item.payload.password,
+                                                  );
+                                                  if (context.mounted) {
+                                                    ScaffoldMessenger.of(
+                                                      context,
+                                                    ).showSnackBar(
+                                                      SnackBar(
+                                                        content: Text(
+                                                          '密码 ${sec.copyFeedbackText}',
+                                                        ),
+                                                      ),
+                                                    );
+                                                  }
+                                                },
+                                              ),
+                                            IconButton(
+                                              tooltip: item.isFavorite
+                                                  ? '取消收藏'
+                                                  : '收藏',
+                                              visualDensity:
+                                                  VisualDensity.compact,
+                                              constraints: const BoxConstraints(
+                                                minWidth: 34,
+                                                minHeight: 34,
+                                              ),
+                                              icon: Icon(
+                                                item.isFavorite
+                                                    ? Icons.star_rounded
+                                                    : Icons
+                                                          .star_outline_rounded,
+                                                size: 19,
+                                                color: item.isFavorite
+                                                    ? Colors.amber.shade700
+                                                    : theme.colorScheme.outline,
+                                              ),
+                                              onPressed: () => ref
+                                                  .read(
+                                                    vaultSessionProvider
+                                                        .notifier,
+                                                  )
+                                                  .toggleFavorite(item.id),
+                                            ),
+                                          ],
+                                        ),
+                                        onTap: () {
+                                          if (_revealedItemId != null) {
+                                            setState(
+                                              () => _revealedItemId = null,
+                                            );
+                                            return;
+                                          }
+                                          final isSplit =
+                                              MediaQuery.of(context)
+                                                  .size
+                                                  .width >=
+                                              900;
+                                          if (isSplit &&
+                                              !detailSidebarCollapsed) {
+                                            setState(
+                                              () => _desktopSelectedItemId =
+                                                  item.id,
+                                            );
+                                          } else {
+                                            Navigator.of(context).push(
+                                              MaterialPageRoute<void>(
+                                                builder: (_) =>
+                                                    ItemDetailScreen(
+                                                      itemId: item.id,
+                                                    ),
+                                              ),
+                                            );
+                                          }
+                                        },
+                                      ),
                                     ),
-                                  IconButton(
-                                    tooltip: item.isFavorite ? '取消收藏' : '收藏',
-                                    visualDensity: VisualDensity.compact,
-                                    constraints: const BoxConstraints(
-                                      minWidth: 34,
-                                      minHeight: 34,
-                                    ),
-                                    icon: Icon(
-                                      item.isFavorite
-                                          ? Icons.star_rounded
-                                          : Icons.star_outline_rounded,
-                                      size: 19,
-                                      color: item.isFavorite
-                                          ? Colors.amber.shade700
-                                          : theme.colorScheme.outline,
-                                    ),
-                                    onPressed: () => ref
-                                        .read(vaultSessionProvider.notifier)
-                                        .toggleFavorite(item.id),
                                   ),
-                                ],
-                              ),
-                              onTap: () {
-                                if (_revealedItemId != null) {
-                                  setState(() => _revealedItemId = null);
-                                  return;
-                                }
-                                final isSplit =
-                                    MediaQuery.of(context).size.width >= 900;
-                                if (isSplit) {
-                                  setState(
-                                    () => _desktopSelectedItemId = item.id,
-                                  );
-                                } else {
-                                  Navigator.of(context).push(
-                                    MaterialPageRoute<void>(
-                                      builder: (_) =>
-                                          ItemDetailScreen(itemId: item.id),
-                                    ),
-                                  );
+                                );
+                              },
+                            ),
+                          ),
+                          Padding(
+                            padding: const EdgeInsets.only(
+                              right: 4,
+                              bottom: 68,
+                            ),
+                            child: _VaultLetterIndex(
+                              available: letterIndexes.keys.toSet(),
+                              onSelected: (letter) {
+                                final index = letterIndexes[letter];
+                                if (index != null && _itemScroll.isAttached) {
+                                  _itemScroll.jumpTo(index: index);
                                 }
                               },
                             ),
                           ),
-                        );
-                        },
+                        ],
                       ),
               ),
             ],
@@ -1344,123 +1504,141 @@ class _VaultListScreenState extends ConsumerState<VaultListScreen> {
               if (isWideSplit)
                 Row(
                   children: [
-                    if (isThreePaneDesktop && !_categorySidebarCollapsed) ...[
+                    if (isThreePaneDesktop && !categorySidebarCollapsed) ...[
                       SizedBox(
                         width: 224,
                         child: buildCategorySidebar(isDrawer: false),
                       ),
                       const VerticalDivider(width: 1, thickness: 0.6),
                     ],
-                    SizedBox(
-                      width: isThreePaneDesktop ? 344 : 380,
-                      child: listColumn,
-                    ),
-                    const VerticalDivider(width: 1, thickness: 0.6),
-                    Expanded(
-                      child: _desktopSelectedItemId != null &&
-                              filtered.any(
-                                (i) => i.id == _desktopSelectedItemId,
+                    if (detailSidebarCollapsed)
+                      Expanded(
+                        child: KeyedSubtree(
+                          key: _listColumnKey,
+                          child: listColumn,
+                        ),
+                      )
+                    else ...[
+                      SizedBox(
+                        width: isThreePaneDesktop ? 344 : 380,
+                        child: KeyedSubtree(
+                          key: _listColumnKey,
+                          child: listColumn,
+                        ),
+                      ),
+                      const VerticalDivider(width: 1, thickness: 0.6),
+                      Expanded(
+                        child:
+                            _desktopSelectedItemId != null &&
+                                filtered.any(
+                                  (i) => i.id == _desktopSelectedItemId,
+                                )
+                            ? ItemDetailScreen(
+                                key: ValueKey(_desktopSelectedItemId),
+                                itemId: _desktopSelectedItemId!,
                               )
-                          ? ItemDetailScreen(
-                              key: ValueKey(_desktopSelectedItemId),
-                              itemId: _desktopSelectedItemId!,
-                            )
-                          : Center(
-                              child: ConstrainedBox(
-                                constraints:
-                                    const BoxConstraints(maxWidth: 420),
-                                child: Padding(
-                                  padding: const EdgeInsets.all(32),
-                                  child: Column(
-                                    mainAxisSize: MainAxisSize.min,
-                                    children: [
-                                      ClipRRect(
-                                        borderRadius: BorderRadius.circular(22),
-                                        child: Image.asset(
-                                          'assets/icon/safecode_icon.png',
-                                          width: 68,
-                                          height: 68,
-                                          fit: BoxFit.cover,
-                                          errorBuilder: (_, _, _) => Icon(
-                                            Icons.shield_rounded,
-                                            size: 56,
-                                            color: theme.colorScheme.primary,
+                            : Center(
+                                child: ConstrainedBox(
+                                  constraints: const BoxConstraints(
+                                    maxWidth: 420,
+                                  ),
+                                  child: Padding(
+                                    padding: const EdgeInsets.all(32),
+                                    child: Column(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        ClipRRect(
+                                          borderRadius: BorderRadius.circular(
+                                            22,
+                                          ),
+                                          child: Image.asset(
+                                            'assets/icon/safecode_icon.png',
+                                            width: 68,
+                                            height: 68,
+                                            fit: BoxFit.cover,
+                                            errorBuilder: (_, _, _) => Icon(
+                                              Icons.shield_rounded,
+                                              size: 56,
+                                              color: theme.colorScheme.primary,
+                                            ),
                                           ),
                                         ),
-                                      ),
-                                      const SizedBox(height: 18),
-                                      Text(
-                                        '选择一个条目查看详情',
-                                        style: theme.textTheme.titleMedium
-                                            ?.copyWith(
-                                          fontWeight: FontWeight.w700,
+                                        const SizedBox(height: 18),
+                                        Text(
+                                          '选择一个条目查看详情',
+                                          style: theme.textTheme.titleMedium
+                                              ?.copyWith(
+                                                fontWeight: FontWeight.w700,
+                                              ),
                                         ),
-                                      ),
-                                      const SizedBox(height: 22),
-                                      Row(
-                                        children: [
-                                          Expanded(
-                                            child: _DesktopStatChip(
-                                              label: '全部条目',
-                                              value: '${active.length}',
-                                              icon: Icons.lock_outline_rounded,
+                                        const SizedBox(height: 22),
+                                        Row(
+                                          children: [
+                                            Expanded(
+                                              child: _DesktopStatChip(
+                                                label: '全部条目',
+                                                value: '${active.length}',
+                                                icon:
+                                                    Icons.lock_outline_rounded,
+                                              ),
                                             ),
-                                          ),
-                                          const SizedBox(width: 10),
-                                          Expanded(
-                                            child: _DesktopStatChip(
-                                              label: '已收藏',
-                                              value: '$favCount',
-                                              icon: Icons.star_outline_rounded,
+                                            const SizedBox(width: 10),
+                                            Expanded(
+                                              child: _DesktopStatChip(
+                                                label: '已收藏',
+                                                value: '$favCount',
+                                                icon:
+                                                    Icons.star_outline_rounded,
+                                              ),
                                             ),
-                                          ),
-                                          const SizedBox(width: 10),
-                                          Expanded(
-                                            child: _DesktopStatChip(
-                                              label: '弱密码',
-                                              value: '${weakIds.length}',
-                                              icon: Icons.shield_outlined,
-                                              highlightError:
-                                                  weakIds.isNotEmpty,
+                                            const SizedBox(width: 10),
+                                            Expanded(
+                                              child: _DesktopStatChip(
+                                                label: '弱密码',
+                                                value: '${weakIds.length}',
+                                                icon: Icons.shield_outlined,
+                                                highlightError:
+                                                    weakIds.isNotEmpty,
+                                              ),
                                             ),
-                                          ),
-                                        ],
-                                      ),
-                                      const SizedBox(height: 20),
-                                      Wrap(
-                                        spacing: 10,
-                                        runSpacing: 10,
-                                        alignment: WrapAlignment.center,
-                                        children: [
-                                          FilledButton.icon(
-                                            onPressed:
-                                                _openTemplatePickerDialog,
-                                            icon: const Icon(
-                                              Icons.add_rounded,
-                                              size: 18,
+                                          ],
+                                        ),
+                                        const SizedBox(height: 20),
+                                        Wrap(
+                                          spacing: 10,
+                                          runSpacing: 10,
+                                          alignment: WrapAlignment.center,
+                                          children: [
+                                            FilledButton.icon(
+                                              onPressed:
+                                                  _openTemplatePickerDialog,
+                                              icon: const Icon(
+                                                Icons.add_rounded,
+                                                size: 18,
+                                              ),
+                                              label: const Text('新建项目'),
                                             ),
-                                            label: const Text('新建项目'),
-                                          ),
-                                          OutlinedButton.icon(
-                                            onPressed: _openQuickNote,
-                                            icon: const Icon(
-                                              Icons.note_add_outlined,
-                                              size: 18,
+                                            OutlinedButton.icon(
+                                              onPressed: _openQuickNote,
+                                              icon: const Icon(
+                                                Icons.note_add_outlined,
+                                                size: 18,
+                                              ),
+                                              label: const Text('快速笔记'),
                                             ),
-                                            label: const Text('快速笔记'),
-                                          ),
-                                        ],
-                                      ),
-                                    ],
+                                          ],
+                                        ),
+                                      ],
+                                    ),
                                   ),
                                 ),
                               ),
-                            ),
-                    ),
+                      ),
+                    ],
                   ],
                 )
               else
-                listColumn,
+                KeyedSubtree(key: _listColumnKey, child: listColumn),
               if (_speedDialOpen)
                 Positioned.fill(
                   child: GestureDetector(
@@ -1514,6 +1692,73 @@ class _VaultListScreenState extends ConsumerState<VaultListScreen> {
   }
 }
 
+class _VaultLetterIndex extends StatelessWidget {
+  const _VaultLetterIndex({required this.available, required this.onSelected});
+
+  static final _letters = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ#'.split('');
+  final Set<String> available;
+  final ValueChanged<String> onSelected;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final height = (constraints.maxHeight / _letters.length).clamp(
+          0.0,
+          17.0,
+        );
+        if (height < 5) return const SizedBox.shrink();
+        void jump(DragUpdateDetails details) {
+          final index = (details.localPosition.dy / height).floor();
+          if (index >= 0 && index < _letters.length)
+            onSelected(_letters[index]);
+        }
+
+        return GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onVerticalDragUpdate: jump,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              for (final letter in _letters)
+                Semantics(
+                  button: true,
+                  enabled: available.contains(letter),
+                  label: letter == '#' ? '其他首字符' : '定位到 $letter',
+                  child: InkWell(
+                    onTap: available.contains(letter)
+                        ? () => onSelected(letter)
+                        : null,
+                    child: SizedBox(
+                      width: 24,
+                      height: height,
+                      child: Center(
+                        child: ExcludeSemantics(
+                          child: Text(
+                            letter,
+                            style: TextStyle(
+                              fontSize: height <= 11 ? height : 11,
+                              color: available.contains(letter)
+                                  ? colors.primary
+                                  : colors.outline.withValues(alpha: 0.5),
+                              fontWeight: FontWeight.w600,
+                              height: 1,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+}
+
 class _DrawerSectionHeader extends StatelessWidget {
   const _DrawerSectionHeader(
     this.title, {
@@ -1545,14 +1790,21 @@ class _DrawerSectionHeader extends StatelessWidget {
                     Expanded(
                       child: Text(
                         title,
-                        style: Theme.of(context).textTheme.labelMedium?.copyWith(
-                          fontWeight: FontWeight.bold,
-                          color: color ?? Theme.of(context).colorScheme.onSurfaceVariant,
-                        ),
+                        style: Theme.of(context).textTheme.labelMedium
+                            ?.copyWith(
+                              fontWeight: FontWeight.bold,
+                              color:
+                                  color ??
+                                  Theme.of(context)
+                                      .colorScheme
+                                      .onSurfaceVariant,
+                            ),
                       ),
                     ),
                     Icon(
-                      collapsed ? Icons.expand_more_rounded : Icons.expand_less_rounded,
+                      collapsed
+                          ? Icons.expand_more_rounded
+                          : Icons.expand_less_rounded,
                       size: 18,
                       semanticLabel: collapsed ? '展开$title' : '折叠$title',
                     ),
@@ -1684,8 +1936,9 @@ class _DesktopStatChip extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final accent =
-        highlightError ? theme.colorScheme.error : theme.colorScheme.primary;
+    final accent = highlightError
+        ? theme.colorScheme.error
+        : theme.colorScheme.primary;
     return Card(
       margin: EdgeInsets.zero,
       child: Padding(
@@ -1774,14 +2027,17 @@ class _SwipeRevealDeleteTileState extends State<_SwipeRevealDeleteTile>
 
   void _handleDragUpdate(DragUpdateDetails details) {
     final delta = details.primaryDelta ?? 0;
-    final next = (_controller.value - delta / widget.actionWidth).clamp(0.0, 1.0);
+    final next = (_controller.value - delta / widget.actionWidth).clamp(
+      0.0,
+      1.0,
+    );
     _controller.value = next;
   }
 
   void _handleDragEnd(DragEndDetails details) {
     final velocity = details.primaryVelocity ?? 0;
-    final shouldOpen = velocity < -240 ||
-        (velocity <= 240 && _controller.value >= 0.4);
+    final shouldOpen =
+        velocity < -240 || (velocity <= 240 && _controller.value >= 0.4);
     if (shouldOpen) {
       _controller.animateTo(1.0, curve: Curves.easeOutCubic);
       if (!widget.isRevealed) {
@@ -1847,10 +2103,7 @@ class _SwipeRevealDeleteTileState extends State<_SwipeRevealDeleteTile>
                       ),
                     ),
                   ),
-                Transform.translate(
-                  offset: Offset(-revealPx, 0),
-                  child: child,
-                ),
+                Transform.translate(offset: Offset(-revealPx, 0), child: child),
               ],
             );
           },
