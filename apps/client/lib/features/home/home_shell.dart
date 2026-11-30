@@ -6,6 +6,7 @@ import '../../core/autotype/auto_type_service.dart';
 import '../../core/l10n/app_strings.dart';
 import '../../core/state/vault_providers.dart';
 import '../../core/theme/liquid_glass.dart';
+import '../../core/update/update_service.dart';
 import '../../core/vault/vault_models.dart';
 import '../autofill/autofill_picker_screen.dart';
 import '../generator/generator_screen.dart';
@@ -14,6 +15,8 @@ import '../security/security_center_screen.dart';
 import '../settings/settings_screen.dart';
 import '../sync/sync_devices_screen.dart';
 import '../vault/vault_list_screen.dart';
+
+final _startupUpdateChecked = StateProvider<bool>((ref) => false);
 
 class HomeShell extends ConsumerStatefulWidget {
   const HomeShell({super.key});
@@ -38,6 +41,7 @@ class _HomeShellState extends ConsumerState<HomeShell>
       _maybeShowRecoveryKeyDialog();
       _maybeRemindAboutPassword();
       _checkPendingAutofill();
+      _checkStartupUpdate();
     });
     if (VaultSessionNotifier.isWindows) {
       AutoTypeService.channel.setMethodCallHandler((call) async {
@@ -53,6 +57,40 @@ class _HomeShellState extends ConsumerState<HomeShell>
         }
       });
     }
+  }
+
+  Future<void> _checkStartupUpdate() async {
+    await ref.read(appThemeProvider.notifier).settingsLoaded;
+    if (!mounted ||
+        !ref.read(appThemeProvider).autoCheckUpdates ||
+        ref.read(_startupUpdateChecked)) {
+      return;
+    }
+    ref.read(_startupUpdateChecked.notifier).state = true;
+    UpdateCheckResult result;
+    try {
+      result = await UpdateService().checkForUpdate();
+    } catch (_) {
+      return;
+    }
+    if (!mounted ||
+        !result.hasUpdate ||
+        !ref.read(appThemeProvider).autoCheckUpdates) {
+      return;
+    }
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text('发现新版本 v${result.latestVersion}'),
+        action: SnackBarAction(
+          label: '查看更新',
+          onPressed: () {
+            if (mounted) {
+              const SettingsScreen().showUpdateResult(context, ref, result);
+            }
+          },
+        ),
+      ),
+    );
   }
 
   Future<void> _maybeRemindAboutPassword() async {

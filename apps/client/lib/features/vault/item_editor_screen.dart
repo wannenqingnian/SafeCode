@@ -19,10 +19,12 @@ class _EditableField {
     required this.id,
     required this.label,
     required this.fieldType,
+    this.layoutKey,
     String initialValue = '',
   }) : controller = TextEditingController(text: initialValue);
 
   final String id;
+  final String? layoutKey;
   final String label;
   final String fieldType;
   final TextEditingController controller;
@@ -122,68 +124,14 @@ class _ItemEditorScreenState extends ConsumerState<ItemEditorScreen> {
   }
 
   void _hydrateFieldsFromPayload(VaultItemPayload p) {
-    if (p.username.isNotEmpty) {
+    for (final entry in p.displayFields) {
+      final field = entry.field;
       _fields.add(_EditableField(
-        id: _uuid.v4(),
-        label: '账号',
-        fieldType: 'login',
-        initialValue: p.username,
-      ));
-    }
-    if (p.password.isNotEmpty) {
-      _fields.add(_EditableField(
-        id: _uuid.v4(),
-        label: '密码',
-        fieldType: 'password',
-        initialValue: p.password,
-      ));
-    }
-    for (final url in p.urls) {
-      _fields.add(_EditableField(
-        id: _uuid.v4(),
-        label: '网址',
-        fieldType: 'url',
-        initialValue: url,
-      ));
-    }
-    if (p.email.isNotEmpty) {
-      _fields.add(_EditableField(
-        id: _uuid.v4(),
-        label: '电子邮件',
-        fieldType: 'email',
-        initialValue: p.email,
-      ));
-    }
-    if (p.phone.isNotEmpty) {
-      _fields.add(_EditableField(
-        id: _uuid.v4(),
-        label: '电话',
-        fieldType: 'phone',
-        initialValue: p.phone,
-      ));
-    }
-    if (p.totpUri.isNotEmpty) {
-      _fields.add(_EditableField(
-        id: _uuid.v4(),
-        label: '动态口令 (2FA)',
-        fieldType: 'totp',
-        initialValue: p.totpUri,
-      ));
-    }
-    for (final entry in p.extraFields.entries) {
-      _fields.add(_EditableField(
-        id: _uuid.v4(),
-        label: entry.key,
-        fieldType: 'text',
-        initialValue: entry.value,
-      ));
-    }
-    for (final cf in p.customFields) {
-      _fields.add(_EditableField(
-        id: cf.id.isEmpty ? _uuid.v4() : cf.id,
-        label: cf.label,
-        fieldType: cf.fieldType,
-        initialValue: cf.value,
+        id: field.id.isEmpty ? _uuid.v4() : field.id,
+        layoutKey: entry.key,
+        label: field.label,
+        fieldType: field.fieldType,
+        initialValue: field.value,
       ));
     }
   }
@@ -203,16 +151,100 @@ class _ItemEditorScreenState extends ConsumerState<ItemEditorScreen> {
     if (mounted) setState(() {});
   }
 
+  static const _customField = FieldTypeSpec(
+    id: 'text', labelZh: '自定义', icon: Icons.edit_outlined,
+  );
+
   Future<void> _appendFieldOfType(FieldTypeSpec spec) async {
+    var label = spec.labelZh;
+    if (identical(spec, _customField)) {
+      var name = '';
+      final customName = await showDialog<String>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('自定义项目'),
+          content: TextField(
+            autofocus: true,
+            decoration: const InputDecoration(labelText: '项目名称'),
+            onChanged: (value) => name = value.trim(),
+            onSubmitted: (_) {
+              if (name.isNotEmpty) Navigator.of(ctx).pop(name);
+            },
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(),
+              child: const Text('取消'),
+            ),
+            FilledButton(
+              onPressed: () {
+                if (name.isNotEmpty) Navigator.of(ctx).pop(name);
+              },
+              child: const Text('添加'),
+            ),
+          ],
+        ),
+      );
+      if (!mounted || customName == null) return;
+      label = customName;
+    }
     final newField = _EditableField(
       id: _uuid.v4(),
-      label: spec.labelZh,
+      label: label,
       fieldType: spec.id,
     );
     setState(() => _fields.add(newField));
     // 若添加的是「应用程序」字段，立即弹出手机已安装应用选择器
     if (spec.id == 'app') {
       await _openInstalledAppPicker(newField);
+    }
+  }
+
+  Future<void> _reorderFields() async {
+    final ordered = _fields.toList();
+    final saved = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialogState) => AlertDialog(
+          title: const Text('排序项目'),
+          content: SizedBox(
+            width: 340,
+            height: 360,
+            child: ReorderableListView(
+              buildDefaultDragHandles: false,
+              onReorder: (from, to) => setDialogState(() {
+                ordered.insert(to > from ? to - 1 : to, ordered.removeAt(from));
+              }),
+              children: [
+                for (final (index, field) in ordered.indexed)
+                  ListTile(
+                    key: ObjectKey(field),
+                    title: Text(field.label),
+                    trailing: ReorderableDragStartListener(
+                      index: index,
+                      child: const Icon(Icons.drag_handle_rounded),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(false),
+              child: const Text('取消'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.of(ctx).pop(true),
+              child: const Text('确定'),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (mounted && saved == true) {
+      setState(() => _fields
+        ..clear()
+        ..addAll(ordered));
     }
   }
 
@@ -947,25 +979,44 @@ class _ItemEditorScreenState extends ConsumerState<ItemEditorScreen> {
     String totpUri = '';
     final urls = <String>[];
     final customFields = <CustomField>[];
+    final fieldLayout = <({String key, String label})>[];
+
+    final primaryFields = {
+      for (final f in _fields)
+        if (f.layoutKey == f.fieldType && f.controller.text.trim().isNotEmpty)
+          f.fieldType: f,
+    };
+    bool isPrimary(_EditableField field, String type, String currentValue) =>
+        field.fieldType == type &&
+        currentValue.isEmpty &&
+        (primaryFields[type] == null || identical(primaryFields[type], field));
 
     for (final f in _fields) {
       final val = f.controller.text.trim();
       if (val.isEmpty) continue;
       final spec = FieldTypeSpec.byId(f.fieldType);
 
-      if (f.fieldType == 'login' && username.isEmpty) {
+      final String key;
+      if (isPrimary(f, 'login', username)) {
+        key = 'login';
         username = val;
-      } else if (f.fieldType == 'password' && password.isEmpty) {
+      } else if (isPrimary(f, 'password', password)) {
+        key = 'password';
         password = f.controller.text;
       } else if (f.fieldType == 'url') {
+        key = 'url:${urls.length}';
         urls.add(val);
-      } else if (f.fieldType == 'email' && email.isEmpty) {
+      } else if (isPrimary(f, 'email', email)) {
+        key = 'email';
         email = val;
-      } else if (f.fieldType == 'phone' && phone.isEmpty) {
+      } else if (isPrimary(f, 'phone', phone)) {
+        key = 'phone';
         phone = val;
-      } else if (f.fieldType == 'totp' && totpUri.isEmpty) {
+      } else if (isPrimary(f, 'totp', totpUri)) {
+        key = 'totp';
         totpUri = val;
       } else {
+        key = 'custom:${customFields.length}';
         customFields.add(CustomField(
           id: f.id,
           label: f.label,
@@ -974,6 +1025,7 @@ class _ItemEditorScreenState extends ConsumerState<ItemEditorScreen> {
           fieldType: f.fieldType,
         ));
       }
+      fieldLayout.add((key: key, label: f.label));
     }
 
     final payload = VaultItemPayload(
@@ -987,6 +1039,7 @@ class _ItemEditorScreenState extends ConsumerState<ItemEditorScreen> {
       tags: List<String>.from(_tags),
       notes: _notesController.text,
       customFields: customFields,
+      fieldLayout: fieldLayout,
       passwordHistory: widget.existingItem?.payload.passwordHistory ?? const [],
       attachments: widget.existingItem?.payload.attachments ?? const [],
       passkeys: widget.existingItem?.payload.passkeys ?? const [],
@@ -1142,17 +1195,29 @@ class _ItemEditorScreenState extends ConsumerState<ItemEditorScreen> {
           ],
           const SizedBox(height: 16),
 
+          if (_fields.length > 1)
+            Align(
+              alignment: Alignment.centerRight,
+              child: TextButton.icon(
+                onPressed: _reorderFields,
+                icon: const Icon(Icons.sort_rounded),
+                label: const Text('排序项目'),
+              ),
+            ),
           // 动态下划线字段列表
           for (var i = 0; i < _fields.length; i++) ...[
-            _buildDynamicFieldRow(_fields[i], i, generator, theme),
+            KeyedSubtree(
+              key: ObjectKey(_fields[i]),
+              child: _buildDynamicFieldRow(_fields[i], i, generator, theme),
+            ),
             const SizedBox(height: 14),
           ],
 
-          // 居中按钮：添加其它条目（13 种字段类型，点选即刻插入）
+          // 居中按钮：添加其它条目
           Center(
             child: PopupMenuButton<FieldTypeSpec>(
               onSelected: _appendFieldOfType,
-              itemBuilder: (ctx) => FieldTypeSpec.all
+              itemBuilder: (ctx) => [...FieldTypeSpec.all, _customField]
                   .map(
                     (spec) => PopupMenuItem<FieldTypeSpec>(
                       value: spec,

@@ -876,6 +876,13 @@ class SettingsScreen extends ConsumerWidget {
             collapsible: true,
             title: '关于与更新',
             children: [
+              SwitchListTile(
+                secondary: const Icon(Icons.update_rounded),
+                title: const Text('自动检查更新'),
+                subtitle: const Text('启动后首次解锁时检查，有新版本时提醒'),
+                value: themeState.autoCheckUpdates,
+                onChanged: themeNotifier.setAutoCheckUpdates,
+              ),
               ListTile(
                 leading: const Icon(Icons.system_update_alt_rounded),
                 title: Text(
@@ -924,6 +931,15 @@ class SettingsScreen extends ConsumerWidget {
                   applicationName: 'SafeCode',
                   applicationVersion: 'v${UpdateService.currentVersion}',
                   children: [
+                    ListTile(
+                      contentPadding: EdgeInsets.zero,
+                      title: const Text('项目地址'),
+                      subtitle: const Text(UpdateService.projectUrl),
+                      trailing: const Icon(Icons.open_in_new_rounded, size: 18),
+                      onTap: () => _openExternalUrl(
+                        context, ref, UpdateService.projectUrl,
+                      ),
+                    ),
                     for (final (name, role, url) in const [
                       ('KeePassDX', '参考登录字段识别和建议展示', 'https://github.com/Kunzisoft/KeePassDX'),
                       ('Bitwarden Android', '参考表单分组和键盘内建议', 'https://github.com/bitwarden/android'),
@@ -1165,7 +1181,7 @@ class SettingsScreen extends ConsumerWidget {
     await Clipboard.setData(ClipboardData(text: url));
     if (context.mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('未能唤起系统浏览器，已复制下载链接')),
+        const SnackBar(content: Text('未能唤起系统浏览器，已复制链接')),
       );
     }
   }
@@ -1549,7 +1565,14 @@ class SettingsScreen extends ConsumerWidget {
       return;
     }
 
-    final r = result;
+    await showUpdateResult(context, ref, result);
+  }
+
+  Future<void> showUpdateResult(
+    BuildContext context,
+    WidgetRef ref,
+    UpdateCheckResult r,
+  ) async {
     final downloadUrl = r.recommendedAsset?.downloadUrl ?? r.releaseUrl;
     await showDialog<void>(
       context: context,

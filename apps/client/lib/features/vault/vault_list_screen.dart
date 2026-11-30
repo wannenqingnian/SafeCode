@@ -1462,12 +1462,7 @@ class _VaultListScreenState extends ConsumerState<VaultListScreen> {
                                             );
                                           } else {
                                             Navigator.of(context).push(
-                                              MaterialPageRoute<void>(
-                                                builder: (_) =>
-                                                    ItemDetailScreen(
-                                                      itemId: item.id,
-                                                    ),
-                                              ),
+                                              ItemDetailScreen.route(item.id),
                                             );
                                           }
                                         },

@@ -6,6 +6,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../core/crypto/totp_engine.dart';
 import '../../core/security/android_security_service.dart';
 import '../../core/state/vault_providers.dart';
+import '../../core/theme/liquid_glass.dart';
 import '../../core/vault/vault_models.dart';
 import '../browser/in_app_browser_screen.dart';
 import 'item_editor_screen.dart';
@@ -14,6 +15,23 @@ class ItemDetailScreen extends ConsumerStatefulWidget {
   const ItemDetailScreen({super.key, required this.itemId});
 
   final String itemId;
+
+  static Route<void> route(String itemId) => MaterialPageRoute<void>(
+    allowSnapshotting: false,
+    builder: (_) => Consumer(
+      builder: (context, ref, child) {
+        final (enabled, seedColor) = ref.watch(
+          appThemeProvider.select((state) => (state.liquidGlass, state.seedColor)),
+        );
+        return LiquidGlassBackdrop(
+          enabled: enabled,
+          seedColor: seedColor,
+          child: child!,
+        );
+      },
+      child: ItemDetailScreen(itemId: itemId),
+    ),
+  );
 
   @override
   ConsumerState<ItemDetailScreen> createState() => _ItemDetailScreenState();
@@ -91,8 +109,10 @@ class _ItemDetailScreenState extends ConsumerState<ItemDetailScreen> {
 
   @override
   Widget build(BuildContext context) {
-    ref.watch(vaultSessionProvider);
-    final item = ref.watch(vaultRepositoryProvider).getItemById(widget.itemId);
+    final repo = ref.watch(vaultRepositoryProvider);
+    final item = ref.watch(
+      vaultSessionProvider.select((_) => repo.getItemById(widget.itemId)),
+    );
     if (item == null) {
       return Scaffold(
         appBar: AppBar(title: const Text('条目详情')),
@@ -211,167 +231,137 @@ class _ItemDetailScreenState extends ConsumerState<ItemDetailScreen> {
                 ),
               ),
             ),
-          if (payload.username.isNotEmpty) ...[
+          for (final (:key, :field) in payload.displayFields) ...[
             const SizedBox(height: 8),
-            _FieldCard(
-              label: '用户名',
-              value: payload.username,
-              onCopy: () => _copySensitive('用户名', payload.username),
-            ),
-          ],
-          if (payload.password.isNotEmpty) ...[
-            const SizedBox(height: 8),
-            Card(
-              clipBehavior: Clip.antiAlias,
-              child: ListTile(
-                onTap: () => _copySensitive('密码', payload.password),
-                title: const Text('密码', style: TextStyle(fontSize: 12)),
-                subtitle: Padding(
-                  padding: const EdgeInsets.only(top: 4),
-                  child: _showPassword
-                      ? _ColoredPasswordText(password: payload.password)
-                      : const Text(
-                          '••••••••••••••••',
-                          style: TextStyle(
-                            fontFamily: 'monospace',
-                            fontSize: 16,
-                            fontWeight: FontWeight.w600,
+            if (key == 'password')
+              Card(
+                clipBehavior: Clip.antiAlias,
+                child: ListTile(
+                  onTap: () => _copySensitive(field.label, field.value),
+                  title: Text(field.label, style: const TextStyle(fontSize: 12)),
+                  subtitle: Padding(
+                    padding: const EdgeInsets.only(top: 4),
+                    child: _showPassword
+                        ? _ColoredPasswordText(password: field.value)
+                        : const Text(
+                            '••••••••••••••••',
+                            style: TextStyle(
+                              fontFamily: 'monospace',
+                              fontSize: 16,
+                              fontWeight: FontWeight.w600,
+                            ),
                           ),
-                        ),
-                ),
-                trailing: IconButton(
-                  tooltip: _showPassword ? '隐藏密码' : '显示密码',
-                  icon: Icon(
-                    _showPassword
-                        ? Icons.visibility_off_rounded
-                        : Icons.visibility_rounded,
                   ),
-                  onPressed: () =>
-                      setState(() => _showPassword = !_showPassword),
-                ),
-              ),
-            ),
-          ],
-          if (_totpCode != null) ...[
-            const SizedBox(height: 8),
-            Card(
-              clipBehavior: Clip.antiAlias,
-              elevation: 0,
-              color: theme.colorScheme.secondaryContainer.withValues(alpha: 0.4),
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(14),
-                side: BorderSide(color: theme.colorScheme.outlineVariant),
-              ),
-              child: ListTile(
-                onTap: () => _copySensitive('验证码', _totpCode!),
-                leading: SizedBox(
-                  width: 32,
-                  height: 32,
-                  child: Stack(
-                    alignment: Alignment.center,
-                    children: [
-                      CircularProgressIndicator(
-                        value: _totpRemaining / 30.0,
-                        strokeWidth: 3,
-                      ),
-                      Text(
-                        '$_totpRemaining',
-                        style: const TextStyle(fontSize: 11),
-                      ),
-                    ],
+                  trailing: IconButton(
+                    tooltip: _showPassword ? '隐藏密码' : '显示密码',
+                    icon: Icon(
+                      _showPassword
+                          ? Icons.visibility_off_rounded
+                          : Icons.visibility_rounded,
+                    ),
+                    onPressed: () =>
+                        setState(() => _showPassword = !_showPassword),
                   ),
                 ),
-                title: const Text('两步验证 (2FA / TOTP)', style: TextStyle(fontSize: 12)),
-                subtitle: Text(
-                  _totpCode!,
-                  style: const TextStyle(
-                    fontFamily: 'monospace',
-                    fontSize: 22,
-                    letterSpacing: 3,
-                    fontWeight: FontWeight.bold,
+              )
+            else if (key == 'totp')
+              if (_totpCode != null)
+                Card(
+                  clipBehavior: Clip.antiAlias,
+                  elevation: 0,
+                  color: theme.colorScheme.secondaryContainer.withValues(alpha: 0.4),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(14),
+                    side: BorderSide(color: theme.colorScheme.outlineVariant),
                   ),
-                ),
-              ),
-            ),
-          ],
-          if (payload.urls.isNotEmpty) ...[
-            const SizedBox(height: 8),
-            Card(
-              clipBehavior: Clip.antiAlias,
-              child: ListTile(
-                onTap: () => _copySensitive('网址', payload.urls.first),
-                title: const Text('网站网址', style: TextStyle(fontSize: 12)),
-                subtitle: Text(
-                  payload.urls.join('\n'),
-                  style: const TextStyle(fontSize: 15),
-                ),
-                trailing: IconButton(
-                  tooltip: '打开网页',
-                  icon: const Icon(Icons.open_in_browser_rounded),
-                  onPressed: () {
-                    final targetUrl = payload.urls.first;
-                    if (ref.read(appThemeProvider).useBuiltInBrowser) {
-                      Navigator.of(context).push(
-                        MaterialPageRoute<void>(
-                          builder: (_) => InAppBrowserScreen(
-                            initialUrl: targetUrl,
-                            linkedItem: item,
+                  child: ListTile(
+                    onTap: () => _copySensitive(field.label, _totpCode!),
+                    leading: SizedBox(
+                      width: 32,
+                      height: 32,
+                      child: Stack(
+                        alignment: Alignment.center,
+                        children: [
+                          CircularProgressIndicator(
+                            value: _totpRemaining / 30.0,
+                            strokeWidth: 3,
                           ),
-                        ),
-                      );
-                    } else {
-                      ref
-                          .read(androidSecurityProvider)
-                          .openExternalUrl(targetUrl);
-                    }
-                  },
+                          Text(
+                            '$_totpRemaining',
+                            style: const TextStyle(fontSize: 11),
+                          ),
+                        ],
+                      ),
+                    ),
+                    title: Text(field.label, style: const TextStyle(fontSize: 12)),
+                    subtitle: Text(
+                      _totpCode!,
+                      style: const TextStyle(
+                        fontFamily: 'monospace',
+                        fontSize: 22,
+                        letterSpacing: 3,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                  ),
+                )
+              else
+                ListTile(
+                  title: Text(field.label),
+                  subtitle: const Text('无法生成验证码'),
+                )
+            else if (key.startsWith('url:'))
+              Card(
+                clipBehavior: Clip.antiAlias,
+                child: ListTile(
+                  onTap: () => _copySensitive(field.label, field.value),
+                  title: Text(field.label, style: const TextStyle(fontSize: 12)),
+                  subtitle: Text(
+                    field.value,
+                    style: const TextStyle(fontSize: 15),
+                  ),
+                  trailing: IconButton(
+                    tooltip: '打开网页',
+                    icon: const Icon(Icons.open_in_browser_rounded),
+                    onPressed: () {
+                      final targetUrl = field.value;
+                      if (ref.read(appThemeProvider).useBuiltInBrowser) {
+                        Navigator.of(context).push(
+                          MaterialPageRoute<void>(
+                            builder: (_) => InAppBrowserScreen(
+                              initialUrl: targetUrl,
+                              linkedItem: item,
+                            ),
+                          ),
+                        );
+                      } else {
+                        ref
+                            .read(androidSecurityProvider)
+                            .openExternalUrl(targetUrl);
+                      }
+                    },
+                  ),
                 ),
-              ),
-            ),
-          ],
-          if (payload.email.isNotEmpty) ...[
-            const SizedBox(height: 8),
-            _FieldCard(
-              label: '邮箱',
-              value: payload.email,
-              onCopy: () => _copySensitive('邮箱', payload.email),
-            ),
-          ],
-          if (payload.phone.isNotEmpty) ...[
-            const SizedBox(height: 8),
-            _FieldCard(
-              label: '手机号码',
-              value: payload.phone,
-              onCopy: () => _copySensitive('手机号', payload.phone),
-            ),
-          ],
-          for (final entry in payload.extraFields.entries) ...[
-            const SizedBox(height: 8),
-            _FieldCard(
-              label: entry.key,
-              value: entry.value,
-              onCopy: () => _copySensitive(entry.key, entry.value),
-            ),
-          ],
-          for (final cf in payload.customFields) ...[
-            const SizedBox(height: 8),
-            if (cf.fieldType == 'app')
+              )
+            else if (field.fieldType == 'app')
               _AppFieldCard(
-                label: cf.label,
-                rawValue: cf.value,
-                appInfo: ref.read(androidSecurityProvider).findCachedApp(cf.value),
-                onCopy: () => _copySensitive(
-                  cf.label,
-                  InstalledAppInfo.extractPackageName(cf.value).isNotEmpty
-                      ? InstalledAppInfo.extractPackageName(cf.value)
-                      : cf.value,
-                ),
+                label: field.label,
+                rawValue: field.value,
+                appInfo: ref
+                    .read(androidSecurityProvider)
+                    .findCachedApp(field.value),
+                onCopy: () {
+                  final pkg = InstalledAppInfo.extractPackageName(field.value);
+                  _copySensitive(field.label, pkg.isEmpty ? field.value : pkg);
+                },
               )
             else
               _FieldCard(
-                label: cf.label,
-                value: cf.isProtected && !_showPassword ? '••••••••' : cf.value,
-                onCopy: () => _copySensitive(cf.label, cf.value),
+                label: field.label,
+                value: field.isProtected && !_showPassword
+                    ? '••••••••'
+                    : field.value,
+                onCopy: () => _copySensitive(field.label, field.value),
               ),
           ],
           if (payload.passkeys.isNotEmpty) ...[

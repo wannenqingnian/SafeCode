@@ -307,6 +307,7 @@ class VaultItemPayload {
     this.totpUri = '',
     this.tags = const [],
     this.customFields = const [],
+    this.fieldLayout = const [],
     this.passwordHistory = const [],
     this.attachments = const [],
     this.passkeys = const [],
@@ -329,6 +330,49 @@ class VaultItemPayload {
   final String totpUri;
   final List<String> tags;
   final List<CustomField> customFields;
+  final List<({String key, String label})> fieldLayout;
+
+  /// Shared field names and order for the editor and detail view.
+  List<({String key, CustomField field})> get displayFields {
+    final fields = <String, CustomField>{};
+    void add(String key, String label, String value, String type) {
+      if (value.isEmpty) return;
+      fields[key] = CustomField(
+        id: key, label: label, value: value, fieldType: type,
+        isProtected: type == 'password',
+      );
+    }
+
+    add('login', '账号', username, 'login');
+    add('password', '密码', password, 'password');
+    for (var i = 0; i < urls.length; i++) {
+      add('url:$i', '网址', urls[i], 'url');
+    }
+    add('email', '电子邮件', email, 'email');
+    add('phone', '电话', phone, 'phone');
+    add('totp', '动态口令 (2FA)', totpUri, 'totp');
+    for (final entry in extraFields.entries) {
+      add('extra:${entry.key}', entry.key, entry.value, 'text');
+    }
+    for (var i = 0; i < customFields.length; i++) {
+      fields['custom:$i'] = customFields[i];
+    }
+    return [
+      for (final entry in fieldLayout)
+        if (fields.remove(entry.key) case final field?)
+          (
+            key: entry.key,
+            field: CustomField(
+              id: field.id,
+              label: entry.label,
+              value: field.value,
+              fieldType: field.fieldType,
+              isProtected: field.isProtected,
+            ),
+          ),
+      for (final entry in fields.entries) (key: entry.key, field: entry.value),
+    ];
+  }
   final List<PasswordHistoryEntry> passwordHistory;
   final List<AttachmentMeta> attachments;
   final List<PasskeyCredential> passkeys;
@@ -391,6 +435,7 @@ class VaultItemPayload {
     String? totpUri,
     List<String>? tags,
     List<CustomField>? customFields,
+    List<({String key, String label})>? fieldLayout,
     List<PasswordHistoryEntry>? passwordHistory,
     List<AttachmentMeta>? attachments,
     List<PasskeyCredential>? passkeys,
@@ -413,6 +458,7 @@ class VaultItemPayload {
       totpUri: totpUri ?? this.totpUri,
       tags: tags ?? this.tags,
       customFields: customFields ?? this.customFields,
+      fieldLayout: fieldLayout ?? this.fieldLayout,
       passwordHistory: passwordHistory ?? this.passwordHistory,
       attachments: attachments ?? this.attachments,
       passkeys: passkeys ?? this.passkeys,
@@ -437,6 +483,11 @@ class VaultItemPayload {
         'totpUri': totpUri,
         'tags': tags,
         'customFields': customFields.map((e) => e.toJson()).toList(),
+        if (fieldLayout.isNotEmpty)
+          'fieldLayout': [
+            for (final entry in fieldLayout)
+              {'key': entry.key, 'label': entry.label},
+          ],
         'passwordHistory': passwordHistory.map((e) => e.toJson()).toList(),
         'attachments': attachments.map((e) => e.toJson()).toList(),
         if (passkeys.isNotEmpty)
@@ -469,6 +520,12 @@ class VaultItemPayload {
           .whereType<Map<String, dynamic>>()
           .map(CustomField.fromJson)
           .toList(),
+      fieldLayout: [
+        for (final entry in (json['fieldLayout'] as List? ?? const [])
+            .whereType<Map<String, dynamic>>())
+          if (entry case {'key': final String key, 'label': final String label})
+            (key: key, label: label),
+      ],
       passwordHistory: (json['passwordHistory'] as List<dynamic>? ?? const [])
           .whereType<Map<String, dynamic>>()
           .map(PasswordHistoryEntry.fromJson)

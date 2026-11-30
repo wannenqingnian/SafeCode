@@ -87,6 +87,33 @@ class _AutoBiometricNotifier extends _TestVaultSessionNotifier {
 }
 
 void main() {
+  test('Card layout keeps custom labels and order across storage', () {
+    const payload = VaultItemPayload(
+      title: 'Example',
+      username: 'tester',
+      urls: ['https://example.com'],
+      customFields: [
+        CustomField(id: 'member', label: '会员号', value: '123'),
+      ],
+      fieldLayout: [
+        (key: 'custom:0', label: '会员号'),
+        (key: 'login', label: '账号'),
+      ],
+    );
+    final restored = VaultItemPayload.fromJson(payload.toJson());
+    expect(
+      restored.displayFields.map((entry) => entry.field.label),
+      ['会员号', '账号', '网址'],
+    );
+    expect(restored.username, 'tester');
+    expect(restored.displayFields.first.field.value, '123');
+    expect(
+      const VaultItemPayload(title: 'Legacy', username: 'old')
+          .displayFields.single.field.label,
+      '账号',
+    );
+  });
+
   testWidgets('Vault list marks passkeys and category groups can collapse', (
     tester,
   ) async {
@@ -342,12 +369,17 @@ void main() {
     expect(find.text('关于 SafeCode'), findsNothing);
     await tester.tap(section);
     await tester.pumpAndSettle();
-    await tester.ensureVisible(find.text('关于 SafeCode'));
+    await tester.scrollUntilVisible(
+      find.text('关于 SafeCode').hitTestable(),
+      120,
+      scrollable: find.byType(Scrollable).first,
+    );
     await tester.tap(find.text('关于 SafeCode'));
     await tester.pumpAndSettle();
     expect(find.text('KeePassDX'), findsOneWidget);
     expect(find.text('Bitwarden Android'), findsOneWidget);
     expect(find.text('AndroidX Autofill'), findsOneWidget);
+    expect(find.text('项目地址'), findsOneWidget);
     Navigator.of(tester.element(find.text('KeePassDX'))).pop();
     await tester.pumpAndSettle();
     await tester.ensureVisible(section);

@@ -1206,6 +1206,7 @@ class AppThemeState {
     this.searchByPassword = false,
     this.expiryWarningDays = 30,
     this.sortMode = VaultSortMode.updatedDesc,
+    this.autoCheckUpdates = false,
     this.autoBackupFrequency = AutoBackupFrequency.never,
     this.lastAutoBackupAt,
     this.autoClearClipboard = true,
@@ -1231,6 +1232,7 @@ class AppThemeState {
   final bool searchByPassword;
   final int expiryWarningDays;
   final VaultSortMode sortMode;
+  final bool autoCheckUpdates;
   final AutoBackupFrequency autoBackupFrequency;
   final DateTime? lastAutoBackupAt;
   final bool autoClearClipboard;
@@ -1256,6 +1258,7 @@ class AppThemeState {
     bool? searchByPassword,
     int? expiryWarningDays,
     VaultSortMode? sortMode,
+    bool? autoCheckUpdates,
     AutoBackupFrequency? autoBackupFrequency,
     DateTime? lastAutoBackupAt,
     bool? autoClearClipboard,
@@ -1284,6 +1287,7 @@ class AppThemeState {
       searchByPassword: searchByPassword ?? this.searchByPassword,
       expiryWarningDays: expiryWarningDays ?? this.expiryWarningDays,
       sortMode: sortMode ?? this.sortMode,
+      autoCheckUpdates: autoCheckUpdates ?? this.autoCheckUpdates,
       autoBackupFrequency: autoBackupFrequency ?? this.autoBackupFrequency,
       lastAutoBackupAt: lastAutoBackupAt ?? this.lastAutoBackupAt,
       autoClearClipboard: autoClearClipboard ?? this.autoClearClipboard,
@@ -1369,6 +1373,7 @@ class AppThemeNotifier extends StateNotifier<AppThemeState> {
             expiryWarningDays:
                 m['expiryWarningDays'] as int? ?? state.expiryWarningDays,
             sortMode: VaultSortMode.fromName(m['sortMode'] as String?),
+            autoCheckUpdates: m['autoCheckUpdates'] == true,
             autoBackupFrequency: AutoBackupFrequency.fromName(
               m['autoBackupFrequency'] as String?,
             ),
@@ -1431,6 +1436,7 @@ class AppThemeNotifier extends StateNotifier<AppThemeState> {
           'searchByPassword': state.searchByPassword,
           'expiryWarningDays': state.expiryWarningDays,
           'sortMode': state.sortMode.name,
+          'autoCheckUpdates': state.autoCheckUpdates,
           'collapsedVaultPanels': state.collapsedVaultPanels.toList(),
           'autoBackupFrequency': state.autoBackupFrequency.name,
           'lastAutoBackupAt': state.lastAutoBackupAt?.toUtc().toIso8601String(),
@@ -1516,6 +1522,11 @@ class AppThemeNotifier extends StateNotifier<AppThemeState> {
 
   void setExpiryWarningDays(int days) {
     state = state.copyWith(expiryWarningDays: days);
+    _savePrefs();
+  }
+
+  void setAutoCheckUpdates(bool enabled) {
+    state = state.copyWith(autoCheckUpdates: enabled);
     _savePrefs();
   }
 

@@ -222,7 +222,11 @@ class _SafeCodeAppState extends ConsumerState<SafeCodeApp> {
 
   @override
   Widget build(BuildContext context) {
-    final themeState = ref.watch(appThemeProvider);
+    final (mode, locale, seedColor, liquidGlass) = ref.watch(
+      appThemeProvider.select(
+        (state) => (state.mode, state.locale, state.seedColor, state.liquidGlass),
+      ),
+    );
 
     ref.listen<VaultSessionState>(vaultSessionProvider, (prev, next) {
       if (prev?.status != next.status &&
@@ -237,8 +241,8 @@ class _SafeCodeAppState extends ConsumerState<SafeCodeApp> {
       navigatorKey: _navigatorKey,
       title: 'SafeCode',
       debugShowCheckedModeBanner: false,
-      themeMode: themeState.mode,
-      locale: themeState.locale,
+      themeMode: mode,
+      locale: locale,
       localizationsDelegates: const [
         GlobalMaterialLocalizations.delegate,
         GlobalWidgetsLocalizations.delegate,
@@ -250,14 +254,14 @@ class _SafeCodeAppState extends ConsumerState<SafeCodeApp> {
         Locale('en', 'US'),
       ],
       theme: LiquidGlassTheme.buildTheme(
-        seedColor: themeState.seedColor,
+        seedColor: seedColor,
         brightness: Brightness.light,
-        liquidGlass: themeState.liquidGlass,
+        liquidGlass: liquidGlass,
       ),
       darkTheme: LiquidGlassTheme.buildTheme(
-        seedColor: themeState.seedColor,
+        seedColor: seedColor,
         brightness: Brightness.dark,
-        liquidGlass: themeState.liquidGlass,
+        liquidGlass: liquidGlass,
       ),
       builder: (context, child) {
         final autofillReq = ref.watch(_pendingAutofillProvider).valueOrNull;
@@ -265,8 +269,8 @@ class _SafeCodeAppState extends ConsumerState<SafeCodeApp> {
         final content = isAutofillDrawer
             ? (child ?? const SizedBox.shrink())
             : LiquidGlassBackdrop(
-                enabled: themeState.liquidGlass,
-                seedColor: themeState.seedColor,
+                enabled: liquidGlass,
+                seedColor: seedColor,
                 child: child ?? const SizedBox.shrink(),
               );
         return VaultSessionNotifier.isWindows
