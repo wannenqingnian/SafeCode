@@ -9,6 +9,7 @@
 - **内联填充菜单与银行卡/身份填充**：扩展 `content.js` 增加内联候选菜单、多字段表单识别与银行卡、身份信息类填充，`popup.html` / `popup.js` 同步更新；扩展测试从 3 项扩充至 7 项。
 - **键盘自动输入（Auto-Type）**：新增 `auto_type_service.dart` 与 Windows `windows_hello_autotype.cpp/.h`，可按前台窗口标题、域名与进程名匹配条目，展开 `{USERNAME}{TAB}{PASSWORD}{ENTER}` 式输入序列，并经 Windows Hello 校验后注入。
 - **系统保存与更新提示**：新增 Android 自动填充保存链路（`AutofillSaveRequestInfo`、`MainActivity`、`SafeCodeAutofillService`），仅在唯一同域名同账号时自动更新密码。
+- **扩展内 WebAuthn 通行密钥**：新增 `webauthn_core.js` 与 `webauthn_inject.js`（经 `manifest.json` 注入页面 Main World），实现 RP ID 校验（仅 HTTPS 同域及子域）、ES256 创建与断言签名验证，配合桌面端桥接可同步通行密钥；`extension.test.mjs` 新增 RP ID 校验与签名往返用例。
 - **KeePass `.kdbx` 与 1Password `.1pux` 导入**：新增 `kdbx_importer.dart`（支持 KDBX 4.x、Argon2id、ChaCha20、Keyfile、嵌套分组与内部二进制附件）与 `onepux_importer.dart`，导入向导同步接入。
 - **可恢复的更新下载**：新增 `update_download_provider.dart`，支持 HTTP Range 断点续传、已校验缓存复用与下载取消，并在下载期间暂停闲置自动锁定；`UpdateService` 与相关测试同步增强。
 - **生成器偏好持久化**：新增 `generator_preferences.dart` 保存生成模式、长度、字符集、词组数与 PIN 长度；存储不可用时回退默认值（2 秒超时）以免界面卡住。
