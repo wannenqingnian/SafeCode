@@ -17,6 +17,7 @@ import 'package:safecode/features/home/home_shell.dart';
 import 'package:safecode/features/settings/passkey_settings_screen.dart';
 import 'package:safecode/features/settings/settings_screen.dart';
 import 'package:safecode/features/sync/sync_devices_screen.dart';
+import 'package:safecode/features/vault/item_detail_screen.dart';
 import 'package:safecode/features/vault/vault_list_screen.dart';
 
 class _InMemoryGeneratorPreferencesStore extends GeneratorPreferencesStore {
@@ -44,6 +45,9 @@ class _TestVaultSessionNotifier extends VaultSessionNotifier {
   Future<void> checkStatus() async {}
 
   @override
+  Future<void> recordItemViewed(String itemId) async {}
+
+  @override
   Future<void> softDelete(String id) async {
     final now = DateTime.now().toUtc();
     state = state.copyWith(
@@ -63,6 +67,16 @@ class _TestVaultSessionNotifier extends VaultSessionNotifier {
       ],
     );
   }
+}
+
+class _DetailTestRepository extends VaultRepository {
+  _DetailTestRepository(this.item)
+    : super(database: VaultDatabase(), crypto: DartCryptoEngine());
+
+  final VaultItem item;
+
+  @override
+  VaultItem? getItemById(String id) => id == item.id ? item : null;
 }
 
 class _AutoBiometricNotifier extends _TestVaultSessionNotifier {
@@ -692,6 +706,86 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('Swipe Me'), findsOneWidget);
+  });
+
+  testWidgets('Glass card routes switch from the first frame in both directions', (
+    tester,
+  ) async {
+    const channel = MethodChannel('com.safecode.safecode/security');
+    final messenger = tester.binding.defaultBinaryMessenger;
+    var appScans = 0;
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      if (call.method == 'getInstalledApps') appScans++;
+      return null;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+
+    final nav = GlobalKey<NavigatorState>();
+    final now = DateTime.utc(2026);
+    final item = VaultItem(
+      id: 'glass-card',
+      vaultId: 'default',
+      type: VaultItemType.websiteLogin,
+      payload: const VaultItemPayload(title: 'Glass card', username: 'tester'),
+      createdAt: now,
+      updatedAt: now,
+    );
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          vaultRepositoryProvider.overrideWithValue(_DetailTestRepository(item)),
+          vaultSessionProvider.overrideWith(
+            (_) => _TestVaultSessionNotifier([item]),
+          ),
+        ],
+        child: MaterialApp(
+          navigatorKey: nav,
+          theme: LiquidGlassTheme.buildTheme(
+            seedColor: Colors.blue,
+            brightness: Brightness.light,
+            liquidGlass: true,
+          ),
+          builder: (context, child) => LiquidGlassBackdrop(
+            enabled: true,
+            seedColor: Colors.blue,
+            child: child!,
+          ),
+          home: Builder(
+            builder: (context) => Scaffold(
+              body: TextButton(
+                onPressed: () => Navigator.of(context).push(
+                  ItemDetailScreen.route(context, item.id),
+                ),
+                child: const Text('Open vault item'),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    final backdrop = tester.element(find.byType(LiquidGlassBackdrop));
+    await tester.tap(find.text('Open vault item'));
+    await tester.pump();
+    expect(find.byType(ItemDetailScreen), findsOneWidget);
+    expect(find.text('Open vault item'), findsNothing);
+    expect(tester.element(find.byType(LiquidGlassBackdrop)), same(backdrop));
+
+    await tester.tap(find.byTooltip('编辑'));
+    await tester.pump();
+    expect(find.text('编辑卡片'), findsOneWidget);
+    expect(appScans, 0);
+    expect(find.byType(ItemDetailScreen), findsNothing);
+    expect(tester.element(find.byType(LiquidGlassBackdrop)), same(backdrop));
+
+    nav.currentState!.pop();
+    await tester.pump();
+    expect(find.byType(ItemDetailScreen), findsOneWidget);
+    expect(find.text('编辑卡片'), findsNothing);
+    nav.currentState!.pop();
+    await tester.pump();
+    expect(find.text('Open vault item'), findsOneWidget);
+    expect(find.byType(ItemDetailScreen), findsNothing);
+    expect(tester.element(find.byType(LiquidGlassBackdrop)), same(backdrop));
   });
 
   testWidgets('LiquidGlassBackdrop toggles without unmounting Navigator', (

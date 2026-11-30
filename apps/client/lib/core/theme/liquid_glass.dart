@@ -8,6 +8,23 @@ import 'package:flutter/services.dart';
 class LiquidGlassTheme {
   static const double cardRadius = 20;
 
+  static Route<void> vaultPageRoute(
+    BuildContext context,
+    WidgetBuilder builder,
+  ) {
+    if (Theme.of(context).scaffoldBackgroundColor != Colors.transparent) {
+      return MaterialPageRoute<void>(builder: builder);
+    }
+    // Glass pages share the backdrop below the Navigator. Switch the content
+    // in one frame so outgoing and incoming translucent surfaces never overlap.
+    return PageRouteBuilder<void>(
+      transitionDuration: Duration.zero,
+      reverseTransitionDuration: Duration.zero,
+      allowSnapshotting: false,
+      pageBuilder: (context, _, _) => builder(context),
+    );
+  }
+
   static ThemeData buildTheme({
     required Color seedColor,
     required Brightness brightness,

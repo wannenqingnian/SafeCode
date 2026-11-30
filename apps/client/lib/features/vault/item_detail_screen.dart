@@ -16,22 +16,11 @@ class ItemDetailScreen extends ConsumerStatefulWidget {
 
   final String itemId;
 
-  static Route<void> route(String itemId) => MaterialPageRoute<void>(
-    allowSnapshotting: false,
-    builder: (_) => Consumer(
-      builder: (context, ref, child) {
-        final (enabled, seedColor) = ref.watch(
-          appThemeProvider.select((state) => (state.liquidGlass, state.seedColor)),
-        );
-        return LiquidGlassBackdrop(
-          enabled: enabled,
-          seedColor: seedColor,
-          child: child!,
-        );
-      },
-      child: ItemDetailScreen(itemId: itemId),
-    ),
-  );
+  static Route<void> route(BuildContext context, String itemId) =>
+      LiquidGlassTheme.vaultPageRoute(
+        context,
+        (_) => ItemDetailScreen(itemId: itemId),
+      );
 
   @override
   ConsumerState<ItemDetailScreen> createState() => _ItemDetailScreenState();
@@ -162,9 +151,7 @@ class _ItemDetailScreenState extends ConsumerState<ItemDetailScreen> {
               icon: const Icon(Icons.edit_rounded),
               onPressed: () {
                 Navigator.of(context).push(
-                  MaterialPageRoute<void>(
-                    builder: (_) => ItemEditorScreen(existingItem: item),
-                  ),
+                  ItemEditorScreen.route(context, existingItem: item),
                 );
               },
             ),

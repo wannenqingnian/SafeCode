@@ -9,6 +9,7 @@ import '../../core/crypto/password_generator.dart';
 import '../../core/crypto/totp_engine.dart';
 import '../../core/security/android_security_service.dart';
 import '../../core/state/vault_providers.dart';
+import '../../core/theme/liquid_glass.dart';
 import '../../core/vault/card_templates.dart';
 import '../../core/vault/vault_models.dart';
 import '../generator/generator_preferences.dart';
@@ -45,6 +46,15 @@ class ItemEditorScreen extends ConsumerStatefulWidget {
     this.initialType,
   });
 
+  static Route<void> route(
+    BuildContext context, {
+    VaultItem? existingItem,
+    CardTemplate? template,
+  }) => LiquidGlassTheme.vaultPageRoute(
+    context,
+    (_) => ItemEditorScreen(existingItem: existingItem, template: template),
+  );
+
   final VaultItem? existingItem;
   final CardTemplate? template;
   final VaultItemType? initialType;
@@ -75,7 +85,6 @@ class _ItemEditorScreenState extends ConsumerState<ItemEditorScreen> {
   @override
   void initState() {
     super.initState();
-    _preloadInstalledApps();
     final existing = widget.existingItem;
     final tpl = widget.template;
 
@@ -91,6 +100,7 @@ class _ItemEditorScreenState extends ConsumerState<ItemEditorScreen> {
       _notesController = TextEditingController(text: existing.payload.notes);
       _tags.addAll(existing.payload.tags);
       _hydrateFieldsFromPayload(existing.payload);
+      _prefetchLinkedAppIcons();
     } else if (tpl != null) {
       _itemType = tpl.itemType;
       _headerIcon = tpl.icon;
@@ -146,9 +156,15 @@ class _ItemEditorScreenState extends ConsumerState<ItemEditorScreen> {
     super.dispose();
   }
 
-  Future<void> _preloadInstalledApps() async {
-    await ref.read(androidSecurityProvider).getInstalledApps();
-    if (mounted) setState(() {});
+  Future<void> _prefetchLinkedAppIcons() async {
+    final packages = _fields
+        .where((field) => field.fieldType == 'app')
+        .map((field) => field.controller.text);
+    if (packages.isEmpty) return;
+    final changed = await ref
+        .read(androidSecurityProvider)
+        .prefetchIconsForPackages(packages);
+    if (changed && mounted) setState(() {});
   }
 
   static const _customField = FieldTypeSpec(

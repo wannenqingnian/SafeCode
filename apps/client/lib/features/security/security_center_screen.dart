@@ -228,7 +228,7 @@ class _AuditSection extends StatelessWidget {
                     trailing: const Icon(Icons.chevron_right_rounded),
                     onTap: () {
                       Navigator.of(context).push(
-                        ItemDetailScreen.route(item.id),
+                        ItemDetailScreen.route(context, item.id),
                       );
                     },
                   ),

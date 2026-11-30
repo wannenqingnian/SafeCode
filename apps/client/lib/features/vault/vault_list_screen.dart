@@ -37,6 +37,16 @@ enum _VaultViewFilter {
   final String title;
 }
 
+final _activeVaultItemsProvider = Provider.autoDispose((ref) {
+  final items = ref.watch(vaultSessionProvider.select((s) => s.items));
+  return items.where((i) => !i.isDeleted && !i.payload.isArchived).toList();
+});
+
+final _vaultListAuditProvider = Provider.autoDispose((ref) {
+  final items = ref.watch(_activeVaultItemsProvider);
+  return ref.watch(securityCenterProvider).analyzeLocal(items);
+});
+
 class VaultListScreen extends ConsumerStatefulWidget {
   const VaultListScreen({super.key, this.topRequest});
 
@@ -121,9 +131,6 @@ class _VaultListScreenState extends ConsumerState<VaultListScreen> {
         name.endsWith('.webp');
   }
 
-  List<VaultItem> _activeItems(List<VaultItem> all) =>
-      all.where((i) => !i.isDeleted && !i.payload.isArchived).toList();
-
   Future<void> _openTemplatePickerDialog() async {
     setState(() => _speedDialOpen = false);
     final repo = ref.read(vaultRepositoryProvider);
@@ -205,9 +212,7 @@ class _VaultListScreenState extends ConsumerState<VaultListScreen> {
       await repo.recordRecentTemplate(chosen.id);
       if (!mounted) return;
       Navigator.of(context).push(
-        MaterialPageRoute<void>(
-          builder: (_) => ItemEditorScreen(template: chosen),
-        ),
+        ItemEditorScreen.route(context, template: chosen),
       );
     }
   }
@@ -215,10 +220,7 @@ class _VaultListScreenState extends ConsumerState<VaultListScreen> {
   void _openQuickNote() {
     setState(() => _speedDialOpen = false);
     Navigator.of(context).push(
-      MaterialPageRoute<void>(
-        builder: (_) =>
-            const ItemEditorScreen(template: CardTemplate.noteTemplate),
-      ),
+      ItemEditorScreen.route(context, template: CardTemplate.noteTemplate),
     );
   }
 
@@ -426,13 +428,12 @@ class _VaultListScreenState extends ConsumerState<VaultListScreen> {
   Widget build(BuildContext context) {
     final session = ref.watch(vaultSessionProvider);
     final themeState = ref.watch(appThemeProvider);
-    final securitySvc = ref.watch(securityCenterProvider);
     final theme = Theme.of(context);
 
     final allItems = session.items;
     _prefetchItemAppIcons(allItems);
-    final active = _activeItems(allItems);
-    final auditReport = securitySvc.analyzeLocal(active);
+    final active = ref.watch(_activeVaultItemsProvider);
+    final auditReport = ref.watch(_vaultListAuditProvider);
     final weakIds = auditReport.weakItems.map((i) => i.id).toSet();
     final reusedIds = auditReport.reusedGroups
         .expand((g) => g.map((i) => i.id))
@@ -452,8 +453,9 @@ class _VaultListScreenState extends ConsumerState<VaultListScreen> {
 
     // 侧边栏统计数量
     final favCount = active.where((i) => i.isFavorite).length;
+    final activeById = {for (final item in active) item.id: item};
     final historyItems = session.recentlyViewedIds
-        .map((id) => active.where((i) => i.id == id).firstOrNull)
+        .map((id) => activeById[id])
         .whereType<VaultItem>()
         .toList();
     final pwdCount = active
@@ -1462,7 +1464,7 @@ class _VaultListScreenState extends ConsumerState<VaultListScreen> {
                                             );
                                           } else {
                                             Navigator.of(context).push(
-                                              ItemDetailScreen.route(item.id),
+                                              ItemDetailScreen.route(context, item.id),
                                             );
                                           }
                                         },
