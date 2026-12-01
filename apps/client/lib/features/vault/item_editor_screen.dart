@@ -44,20 +44,23 @@ class ItemEditorScreen extends ConsumerStatefulWidget {
     this.existingItem,
     this.template,
     this.initialType,
+    this.draft,
   });
 
   static Route<void> route(
     BuildContext context, {
     VaultItem? existingItem,
     CardTemplate? template,
+    Map<String, dynamic>? draft,
   }) => LiquidGlassTheme.vaultPageRoute(
     context,
-    (_) => ItemEditorScreen(existingItem: existingItem, template: template),
+    (_) => ItemEditorScreen(existingItem: existingItem, template: template, draft: draft),
   );
 
   final VaultItem? existingItem;
   final CardTemplate? template;
   final VaultItemType? initialType;
+  final Map<String, dynamic>? draft;
 
   @override
   ConsumerState<ItemEditorScreen> createState() => _ItemEditorScreenState();
@@ -81,6 +84,10 @@ class _ItemEditorScreenState extends ConsumerState<ItemEditorScreen> {
   late final TextEditingController _notesController;
   final List<_EditableField> _fields = [];
   final List<String> _tags = [];
+  late final VaultSessionNotifier _session;
+  late final VoidCallback _preserveDraft;
+  ModalRoute<dynamic>? _editorRoute;
+  String? _targetVaultId;
 
   @override
   void initState() {
@@ -88,7 +95,17 @@ class _ItemEditorScreenState extends ConsumerState<ItemEditorScreen> {
     final existing = widget.existingItem;
     final tpl = widget.template;
 
-    if (existing != null) {
+    _session = ref.read(vaultSessionProvider.notifier);
+    _preserveDraft = _preserveOnLock;
+    _session.preserveOpenEditor = _preserveDraft;
+    _targetVaultId = ref.read(vaultSessionProvider).activeVaultId ??
+        ref.read(vaultRepositoryProvider).defaultVault?.id;
+
+    final draft = widget.draft;
+    if (draft != null) {
+      _restoreDraft(draft);
+      _prefetchLinkedAppIcons();
+    } else if (existing != null) {
       _itemType = existing.type;
       _headerIcon = existing.type.icon;
       _iconName = existing.payload.iconName;
@@ -146,8 +163,62 @@ class _ItemEditorScreenState extends ConsumerState<ItemEditorScreen> {
     }
   }
 
+  void _preserveOnLock() {
+    if (_editorRoute?.isActive == false) return;
+    ref.read(vaultRepositoryProvider).preserveEditorDraft({
+      'itemId': widget.existingItem?.id,
+      'templateId': widget.template?.id,
+      'vaultId': _targetVaultId,
+      'type': _itemType.code,
+      'title': _titleController.text,
+      'notes': _notesController.text,
+      'icon': _iconName,
+      'color': _colorHex,
+      'folderId': _folderId,
+      'favorite': _isFavorite,
+      'autofill': _allowAutofill,
+      'tags': _tags,
+      'fields': [
+        for (final field in _fields)
+          {
+            'id': field.id,
+            'label': field.label,
+            'type': field.fieldType,
+            'value': field.controller.text,
+            'layoutKey': field.layoutKey,
+          },
+      ],
+    });
+  }
+
+  void _restoreDraft(Map<String, dynamic> draft) {
+    _targetVaultId = draft['vaultId'] as String?;
+    _itemType = VaultItemType.fromCode(draft['type'] as int);
+    _headerIcon = _itemType.icon;
+    _iconName = draft['icon'] as String?;
+    _colorHex = draft['color'] as String?;
+    _folderId = draft['folderId'] as String?;
+    _isFavorite = draft['favorite'] as bool;
+    _allowAutofill = draft['autofill'] as bool;
+    _titleController = TextEditingController(text: draft['title'] as String);
+    _notesController = TextEditingController(text: draft['notes'] as String);
+    _tags.addAll((draft['tags'] as List).cast<String>());
+    for (final field in (draft['fields'] as List).cast<Map<String, dynamic>>()) {
+      _fields.add(_EditableField(
+        id: field['id'] as String,
+        label: field['label'] as String,
+        fieldType: field['type'] as String,
+        initialValue: field['value'] as String,
+        layoutKey: field['layoutKey'] as String?,
+      ));
+    }
+  }
+
   @override
   void dispose() {
+    if (identical(_session.preserveOpenEditor, _preserveDraft)) {
+      _session.preserveOpenEditor = null;
+    }
     _titleController.dispose();
     _notesController.dispose();
     for (final f in _fields) {
@@ -1066,31 +1137,53 @@ class _ItemEditorScreenState extends ConsumerState<ItemEditorScreen> {
       allowAutofill: _allowAutofill,
     );
 
-    final notifier = ref.read(vaultSessionProvider.notifier);
-    if (widget.existingItem == null) {
-      await notifier.createItem(
-        type: _itemType,
-        payload: payload,
-        isFavorite: _isFavorite,
-        folderId: _folderId,
-      );
-    } else {
-      await notifier.updateItem(
-        widget.existingItem!.copyWith(
+    _session.suspendAutoLock();
+    try {
+      if (widget.existingItem == null) {
+        await _session.createItem(
           type: _itemType,
           payload: payload,
           isFavorite: _isFavorite,
           folderId: _folderId,
-          clearFolderId: _folderId == null,
-        ),
-      );
+          vaultId: _targetVaultId,
+        );
+      } else {
+        await _session.updateItem(
+          widget.existingItem!.copyWith(
+            type: _itemType,
+            payload: payload,
+            isFavorite: _isFavorite,
+            folderId: _folderId,
+            clearFolderId: _folderId == null,
+          ),
+        );
+      }
+    } catch (_) {
+      if (mounted) {
+        setState(() => _saving = false);
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('保存失败，编辑内容仍保留')),
+        );
+      }
+      return;
+    } finally {
+      if (_session.mounted) _session.resumeAutoLock();
     }
 
-    if (mounted) Navigator.of(context).pop();
+    if (mounted && _editorRoute?.isCurrent == true &&
+        ref.read(vaultSessionProvider).status == VaultAuthStatus.unlocked) {
+      if (identical(_session.preserveOpenEditor, _preserveDraft)) {
+        _session.preserveOpenEditor = null;
+      }
+      Navigator.of(context).pop();
+    }
   }
 
   @override
   Widget build(BuildContext context) {
+    _editorRoute = ModalRoute.of(context);
+    final status = ref.watch(vaultSessionProvider.select((s) => s.status));
+    if (status == VaultAuthStatus.locked) return const SizedBox.shrink();
     final generator = ref.watch(passwordGeneratorProvider);
     final theme = Theme.of(context);
     final accent = VaultCardStyle.parseHex(_colorHex) ?? theme.colorScheme.primary;
@@ -1154,6 +1247,7 @@ class _ItemEditorScreenState extends ConsumerState<ItemEditorScreen> {
               Expanded(
                 child: TextField(
                   controller: _titleController,
+                  onChanged: (_) => _session.recordUserActivity(),
                   style: theme.textTheme.titleLarge,
                   decoration: const InputDecoration(
                     labelText: '标题',
@@ -1330,6 +1424,7 @@ class _ItemEditorScreenState extends ConsumerState<ItemEditorScreen> {
 
           TextField(
             controller: _notesController,
+            onChanged: (_) => _session.recordUserActivity(),
             maxLines: 4,
             minLines: 2,
             decoration: const InputDecoration(
@@ -1492,7 +1587,10 @@ class _ItemEditorScreenState extends ConsumerState<ItemEditorScreen> {
           obscureText: field.obscure,
           readOnly: isApp,
           onTap: isApp ? () => _openInstalledAppPicker(field) : null,
-          onChanged: (isPassword || isTotp) ? (_) => setState(() {}) : null,
+          onChanged: (_) {
+            _session.recordUserActivity();
+            if (isPassword || isTotp) setState(() {});
+          },
           decoration: InputDecoration(
             labelText: field.label,
             hintText: isTotp

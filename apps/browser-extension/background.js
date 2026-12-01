@@ -7,7 +7,7 @@ import {
 } from './bridge_client.js';
 import { decryptJsonWithKey, deriveAesKey, encryptJsonWithKey, generateSecurePassword } from './crypto.js';
 import { httpsOrigin, matchCredentialUrl } from './domain.js';
-import { clearQuickRecord, readQuickRecord, writeQuickRecord } from './quick_storage.js';
+import { clearQuickRecord, removeLegacyQuickStorage, readQuickRecord, writeQuickRecord } from './quick_storage.js';
 import { isValidRpIdForOrigin } from './webauthn_core.js';
 
 const quickIntervals = [1, 3, 7, 10, 14, 30];
@@ -15,9 +15,19 @@ let unlockedItems = null;
 let unlockedKey = null;
 let salt = null;
 let fullVerification = null;
-let queue = Promise.resolve();
+let fillGeneration = crypto.randomUUID();
+// Existing installs must delete both the old record and its persistent key.
+chrome.runtime.onInstalled.addListener(() => {
+  removeLegacyQuickStorage().catch(() => {});
+});
+const localStorageReady = Promise.all([
+  chrome.storage.local.setAccessLevel({ accessLevel: 'TRUSTED_CONTEXTS' }),
+  chrome.storage.session.setAccessLevel({ accessLevel: 'TRUSTED_CONTEXTS' }),
+]);
+let queue = localStorageReady.catch(() => {});
 
 function lock() {
+  fillGeneration = crypto.randomUUID();
   unlockedItems = null;
   unlockedKey = null;
   salt = null;
@@ -144,7 +154,6 @@ async function matchForUrl(url) {
   if (!unlockedItems) {
     return { locked: true, source: 'local', matches: [], logins: [], cards: [], identities: [] };
   }
-  await touchLockTimer();
   const { logins, cards, identities } = splitLocalItems(url);
   return {
     locked: false,
@@ -154,6 +163,39 @@ async function matchForUrl(url) {
     cards,
     identities,
   };
+}
+
+async function suggestForUrl(url) {
+  const result = await matchForUrl(url);
+  const display = (item) => ({ id: item.id, title: item.title });
+  return {
+    locked: result.locked,
+    source: result.source,
+    generation: fillGeneration,
+    logins: result.logins.map((item) => ({ ...display(item), username: item.username })),
+    cards: result.cards.map((item) => ({
+      ...display(item), tail: String(item.cardNumber || '').slice(-4),
+    })),
+    identities: result.identities.map(display),
+  };
+}
+
+async function resolveFill(url, msg) {
+  const group = { login: 'logins', card: 'cards', identity: 'identities' }[msg.kind];
+  if (!['logins', 'cards', 'identities'].includes(group) ||
+      msg.generation !== fillGeneration ||
+      !['local', 'desktop'].includes(msg.source) ||
+      typeof msg.id !== 'string') return { ok: false };
+  const current = await matchForUrl(url);
+  if (current.locked || current.source !== msg.source ||
+      msg.generation !== fillGeneration) return { ok: false };
+  const item = current[group].find((entry) => entry.id === msg.id);
+  if (!item) return { ok: false };
+  if (current.source === 'local') await touchLockTimer();
+  if (msg.kind === 'login') {
+    return { ok: true, item: { username: item.username, password: item.password } };
+  }
+  return { ok: true, item };
 }
 
 async function saveLocalItem(item) {
@@ -203,6 +245,7 @@ async function updateLocalCredential(id, password, username) {
 }
 
 async function handlePopupMessage(msg) {
+  await localStorageReady;
   switch (msg.type) {
     case 'GET_STATUS': {
       const { encryptedVault } = await chrome.storage.local.get('encryptedVault');
@@ -239,6 +282,7 @@ async function handlePopupMessage(msg) {
           pairingCode: msg.pairingCode,
           clientName: msg.clientName || 'SafeCode 浏览器扩展',
         });
+        fillGeneration = crypto.randomUUID();
         await saveBridgeSession(session);
         const statusRes = await queryBridgeOrNull('status');
         return { ok: true, unlocked: statusRes?.unlocked === true };
@@ -247,6 +291,7 @@ async function handlePopupMessage(msg) {
       }
     }
     case 'UNPAIR_DESKTOP': {
+      fillGeneration = crypto.randomUUID();
       await saveBridgeSession(null);
       return { ok: true };
     }
@@ -324,7 +369,7 @@ async function handlePopupMessage(msg) {
       lock();
       return { ok: true };
     case 'MATCH_FOR_URL':
-      return matchForUrl(msg.url);
+      return suggestForUrl(msg.url);
     case 'ADD_ITEM': {
       const item = msg.item || {};
       if ((item.kind || 'login') === 'login') {
@@ -354,13 +399,25 @@ async function handlePopupMessage(msg) {
   }
 }
 
-async function handleContentMessage(msg, senderUrl) {
+async function handleContentMessage(msg, sender) {
+  await localStorageReady;
+  const senderUrl = sender.url;
   const origin = httpsOrigin(senderUrl);
   if (!origin) return { ok: false };
 
   switch (msg.type) {
     case 'CONTENT_QUERY_MATCHES':
-      return matchForUrl(senderUrl);
+      return suggestForUrl(senderUrl);
+    case 'CONTENT_RESOLVE_FILL': {
+      const isCurrentDocument = async () => {
+        const frame = await chrome.webNavigation.getFrame({ tabId: sender.tab.id, frameId: 0 });
+        return !!sender.documentId && frame?.documentId === sender.documentId &&
+          httpsOrigin(frame.url) === origin;
+      };
+      if (!await isCurrentDocument()) return { ok: false };
+      const result = await resolveFill(senderUrl, msg);
+      return result.ok && await isCurrentDocument() ? result : { ok: false };
+    }
     case 'CONTENT_GEN_PASSWORD':
       return { ok: true, password: generateSecurePassword(msg.length || 18) };
     case 'CONTENT_CHECK_SAVE_OR_UPDATE': {
@@ -484,7 +541,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 
   if (sender.tab && sender.frameId === 0 && httpsOrigin(sender.url)) {
     queue = queue
-      .then(() => handleContentMessage(msg, sender.url))
+      .then(() => handleContentMessage(msg, sender))
       .then(sendResponse, () => sendResponse({ ok: false }));
     return true;
   }

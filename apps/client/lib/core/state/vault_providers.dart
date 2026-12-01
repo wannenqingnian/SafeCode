@@ -678,7 +678,18 @@ class VaultSessionNotifier extends StateNotifier<VaultSessionState> {
       _idleTimer = Timer(idleLockDuration, lock);
   }
 
+  void Function()? preserveOpenEditor;
+
   void lock() {
+    if (state.status == VaultAuthStatus.unlocked) {
+      final preserve = preserveOpenEditor;
+      preserveOpenEditor = null;
+      try {
+        preserve?.call();
+      } catch (_) {
+        // A failed draft capture must never prevent locking the vault.
+      }
+    }
     _lockGeneration++;
     _idleTimer?.cancel();
     _backgroundedAt = null;

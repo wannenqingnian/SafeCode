@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { createHash } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -65,17 +66,81 @@ test('Sync server requires registered devices and preserves revision checks', as
   }
 });
 
+test('Device revocation persists across restart; surviving tokens expire independently', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'safecode-device-lifetime-'));
+  const dataFile = join(root, 'state.json');
+  const enrollmentKey = 'fixture-device-lifetime-enrollment-key';
+  const admin = { 'X-SafeCode-Enrollment-Key': enrollmentKey };
+  let timestamp = Date.UTC(2026, 11, 1);
+  let server;
+  t.after(async () => {
+    if (server?.listening) await new Promise((resolve) => server.close(resolve));
+    await rm(root, { recursive: true, force: true });
+  });
+  async function start() {
+    server = createSyncServer({ dataFile, enrollmentKey, now: () => timestamp });
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    return 'http://127.0.0.1:' + server.address().port;
+  }
+  let base = await start();
+  async function register(deviceName) {
+    const response = await fetch(base + '/api/v1/auth/register', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ authKey: enrollmentKey, deviceName }),
+    });
+    assert.equal(response.status, 201);
+    return response.json();
+  }
+
+  const first = await register('First device');
+  timestamp += 1000;
+  const second = await register('Second device');
+  const authorization = ({ token }) => ({ Authorization: 'Bearer ' + token });
+  const revokeUrl = () => base + '/api/v1/devices/' + first.deviceId;
+  const pull = (device) => fetch(base + '/api/v1/sync/pull', { headers: authorization(device) });
+  const push = (headers, base_revision) => fetch(base + '/api/v1/sync/push', {
+    method: 'POST',
+    headers: { ...headers, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ base_revision, entities: [{ id: 'item-1', ciphertext: 'test-cipher' }] }),
+  });
+
+  assert.equal(Date.parse(first.expiresAt), Date.UTC(2026, 11, 31));
+  assert.equal((await push(authorization(second), 0)).status, 200);
+  assert.equal((await fetch(revokeUrl(), { method: 'DELETE', headers: authorization(second) })).status, 401);
+  assert.equal((await fetch(revokeUrl(), { method: 'DELETE', headers: admin })).status, 200);
+  await new Promise((resolve) => server.close(resolve));
+  base = await start();
+
+  assert.equal((await pull(first)).status, 401);
+  assert.equal((await push(authorization(first), 1)).status, 401);
+  const stillActive = await pull(second);
+  assert.equal(stillActive.status, 200);
+  assert.equal((await stillActive.json()).revision, 1);
+  const devices = await fetch(base + '/api/v1/devices', { headers: admin });
+  assert.deepEqual((await devices.json()).devices.map((d) => d.id), [second.deviceId]);
+
+  timestamp = Date.parse(second.expiresAt);
+  assert.equal((await pull(second)).status, 401);
+  assert.equal((await push(authorization(second), 1)).status, 401);
+  const renewed = await register('Reenrolled second device');
+  const afterRenewal = await pull(renewed);
+  assert.equal(afterRenewal.status, 200);
+  assert.equal((await afterRenewal.json()).revision, 1);
+});
+
 test('Upgrade retains the stored revision and requires devices to enroll again', async () => {
   const root = await mkdtemp(join(tmpdir(), 'safecode-auth-'));
   const dataFile = join(root, 'state.json');
   const oldToken = 'B'.repeat(32);
+  const enrollmentKey = 'fixture-key-for-upgrade';
+  const digest = (value) => createHash('sha256').update(value).digest('hex');
   await writeFile(dataFile, JSON.stringify({
     revision: 3,
     entities: [],
-    devices: [{ token: oldToken }],
-    authHash: 'legacy',
+    devices: [{ tokenHash: digest(oldToken) }],
+    enrollmentHash: digest(enrollmentKey),
   }));
-  const enrollmentKey = 'fixture-key-for-upgrade';
   const server = createSyncServer({ dataFile, enrollmentKey });
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   const base = `http://127.0.0.1:${server.address().port}`;

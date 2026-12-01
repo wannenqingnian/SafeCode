@@ -14,9 +14,11 @@ import 'core/security/android_security_service.dart';
 import 'core/state/vault_providers.dart';
 import 'core/security/session_quick_unlock.dart';
 import 'core/theme/liquid_glass.dart';
+import 'core/vault/card_templates.dart';
 import 'features/auth/setup_unlock_screen.dart';
 import 'features/autofill/autofill_picker_screen.dart';
 import 'features/home/home_shell.dart';
+import 'features/vault/item_editor_screen.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
@@ -96,11 +98,11 @@ class _SafeCodeAppState extends ConsumerState<SafeCodeApp> {
   }
 
   bool _onWindowsKey(KeyEvent event) {
-    if (event is KeyDownEvent || event is KeyRepeatEvent) _onWindowsActivity();
+    if (event is KeyDownEvent || event is KeyRepeatEvent) _recordActivity();
     return false;
   }
 
-  void _onWindowsActivity() =>
+  void _recordActivity() =>
       ref.read(vaultSessionProvider.notifier).recordUserActivity();
 
   Future<bool> _authorizeBrowserPasskey(
@@ -220,6 +222,41 @@ class _SafeCodeAppState extends ConsumerState<SafeCodeApp> {
     super.dispose();
   }
 
+  Future<void> _restoreEditorAfterUnlock() async {
+    if (!mounted) return;
+    try {
+      if (await ref.read(_pendingAutofillProvider.future) != null) return;
+    } on PlatformException {
+      // The normal app can still restore a draft if the autofill probe fails.
+    }
+    if (!mounted ||
+        ref.read(vaultSessionProvider).status != VaultAuthStatus.unlocked) {
+      return;
+    }
+    final repo = ref.read(vaultRepositoryProvider);
+    final draft = await repo.takeEditorDraft();
+    if (!mounted || draft == null ||
+        ref.read(vaultSessionProvider).status != VaultAuthStatus.unlocked) {
+      return;
+    }
+    final id = draft['itemId'] as String?;
+    final existing = id == null ? null : repo.getItemById(id);
+    if (id != null && (existing == null || existing.isDeleted)) return;
+    final navigator = _navigatorKey.currentState;
+    if (navigator == null) return;
+    final template = CardTemplate.builtins
+        .where((entry) => entry.id == draft['templateId'])
+        .firstOrNull;
+    navigator.push(
+      ItemEditorScreen.route(
+        navigator.context,
+        existingItem: existing,
+        template: template,
+        draft: draft,
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final (mode, locale, seedColor, liquidGlass) = ref.watch(
@@ -229,12 +266,16 @@ class _SafeCodeAppState extends ConsumerState<SafeCodeApp> {
     );
 
     ref.listen<VaultSessionState>(vaultSessionProvider, (prev, next) {
-      if (prev?.status != next.status &&
-          next.status != VaultAuthStatus.unlocked) {
-        WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (prev?.status == next.status) return;
+      final status = next.status;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted || ref.read(vaultSessionProvider).status != status) return;
+        if (status == VaultAuthStatus.unlocked) {
+          unawaited(_restoreEditorAfterUnlock());
+        } else {
           _navigatorKey.currentState?.popUntil((route) => route.isFirst);
-        });
-      }
+        }
+      });
     });
 
     return MaterialApp(
@@ -273,14 +314,12 @@ class _SafeCodeAppState extends ConsumerState<SafeCodeApp> {
                 seedColor: seedColor,
                 child: child ?? const SizedBox.shrink(),
               );
-        return VaultSessionNotifier.isWindows
-            ? Listener(
-                behavior: HitTestBehavior.translucent,
-                onPointerDown: (_) => _onWindowsActivity(),
-                onPointerSignal: (_) => _onWindowsActivity(),
-                child: content,
-              )
-            : content;
+        return Listener(
+          behavior: HitTestBehavior.translucent,
+          onPointerDown: (_) => _recordActivity(),
+          onPointerSignal: (_) => _recordActivity(),
+          child: content,
+        );
       },
       home: const _RootGate(),
     );

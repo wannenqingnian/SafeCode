@@ -2,6 +2,19 @@
 
 > **重要提示：除 Android 端外，其余平台及组件（Windows / macOS / Linux / iOS / Web / 浏览器扩展 / 自托管同步服务端）均未经过实际测试。**
 
+## [v0.1.21] - 2026-12-01
+
+### 安全加固：设备令牌过期与撤销、扩展快捷解锁改为会话级
+- **自托管服务端设备令牌 30 天到期**：`createSyncServer` 新增 `tokenTtlMs`（30 天）与可注入的 `now`，注册时写入 `expiresAt` 并在响应中返回 `deviceId` / `expiresAt`；无过期时间的旧令牌统一失效，设备须重新注册。
+- **管理员单设备撤销**：新增 `DELETE /api/v1/devices/{id}`，请求头 `X-SafeCode-Enrollment-Key` 需匹配注册密钥；管理员可直接列出设备（含 `expiresAt`）。流式上传读取完请求体后再次校验令牌，防止令牌在上传期间过期或被撤销。
+- **服务端文档**：新增 `apps/server/README.md`，说明令牌生命周期与设备管理接口。
+- **浏览器扩展快捷解锁改为会话内存**：`quick_storage.js` 不再把快捷解锁凭据持久化到 IndexedDB，仅在当前浏览器会话内存中有效；浏览器重启、扩展重载或前缀输错三次后需重新输入完整主密码。扩展版本升至 `0.3.1`。
+- **扩展候选菜单跨越锁定状态**：`background.js` / `content.js` 在锁定、配对撤销或条目禁用时关闭已打开的候选菜单，填充时由后台重新校验解锁状态、站点与条目权限。
+- **编辑器草稿跨锁定保留（客户端）**：`VaultRepository` 新增 `preserveEditorDraft` / `takeEditorDraft`，锁定前用主密码密钥（AAD `editor-draft:v1`）封装当前编辑草稿，解锁后由 `main.dart` 自动恢复到对应条目；草稿密钥与明文用后即清零。`ItemEditorScreen.route` 新增 `draft` 参数。
+
+### 重大变更：Android 签名密钥更换
+- **自 `v0.1.21` 起 APK 使用新的发布证书签名**（`CN=Android Release, OU=Mobile Team, O=My Studio, C=CN`，RSA 4096）。已安装 `v0.1.9`–`v0.1.20` 正式版的设备**无法覆盖升级**，需先在「设置 → 导入、导出与备份」创建加密备份，卸载旧版后安装新版，再从备份恢复。
+
 ## [v0.1.20] - 2026-12-01
 
 ### 修复：应用内更新安装失败提示含糊

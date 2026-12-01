@@ -14,6 +14,48 @@ void main() {
     sqfliteFfiInit();
   });
 
+  test('Editor draft can only be restored after unlock and is consumed once', () async {
+    final db = VaultDatabase(
+      customPath: ':memory:',
+      databaseFactoryOverride: databaseFactoryFfi,
+    );
+    final crypto = DartCryptoEngine();
+    final repo = VaultRepository(database: db, crypto: crypto);
+    addTearDown(db.close);
+
+    const password = 'unused-test-master-password';
+    await repo.initializeNewVault(
+      masterPassword: password,
+      kdfParamsOverride: KdfParams(
+        memoryKiB: 1024,
+        iterations: 1,
+        parallelism: 1,
+        salt: crypto.generateRandomBytes(32),
+      ),
+      enforceMinKdfParams: false,
+    );
+    final draft = {
+      'title': '',
+      'fields': [
+        {'label': '密码', 'value': 'temporary-test-draft'},
+        {'label': '账号', 'value': ''},
+      ],
+    };
+    repo.preserveEditorDraft(draft);
+    repo.lock();
+    expect(await repo.takeEditorDraft(), isNull);
+    await repo.unlock(password, enforceMinKdfParams: false);
+    final restored = await Future.wait([
+      repo.takeEditorDraft(),
+      repo.takeEditorDraft(),
+    ]);
+    expect(restored.whereType<Map>().single, draft);
+
+    repo.preserveEditorDraft(draft);
+    await repo.eraseAllLocalData();
+    expect(await repo.takeEditorDraft(), isNull);
+  });
+
   test('Zero-knowledge SQLite vault full lifecycle and no-plaintext-on-disk',
       () async {
     final tempDir = await Directory.systemTemp.createTemp('safecode_test_');

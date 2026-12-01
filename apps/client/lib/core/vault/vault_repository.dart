@@ -54,6 +54,53 @@ class VaultRepository {
   static const _metaPasswordReminder = 'password_reminder_at';
   static const _metaWrappedAutoBackupKey = 'wrapped_auto_backup_key';
 
+  Future<EncryptedBox?>? _editorDraft;
+  static final _editorDraftAad = Uint8List.fromList(utf8.encode('editor-draft:v1'));
+
+  void preserveEditorDraft(Map<String, dynamic> draft) {
+    final key = _userKey;
+    if (key == null) return;
+    final plaintext = Uint8List.fromList(utf8.encode(jsonEncode(draft)));
+    _editorDraft = _sealEditorDraft(plaintext, Uint8List.fromList(key));
+  }
+
+  Future<EncryptedBox?> _sealEditorDraft(Uint8List plaintext, Uint8List key) async {
+    try {
+      return await crypto.encrypt(plaintext: plaintext, key: key, aad: _editorDraftAad);
+    } catch (_) {
+      return null;
+    } finally {
+      crypto.zeroize(plaintext);
+      crypto.zeroize(key);
+    }
+  }
+
+  Future<Map<String, dynamic>?> takeEditorDraft() async {
+    final draft = _editorDraft;
+    final key = _userKey;
+    if (draft == null || key == null) return null;
+    final box = await draft;
+    if (!identical(key, _userKey) || !identical(draft, _editorDraft)) return null;
+    if (box == null) {
+      _editorDraft = null;
+      return null;
+    }
+    final keyCopy = Uint8List.fromList(key);
+    Uint8List? plaintext;
+    try {
+      plaintext = await crypto.decrypt(box: box, key: keyCopy, aad: _editorDraftAad);
+      if (!identical(key, _userKey) || !identical(draft, _editorDraft)) return null;
+      _editorDraft = null;
+      return jsonDecode(utf8.decode(plaintext)) as Map<String, dynamic>;
+    } on SafeCodeCryptoException {
+      if (identical(draft, _editorDraft)) _editorDraft = null;
+      return null;
+    } finally {
+      crypto.zeroize(keyCopy);
+      if (plaintext != null) crypto.zeroize(plaintext);
+    }
+  }
+
   Uint8List? _userKey;
   String? _sessionMasterPassword;
   final Map<String, Uint8List> _vaultKeys = {};
@@ -220,6 +267,7 @@ class VaultRepository {
 
   /// 彻底抹除本机所有保险库数据、附件与密钥（不影响云端同步数据）
   Future<void> eraseAllLocalData() async {
+    _editorDraft = null;
     lock();
     final db = await database.open();
     await db.transaction((txn) async {

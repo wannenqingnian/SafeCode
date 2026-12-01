@@ -5,7 +5,6 @@ import { classifyField, decideCredentialAction, parseCardExpiry } from '../autof
 import { callBridgeRpc, pairWithDesktop } from '../bridge_client.js';
 import { decryptJson, encryptJson, generateSecurePassword } from '../crypto.js';
 import { matchCredentialUrl } from '../domain.js';
-import { sealQuickUnlock, openQuickUnlock } from '../quick_storage.js';
 import { isValidRpIdForOrigin } from '../webauthn_core.js';
 
 test('Anti-phishing URL matcher requires the exact HTTPS origin', () => {
@@ -40,14 +39,146 @@ test('Web Crypto AES-256-GCM encrypt/decrypt round-trip and wrong-password rejec
   await assert.rejects(() => decryptJson(box, 'WrongPassword'));
 });
 
-test('Quick unlock data stays encrypted through a browser key round trip', async () => {
-  const key = await crypto.subtle.generateKey(
-    { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt'],
+test('Filling rechecks current document and lock, while quick unlock stays in session memory', async (t) => {
+  function storage() {
+    const values = {};
+    return {
+      values,
+      setAccessLevel: async ({ accessLevel }) => assert.equal(accessLevel, 'TRUSTED_CONTEXTS'),
+      get: async (key) => ({ [key]: values[key] }),
+      set: async (entries) => Object.assign(values, structuredClone(entries)),
+      remove: async (key) => delete values[key],
+    };
+  }
+  let receive;
+  let alarm;
+  let install;
+  let documentId = 'doc-a';
+  let removedLegacy;
+  const origin = 'https://example.invalid';
+  const popup = { id: 'test-extension', url: 'chrome-extension://test-extension/popup.html' };
+  const page = { id: popup.id, url: origin, tab: { id: 1 }, frameId: 0, documentId };
+  const local = storage();
+  const session = storage();
+  const desktopKeyBytes = crypto.getRandomValues(new Uint8Array(32));
+  const desktopKey = await crypto.subtle.importKey(
+    'raw', desktopKeyBytes, 'AES-GCM', false, ['encrypt'],
   );
-  const record = { prefix: ['a', 'b', 'c', 'd'], attempts: 1 };
-  const sealed = await sealQuickUnlock(key, record);
-  assert.deepEqual(await openQuickUnlock(structuredClone(key), structuredClone(sealed)), record);
-  await assert.rejects(crypto.subtle.exportKey('raw', key));
+  let desktopLocked = false;
+  t.mock.method(globalThis, 'fetch', async () => {
+    const iv = crypto.getRandomValues(new Uint8Array(12));
+    const response = {
+      ok: true,
+      locked: desktopLocked,
+      logins: [],
+      cards: desktopLocked ? [] : [{
+        id: 'test-card', title: 'Desktop card', cardNumber: '12345678', cvv: '123',
+      }],
+      identities: desktopLocked ? [] : [{
+        id: 'test-identity', title: 'Desktop identity', idNumber: 'example-id',
+      }],
+    };
+    const ct = await crypto.subtle.encrypt(
+      { name: 'AES-GCM', iv }, desktopKey, new TextEncoder().encode(JSON.stringify(response)),
+    );
+    return Response.json({
+      ok: true,
+      iv: Buffer.from(iv).toString('base64'),
+      ct: Buffer.from(ct).toString('base64'),
+    });
+  });
+  globalThis.indexedDB = {
+    deleteDatabase(name) {
+      removedLegacy = name;
+      const request = {};
+      queueMicrotask(() => request.onsuccess());
+      return request;
+    },
+  };
+  globalThis.chrome = {
+    storage: { local, session },
+    runtime: {
+      id: popup.id,
+      getURL: (path) => 'chrome-extension://test-extension/' + path,
+      onMessage: { addListener: (fn) => receive = fn },
+      onInstalled: { addListener: (fn) => install = fn },
+    },
+    webNavigation: { getFrame: async () => ({ documentId, url: origin }) },
+    alarms: {
+      create: async () => {},
+      onAlarm: { addListener: (fn) => alarm = fn },
+    },
+  };
+  t.after(() => {
+    delete globalThis.chrome;
+    delete globalThis.indexedDB;
+  });
+  await import('../background.js');
+  install();
+  assert.equal(removedLegacy, 'safecode-quick-unlock');
+  const message = (msg, sender = popup) => new Promise((resolve) => {
+    assert.equal(receive(msg, sender, resolve), true);
+  });
+
+  const password = 'test-master-only';
+  assert.equal((await message({ type: 'UNLOCK_OR_INIT', password })).ok, true);
+  assert.equal((await message({ type: 'SET_QUICK_UNLOCK', enabled: true })).armed, true);
+  assert.equal(local.values.quickUnlockRecord, undefined);
+  assert.ok(session.values.quickUnlockRecord);
+
+  await message({ type: 'ADD_ITEM', item: {
+    kind: 'login', url: origin, title: 'Example', username: 'example', password: 'test-fill-value',
+  } });
+  const candidates = await message({ type: 'CONTENT_QUERY_MATCHES' }, page);
+  assert.deepEqual(Object.keys(candidates.logins[0]).sort(), ['id', 'title', 'username']);
+  const selection = (suggestions) => ({
+    type: 'CONTENT_RESOLVE_FILL', kind: 'login',
+    id: suggestions.logins[0].id, source: suggestions.source, generation: suggestions.generation,
+  });
+  const fill = selection(candidates);
+  assert.equal((await message(fill, page)).item.password, 'test-fill-value');
+  documentId = 'doc-b';
+  assert.deepEqual(await message(fill, page), { ok: false });
+  documentId = page.documentId;
+
+  alarm({ name: 'safecode_idle_lock' });
+  assert.deepEqual(await message(fill, page), { ok: false });
+  assert.equal((await message({ type: 'QUICK_UNLOCK', prefix: 'test' })).ok, true);
+  assert.deepEqual(await message(fill, page), { ok: false });
+  const popupCandidates = await message({ type: 'MATCH_FOR_URL', url: origin });
+  assert.equal(popupCandidates.logins[0].password, undefined);
+  assert.equal((await message(selection(popupCandidates), page)).ok, true);
+
+  await message({ type: 'LOCK' });
+  for (let i = 0; i < 3; i++) {
+    assert.equal((await message({ type: 'QUICK_UNLOCK', prefix: 'nope' })).ok, false);
+  }
+  assert.equal(session.values.quickUnlockRecord, undefined);
+  assert.equal((await message({ type: 'QUICK_UNLOCK', prefix: 'test' })).ok, false);
+  await message({ type: 'UNLOCK_OR_INIT', password });
+  assert.ok(session.values.quickUnlockRecord);
+  await message({ type: 'LOCK' });
+  // Chrome clears storage.session when the browser restarts.
+  await session.remove('quickUnlockRecord');
+  assert.equal((await message({ type: 'QUICK_UNLOCK', prefix: 'test' })).ok, false);
+
+  await local.set({ desktopBridgeSession: {
+    clientId: 'test-bridge', bridgeKeyB64: Buffer.from(desktopKeyBytes).toString('base64'), seq: 0,
+  } });
+  const desktop = await message({ type: 'CONTENT_QUERY_MATCHES' }, page);
+  assert.equal(desktop.source, 'desktop');
+  assert.deepEqual(desktop.cards[0], { id: 'test-card', title: 'Desktop card', tail: '5678' });
+  assert.deepEqual(desktop.identities[0], { id: 'test-identity', title: 'Desktop identity' });
+  const card = {
+    type: 'CONTENT_RESOLVE_FILL', kind: 'card', id: 'test-card',
+    source: desktop.source, generation: desktop.generation,
+  };
+  assert.equal((await message(card, page)).item.cvv, '123');
+  desktopLocked = true;
+  assert.deepEqual(await message(card, page), { ok: false });
+  desktopLocked = false;
+  await message({ type: 'UNPAIR_DESKTOP' });
+  assert.deepEqual(await message(card, page), { ok: false });
 });
 
 test('Field classifier detects login, bank card, identity fields and rejects search/chat/captcha', () => {

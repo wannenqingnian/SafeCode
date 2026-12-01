@@ -205,6 +205,14 @@
     return { host, shadow };
   }
 
+  async function requestFill(reference) {
+    const response = await chrome.runtime.sendMessage({
+      ...reference,
+      type: 'CONTENT_RESOLVE_FILL',
+    });
+    return response?.ok ? response.item : null;
+  }
+
   async function showInlineMenu(inputEl) {
     const cls = classifyElement(inputEl);
     if (cls.category === 'ignored') return;
@@ -216,7 +224,7 @@
     } catch {
       return;
     }
-    if (!res || activeInput !== inputEl) return;
+    if (!res || !inputEl.isConnected || activeInput !== inputEl) return;
 
     const hasPasswordInForm = Boolean(findLoginPair(inputEl).pwd);
     const isLoginTarget =
@@ -232,7 +240,7 @@
             type: 'login',
             title: item.title || location.hostname,
             subtitle: item.username || '点击填充密码',
-            data: item,
+            id: item.id,
           });
         }
         if (cls.field === 'password' || cls.field === 'new-password') {
@@ -245,12 +253,12 @@
       }
       if (cls.category === 'card') {
         for (const card of res.cards || []) {
-          const tail = (card.cardNumber || '').slice(-4);
+          const tail = card.tail;
           rows.push({
             type: 'card',
             title: card.title || card.bankName || '银行卡',
-            subtitle: `${card.cardholder || ''} ${tail ? `•••• ${tail}` : ''}`.trim(),
-            data: card,
+            subtitle: `${tail ? `•••• ${tail}` : ''}`.trim(),
+            id: card.id,
           });
         }
       }
@@ -259,8 +267,8 @@
           rows.push({
             type: 'identity',
             title: id.fullName || id.title || '身份信息',
-            subtitle: id.email || id.phone || id.address || '',
-            data: id,
+            subtitle: '点击填充身份信息',
+            id: id.id,
           });
         }
       }
@@ -343,13 +351,10 @@
       btn.append(t, s);
 
       btn.addEventListener('mousedown', async (ev) => {
+        if (!ev.isTrusted || menuHost !== host) return;
         ev.preventDefault();
         ev.stopPropagation();
-        if (row.type === 'login') {
-          const { user, pwd } = findLoginPair(inputEl);
-          if (user && row.data.username) setNativeValue(user, row.data.username);
-          if (pwd && row.data.password) setNativeValue(pwd, row.data.password);
-        } else if (row.type === 'generate') {
+        if (row.type === 'generate') {
           const gen = await chrome.runtime.sendMessage({ type: 'CONTENT_GEN_PASSWORD', length: 18 });
           if (gen?.password) {
             setNativeValue(inputEl, gen.password);
@@ -359,12 +364,21 @@
             );
             if (confirm) setNativeValue(confirm, gen.password);
           }
-        } else if (row.type === 'card') {
-          fillCardFields(row.data, inputEl);
-        } else if (row.type === 'identity') {
-          fillIdentityFields(row.data, inputEl);
+        } else if (row.id) {
+          try {
+            const item = await requestFill({
+              id: row.id, kind: row.type, generation: res.generation, source: res.source,
+            });
+            if (!item || !inputEl.isConnected ||
+                menuHost !== host || activeInput !== inputEl) return;
+            fillSelected(row.type, item, inputEl);
+          } catch {
+            // The extension or document may have been replaced.
+          } finally {
+            if (menuHost === host) closeInlineMenu();
+          }
         }
-        closeInlineMenu();
+        if (menuHost === host) closeInlineMenu();
       });
       box.appendChild(btn);
     }
@@ -516,19 +530,25 @@
     }
   }, true);
 
-  // 兼容弹窗主动触发填充（登录 / 银行卡 / 身份）
+  function fillSelected(kind, item, input) {
+    if (kind === 'card') return fillCardFields(item, input);
+    if (kind === 'identity') return fillIdentityFields(item, input);
+    if (kind !== 'login') return false;
+    const { user, pwd } = findLoginPair(input);
+    if (user && item.username) setNativeValue(user, item.username);
+    if (pwd && item.password) setNativeValue(pwd, item.password);
+    return Boolean((user && item.username) || (pwd && item.password));
+  }
+
+  // The popup sends a selection, never its own copy of a credential.
   chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
-    if (sender.id !== chrome.runtime.id || msg?.origin !== location.origin) return;
-    if (msg.type === 'FILL_CREDENTIALS') {
-      const { user, pwd } = findLoginPair(activeInput);
-      if (user && msg.username) setNativeValue(user, msg.username);
-      if (pwd && msg.password) setNativeValue(pwd, msg.password);
-      sendResponse({ filled: Boolean(user || pwd) });
-    } else if (msg.type === 'FILL_CARD') {
-      sendResponse({ filled: fillCardFields(msg.card || {}, activeInput) });
-    } else if (msg.type === 'FILL_IDENTITY') {
-      sendResponse({ filled: fillIdentityFields(msg.identity || {}, activeInput) });
-    }
+    if (sender.id !== chrome.runtime.id || msg?.origin !== location.origin ||
+        msg.type !== 'FILL_SELECTION') return false;
+    requestFill(msg.selection).then(
+      (item) => sendResponse({ filled: item ? fillSelected(msg.selection.kind, item, activeInput) : false }),
+      () => sendResponse({ filled: false }),
+    );
+    return true;
   });
 
   // --- WebAuthn / Passkey 桥接与 Closed Shadow DOM 确认弹层 ---

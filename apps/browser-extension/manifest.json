@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "minimum_chrome_version": "106",
   "name": "SafeCode Password Manager",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "零知识端到端加密密码管理器浏览器扩展（支持桌面端加密互联、WebAuthn 可同步通行密钥、内联填充菜单、银行卡/身份填充与自动保存更新）",
   "permissions": [
     "storage",

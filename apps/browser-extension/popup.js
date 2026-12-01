@@ -124,6 +124,11 @@ async function refresh() {
     ? await chrome.runtime.sendMessage({ type: 'MATCH_FOR_URL', url: frame.url })
     : { matches: [], logins: [], cards: [], identities: [], source: 'local' };
 
+  const fill = (kind, id) => sendToActiveFrame(tab, frame, origin, {
+    type: 'FILL_SELECTION',
+    selection: { kind, id, source: res.source, generation: res.generation },
+  });
+
   sourceBadge.textContent = res.source === 'desktop' ? '桌面库' : '本地库';
   sourceBadge.className = res.source === 'desktop' ? 'badge ok' : 'badge';
 
@@ -134,11 +139,7 @@ async function refresh() {
   } else {
     for (const item of logins) {
       renderFillRow(matchesBox, item.title || origin, item.username || '', () =>
-        sendToActiveFrame(tab, frame, origin, {
-          type: 'FILL_CREDENTIALS',
-          username: item.username,
-          password: item.password,
-        })
+        fill('login', item.id)
       );
     }
   }
@@ -147,12 +148,12 @@ async function refresh() {
   const cards = res.cards || [];
   cardsSection.style.display = cards.length > 0 ? 'block' : 'none';
   for (const card of cards) {
-    const tail = (card.cardNumber || '').slice(-4);
+    const tail = card.tail;
     renderFillRow(
       cardsList,
       card.title || card.bankName || '银行卡',
-      `${card.cardholder || ''} ${tail ? `•••• ${tail}` : ''}`.trim(),
-      () => sendToActiveFrame(tab, frame, origin, { type: 'FILL_CARD', card })
+      `${tail ? `•••• ${tail}` : ''}`.trim(),
+      () => fill('card', card.id)
     );
   }
 
@@ -162,9 +163,9 @@ async function refresh() {
   for (const id of identities) {
     renderFillRow(
       identitiesList,
-      id.fullName || id.title || '身份信息',
-      id.email || id.phone || id.address || '',
-      () => sendToActiveFrame(tab, frame, origin, { type: 'FILL_IDENTITY', identity: id })
+      id.title || '身份信息',
+      '点击填充身份信息',
+      () => fill('identity', id.id)
     );
   }
 }

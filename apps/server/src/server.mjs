@@ -34,7 +34,9 @@ function writeSnapshot(file, contents) {
  * - 支持增量拉取 (/api/v1/sync/pull?since_revision=N) 与乐观锁推送 (/api/v1/sync/push)
  * - 并发冲突返回 HTTP 409 Conflict + 最新密文供客户端本地解密三方合并
  */
-export function createSyncServer({ dataFile = null, enrollmentKey = '' } = {}) {
+const tokenTtlMs = 30 * 24 * 60 * 60 * 1000;
+
+export function createSyncServer({ dataFile = null, enrollmentKey = '', now = Date.now } = {}) {
   const digest = (value) => crypto.createHash('sha256').update(value).digest('hex');
   const enrollmentHash = enrollmentKey ? digest(enrollmentKey) : null;
   let state = {
@@ -69,6 +71,26 @@ export function createSyncServer({ dataFile = null, enrollmentKey = '' } = {}) {
   }
   state.enrollmentHash = enrollmentHash;
   delete state.authHash;
+
+  function activeDevice(device) {
+    return Number.isSafeInteger(device.expiresAt) && device.expiresAt > now();
+  }
+
+  // Legacy tokens lack an expiry and must be enrolled again.
+  state.devices = state.devices.filter(activeDevice);
+
+  function enrollmentAuthorized(value) {
+    return enrollmentHash !== null && typeof value === 'string' && crypto.timingSafeEqual(
+      Buffer.from(digest(value), 'hex'), Buffer.from(enrollmentHash, 'hex'),
+    );
+  }
+
+  function deviceAuthorized(req) {
+    const token = /^Bearer ([A-Za-z0-9_-]{32})$/i.exec(req.headers.authorization ?? '')?.[1];
+    if (!token) return false;
+    const tokenHash = digest(token);
+    return state.devices.some((device) => activeDevice(device) && device.tokenHash === tokenHash);
+  }
 
   function commit(nextState) {
     if (storageUnavailable) throw new Error('storage_unavailable');
@@ -123,25 +145,43 @@ export function createSyncServer({ dataFile = null, enrollmentKey = '' } = {}) {
       if (req.method === 'POST' && url.pathname === '/api/v1/auth/register') {
         if (!enrollmentHash) return sendJson(res, 503, { error: 'enrollment_not_configured' });
         const body = await readJson(req, 8 * 1024);
-        if (typeof body?.authKey !== 'string' || !crypto.timingSafeEqual(
-          Buffer.from(digest(body.authKey), 'hex'), Buffer.from(enrollmentHash, 'hex'),
-        )) return sendJson(res, 401, { error: 'unauthorized' });
+        if (!enrollmentAuthorized(body?.authKey)) {
+          return sendJson(res, 401, { error: 'unauthorized' });
+        }
+        const createdAt = now();
         const token = crypto.randomBytes(24).toString('base64url');
         const device = {
           id: crypto.randomUUID(),
           name: body.deviceName || 'SafeCode Device',
           tokenHash: digest(token),
-          lastSeenAt: new Date().toISOString(),
+          lastSeenAt: new Date(createdAt).toISOString(),
+          expiresAt: createdAt + tokenTtlMs,
         };
-        commit({ ...state, devices: [...state.devices, device] });
-        return sendJson(res, 201, { token, revision: state.revision });
+        commit({ ...state, devices: [...state.devices.filter(activeDevice), device] });
+        return sendJson(res, 201, {
+          token,
+          deviceId: device.id,
+          expiresAt: new Date(device.expiresAt).toISOString(),
+          revision: state.revision,
+        });
       }
 
-      if (url.pathname.startsWith('/api/v1/sync/') || url.pathname === '/api/v1/devices') {
-        const token = /^Bearer ([A-Za-z0-9_-]{32})$/i.exec(req.headers.authorization ?? '')?.[1];
-        if (!token || !state.devices.some((device) => device.tokenHash === digest(token))) {
-          return sendJson(res, 401, { error: 'unauthorized' });
+      const devicesPath = '/api/v1/devices';
+      const isAdmin = () => enrollmentAuthorized(req.headers['x-safecode-enrollment-key']);
+      if (req.method === 'DELETE' && url.pathname.startsWith(devicesPath + '/')) {
+        if (!isAdmin()) return sendJson(res, 401, { error: 'unauthorized' });
+        const id = url.pathname.slice(devicesPath.length + 1);
+        const devices = state.devices.filter((device) => device.id !== id);
+        if (devices.length === state.devices.length) {
+          return sendJson(res, 404, { error: 'device_not_found' });
         }
+        commit({ ...state, devices });
+        return sendJson(res, 200, { revoked: true });
+      }
+
+      if ((url.pathname.startsWith('/api/v1/sync/') ||
+           (url.pathname === devicesPath && !isAdmin())) && !deviceAuthorized(req)) {
+        return sendJson(res, 401, { error: 'unauthorized' });
       }
 
       if (req.method === 'GET' && url.pathname === '/api/v1/sync/pull') {
@@ -155,6 +195,8 @@ export function createSyncServer({ dataFile = null, enrollmentKey = '' } = {}) {
 
       if (req.method === 'POST' && url.pathname === '/api/v1/sync/push') {
         const body = await readJson(req, 16 * 1024 * 1024);
+        // The token may have expired or been revoked while the body streamed in.
+        if (!deviceAuthorized(req)) return sendJson(res, 401, { error: 'unauthorized' });
         const baseRev = Number(body.base_revision ?? 0);
         if (baseRev !== state.revision) {
           return sendJson(res, 409, {
@@ -176,12 +218,13 @@ export function createSyncServer({ dataFile = null, enrollmentKey = '' } = {}) {
         return sendJson(res, 200, { revision: state.revision });
       }
 
-      if (req.method === 'GET' && url.pathname === '/api/v1/devices') {
+      if (req.method === 'GET' && url.pathname === devicesPath) {
         return sendJson(res, 200, {
-          devices: state.devices.map(({ id, name, lastSeenAt }) => ({
+          devices: state.devices.filter(activeDevice).map(({ id, name, lastSeenAt, expiresAt }) => ({
             id,
             name,
             lastSeenAt,
+            expiresAt: new Date(expiresAt).toISOString(),
           })),
         });
       }
