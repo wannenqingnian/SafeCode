@@ -2,6 +2,14 @@
 
 > **重要提示：除 Android 端外，其余平台及组件（Windows / macOS / Linux / iOS / Web / 浏览器扩展 / 自托管同步服务端）均未经过实际测试。**
 
+## [v0.1.20] - 2026-12-01
+
+### 修复：应用内更新安装失败提示含糊
+- **安装校验错误码细分**：此前 `installApk` 把「签名不一致 / 包名不同 / 版本不高于当前」合并为同一条 `APK_UNTRUSTED` 提示，用户无法判断真实原因。现将原生侧 `isTrustedApkUpdate` 重构为 `evaluateApkUpdate`，区分 `APK_SIGNATURE_MISMATCH`、`APK_PACKAGE_MISMATCH`、`APK_VERSION_DOWNGRADE`、`APK_SIGNATURE_UNREADABLE`、`APK_UNREADABLE` 五类错误码，并回传已安装 / 待安装版本号。
+- **允许同版本重装**：版本比较由「必须严格更高」改为「只拦截降级」，避免重复下载同版本后无法覆盖安装。
+- **可读的错误指引**：Dart 侧新增 `ApkInstallException` 与 `describeApkInstallFailure`，签名不一致时明确提示「设备上为调试版或早期版本，请先创建加密备份，卸载旧版后安装新版再恢复」，并以对话框展示而非一闪而过的 SnackBar。新增 `apk_install_error_test.dart` 5 条测试。
+- **背景说明**：`v0.1.8` 及更早的 Release APK 使用 Android 调试证书签名，`v0.1.9` 起改用正式发布证书。调试签名无法覆盖升级到正式签名，属 Android 平台限制，需备份后卸载重装。
+
 ## [v0.1.19] - 2026-12-01
 
 ### 更新下载多线路加速、液态玻璃导航栏与卡片字段自定义

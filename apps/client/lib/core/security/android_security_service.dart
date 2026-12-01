@@ -4,6 +4,38 @@ import 'package:flutter/services.dart';
 
 import '../vault/vault_models.dart';
 
+/// Android 安装更新包前校验失败的异常，[code] 对应原生侧错误码。
+class ApkInstallException implements Exception {
+  const ApkInstallException(this.code, this.message);
+
+  final String code;
+  final String message;
+
+  @override
+  String toString() => message;
+}
+
+/// 将原生侧安装校验错误码转换为可读、可操作的中文说明。
+String describeApkInstallFailure(String code, String? nativeMessage) {
+  switch (code) {
+    case 'APK_SIGNATURE_MISMATCH':
+      return '安装包签名与当前已安装版本不一致。这通常是因为设备上安装的是调试版或早期版本。'
+          '请先在「设置 → 导入、导出与备份」创建加密备份，卸载旧版后安装新版，再从备份恢复。';
+    case 'APK_PACKAGE_MISMATCH':
+      return '安装包的应用标识与当前应用不一致，已拒绝安装。请从 GitHub Release 页面重新下载。';
+    case 'APK_VERSION_DOWNGRADE':
+      return '安装包版本低于当前已安装版本，已拒绝安装。$nativeMessage';
+    case 'APK_SIGNATURE_UNREADABLE':
+      return '无法读取安装包签名，文件可能已损坏，请删除后重新下载。';
+    case 'APK_UNREADABLE':
+      return '无法解析安装包，文件可能已损坏，请删除后重新下载。';
+    case 'APK_UNTRUSTED':
+      return '安装包不在应用更新目录内或不是 APK 文件，请重新下载。';
+    default:
+      return nativeMessage ?? '安装包校验未通过（$code）';
+  }
+}
+
 class AutofillRequestInfo {
   const AutofillRequestInfo({
     required this.packageName,
@@ -424,6 +456,7 @@ class AndroidSecurityService {
 
   /// 通过 Android FileProvider 唤起系统安装器安装已下载的 APK。
   /// 返回 "started" 表示已拉起安装器，"permission_required" 表示已跳转授权「安装未知应用」。
+  /// 校验失败时抛出 [ApkInstallException]，[code] 为原生侧错误码，[message] 为可读说明。
   Future<String> installApk(String filePath) async {
     try {
       return (await _channel.invokeMethod<String>('installApk', {
@@ -432,6 +465,8 @@ class AndroidSecurityService {
           'unsupported';
     } on MissingPluginException {
       return 'unsupported';
+    } on PlatformException catch (e) {
+      throw ApkInstallException(e.code, describeApkInstallFailure(e.code, e.message));
     }
   }
 

@@ -7,6 +7,7 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.pm.Signature
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.drawable.Drawable
@@ -39,26 +40,66 @@ import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 
 open class MainActivity : FlutterFragmentActivity() {
+    internal class ApkUpdateCheck(
+        val trusted: Boolean,
+        val reason: String,
+        val installedVersion: String,
+        val candidateVersion: String,
+    )
+
+    /**
+     * 安装前校验更新包，并把失败原因拆成可区分的错误码，避免
+     * 「签名不一致 / 包名不同 / 版本更低」被合并成一句模糊提示。
+     * 允许同版本重装（系统安装器会提示覆盖），只拦截降级安装。
+     */
     @Suppress("DEPRECATION")
-    private fun isTrustedApkUpdate(file: File): Boolean = try {
-        val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P)
-            PackageManager.GET_SIGNING_CERTIFICATES else PackageManager.GET_SIGNATURES
-        val installed = packageManager.getPackageInfo(packageName, flags)
-        val candidate = packageManager.getPackageArchiveInfo(file.path, flags)
-        if (candidate == null || candidate.packageName != packageName) {
-            false
-        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            val current = installed.signingInfo?.apkContentsSigners?.toSet().orEmpty()
-            val next = candidate.signingInfo?.apkContentsSigners?.toSet().orEmpty()
-            candidate.longVersionCode > installed.longVersionCode &&
-                current.isNotEmpty() && current == next
-        } else {
-            val current = installed.signatures?.toSet().orEmpty()
-            val next = candidate.signatures?.toSet().orEmpty()
-            candidate.versionCode > installed.versionCode && current.isNotEmpty() && current == next
+    private fun evaluateApkUpdate(file: File): ApkUpdateCheck {
+        return try {
+            val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P)
+                PackageManager.GET_SIGNING_CERTIFICATES else PackageManager.GET_SIGNATURES
+            val installed = packageManager.getPackageInfo(packageName, flags)
+            val candidate = packageManager.getPackageArchiveInfo(file.path, flags)
+            val installedVersion = installed.versionName.orEmpty()
+            val candidateVersion = candidate?.versionName.orEmpty()
+            if (candidate == null) {
+                ApkUpdateCheck(false, "APK_UNREADABLE", installedVersion, "")
+            } else if (candidate.packageName != packageName) {
+                ApkUpdateCheck(false, "APK_PACKAGE_MISMATCH", installedVersion, candidateVersion)
+            } else {
+                val currentSigners: Set<Signature>
+                val nextSigners: Set<Signature>
+                val currentCode: Long
+                val nextCode: Long
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    currentSigners = installed.signingInfo?.apkContentsSigners?.toSet().orEmpty()
+                    nextSigners = candidate.signingInfo?.apkContentsSigners?.toSet().orEmpty()
+                    currentCode = installed.longVersionCode
+                    nextCode = candidate.longVersionCode
+                } else {
+                    currentSigners = installed.signatures?.toSet().orEmpty()
+                    nextSigners = candidate.signatures?.toSet().orEmpty()
+                    currentCode = installed.versionCode.toLong()
+                    nextCode = candidate.versionCode.toLong()
+                }
+                when {
+                    currentSigners.isEmpty() || nextSigners.isEmpty() ->
+                        ApkUpdateCheck(
+                            false, "APK_SIGNATURE_UNREADABLE", installedVersion, candidateVersion,
+                        )
+                    currentSigners != nextSigners ->
+                        ApkUpdateCheck(
+                            false, "APK_SIGNATURE_MISMATCH", installedVersion, candidateVersion,
+                        )
+                    nextCode < currentCode ->
+                        ApkUpdateCheck(
+                            false, "APK_VERSION_DOWNGRADE", installedVersion, candidateVersion,
+                        )
+                    else -> ApkUpdateCheck(true, "OK", installedVersion, candidateVersion)
+                }
+            }
+        } catch (_: Exception) {
+            ApkUpdateCheck(false, "APK_UNREADABLE", "", "")
         }
-    } catch (_: Exception) {
-        false
     }
 
     companion object {
@@ -427,8 +468,21 @@ open class MainActivity : FlutterFragmentActivity() {
                         val updates = File(cacheDir, "updates").canonicalFile
                         if (apkFile == null || apkFile.parentFile?.parentFile != updates ||
                             !apkFile.name.endsWith(".apk", ignoreCase = true) ||
-                            !apkFile.isFile || !isTrustedApkUpdate(apkFile)) {
-                            result.error("APK_UNTRUSTED", "安装包签名、应用标识或版本不符合更新要求", null)
+                            !apkFile.isFile) {
+                            result.error("APK_UNTRUSTED", "安装包不在应用更新目录内或不是 APK 文件", null)
+                            return@setMethodCallHandler
+                        }
+                        val check = evaluateApkUpdate(apkFile)
+                        if (!check.trusted) {
+                            result.error(
+                                check.reason,
+                                "安装包校验未通过：已安装 ${check.installedVersion}，" +
+                                    "待安装 ${check.candidateVersion}",
+                                mapOf(
+                                    "installedVersion" to check.installedVersion,
+                                    "candidateVersion" to check.candidateVersion,
+                                ),
+                            )
                             return@setMethodCallHandler
                         }
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&

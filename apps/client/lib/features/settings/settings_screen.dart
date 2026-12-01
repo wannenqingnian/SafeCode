@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/bridge/browser_bridge_provider.dart';
+import '../../core/security/android_security_service.dart';
 import '../../core/security/session_quick_unlock.dart';
 import '../../core/state/vault_providers.dart';
 import '../../core/sync/sync_client.dart';
@@ -1240,6 +1241,22 @@ class SettingsScreen extends ConsumerWidget {
       } else if (status != 'started') {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(content: Text('当前环境不支持直接拉起安装器')),
+        );
+      }
+    } on ApkInstallException catch (e) {
+      if (context.mounted) {
+        await showDialog<void>(
+          context: context,
+          builder: (ctx) => AlertDialog(
+            title: const Text('无法安装更新'),
+            content: SingleChildScrollView(child: Text(e.message)),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.of(ctx).pop(),
+                child: const Text('关闭'),
+              ),
+            ],
+          ),
         );
       }
     } catch (e) {
