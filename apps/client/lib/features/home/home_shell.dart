@@ -78,19 +78,7 @@ class _HomeShellState extends ConsumerState<HomeShell>
         !ref.read(appThemeProvider).autoCheckUpdates) {
       return;
     }
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text('发现新版本 v${result.latestVersion}'),
-        action: SnackBarAction(
-          label: '查看更新',
-          onPressed: () {
-            if (mounted) {
-              const SettingsScreen().showUpdateResult(context, ref, result);
-            }
-          },
-        ),
-      ),
-    );
+    await const SettingsScreen().showUpdateResult(context, ref, result);
   }
 
   Future<void> _maybeRemindAboutPassword() async {
@@ -100,7 +88,7 @@ class _HomeShellState extends ConsumerState<HomeShell>
           .takePasswordReminder();
       if (mounted && due) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('请记住保险库的完整主密码，并将恢复码保存在安全的地方。')),
+          SnackBar(content: Text(ui(context, "请记住保险库的完整主密码，并将恢复码保存在安全的地方。"))),
         );
       }
     } catch (_) {
@@ -183,7 +171,7 @@ class _HomeShellState extends ConsumerState<HomeShell>
     final picked = await showDialog<VaultItem>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Text('Auto-Type 自动键入 (Ctrl+Shift+A)'),
+        title: Text(ui(ctx, "Auto-Type 自动键入 (Ctrl+Shift+A)")),
         content: SizedBox(
           width: 400,
           child: Column(
@@ -192,15 +180,15 @@ class _HomeShellState extends ConsumerState<HomeShell>
             children: [
               Text(
                 windowTitle.isNotEmpty
-                    ? '目标窗口：$windowTitle'
-                    : '目标进程：$processName',
+                    ? ui(ctx, "目标窗口：{0}", [windowTitle])
+                    : ui(ctx, "目标进程：{0}", [processName]),
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: Theme.of(ctx).textTheme.bodySmall,
               ),
               const SizedBox(height: 10),
               if (candidates.isEmpty)
-                const Text('暂无可键入的账号条目')
+                Text(ui(ctx, "暂无可键入的账号条目"))
               else
                 ConstrainedBox(
                   constraints: const BoxConstraints(maxHeight: 280),
@@ -225,7 +213,7 @@ class _HomeShellState extends ConsumerState<HomeShell>
         actions: [
           TextButton(
             onPressed: () => Navigator.of(ctx).pop(),
-            child: const Text('取消'),
+            child: Text(ui(ctx, "取消")),
           ),
         ],
       ),
@@ -239,16 +227,18 @@ class _HomeShellState extends ConsumerState<HomeShell>
     if (item == null ||
         item.isDeleted ||
         item.payload.isArchived ||
-        !item.payload.allowAutofill)
+        !item.payload.allowAutofill) {
       return;
+    }
     final sent = await AutoTypeService.performAutoType(
       requestId: requestId,
       username: item.payload.username,
       password: item.payload.password,
     );
     if (!sent && mounted) {
-      ScaffoldMessenger.of(context)
-          .showSnackBar(const SnackBar(content: Text('自动键入已停止，请确认目标窗口后重新触发。')));
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(ui(context, "自动键入已停止，请确认目标窗口后重新触发。"))),
+      );
     }
   }
 
@@ -326,18 +316,25 @@ class _HomeShellState extends ConsumerState<HomeShell>
       final confirmed = await showDialog<bool>(
         context: context,
         builder: (ctx) => AlertDialog(
-          title: Text(existing != null ? '更新 SafeCode 中的密码？' : '保存到 SafeCode？'),
+          title: Text(
+            existing != null
+                ? ui(ctx, "更新 SafeCode 中的密码？")
+                : ui(ctx, "保存到 SafeCode？"),
+          ),
           content: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text('来源：$targetUrl', style: Theme.of(ctx).textTheme.bodySmall),
+              Text(
+                ui(ctx, "来源：{0}", [targetUrl]),
+                style: Theme.of(ctx).textTheme.bodySmall,
+              ),
               const SizedBox(height: 12),
               TextFormField(
                 initialValue: title,
                 onChanged: (value) => title = value,
-                decoration: const InputDecoration(
-                  labelText: '标题',
+                decoration: InputDecoration(
+                  labelText: ui(ctx, "标题"),
                   border: OutlineInputBorder(),
                 ),
               ),
@@ -345,8 +342,8 @@ class _HomeShellState extends ConsumerState<HomeShell>
               TextFormField(
                 initialValue: username,
                 onChanged: (value) => username = value,
-                decoration: const InputDecoration(
-                  labelText: '账号 / 用户名',
+                decoration: InputDecoration(
+                  labelText: ui(ctx, "账号 / 用户名"),
                   border: OutlineInputBorder(),
                 ),
               ),
@@ -355,11 +352,11 @@ class _HomeShellState extends ConsumerState<HomeShell>
           actions: [
             TextButton(
               onPressed: () => Navigator.of(ctx).pop(false),
-              child: const Text('暂不保存'),
+              child: Text(ui(ctx, "暂不保存")),
             ),
             FilledButton(
               onPressed: () => Navigator.of(ctx).pop(true),
-              child: Text(existing != null ? '更新密码' : '加密保存'),
+              child: Text(existing != null ? ui(ctx, "更新密码") : ui(ctx, "加密保存")),
             ),
           ],
         ),
@@ -371,8 +368,9 @@ class _HomeShellState extends ConsumerState<HomeShell>
         final current = request.findExisting(repo.listAllItems());
         if (current == null ||
             current.id != existing.id ||
-            current.updatedAt != existing.updatedAt)
+            current.updatedAt != existing.updatedAt) {
           return;
+        }
         await repo.upsertItem(
           current.copyWith(
             payload: current.payload.copyWith(
@@ -400,8 +398,9 @@ class _HomeShellState extends ConsumerState<HomeShell>
     } catch (_) {
       if (mounted) {
         returnToApp = false;
-        ScaffoldMessenger.of(context)
-            .showSnackBar(const SnackBar(content: Text('无法保存这次自动填充内容。')));
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text(ui(context, "无法保存这次自动填充内容。"))));
       }
     } finally {
       _autofillDialogOpen = false;
@@ -432,13 +431,16 @@ class _HomeShellState extends ConsumerState<HomeShell>
       context: context,
       barrierDismissible: false,
       builder: (ctx) => AlertDialog(
-        title: const Text('请妥善保存 256-bit 恢复码'),
+        title: Text(ui(ctx, "请妥善保存 256-bit 恢复码")),
         content: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            const Text(
-              '恢复密钥仅在忘记主密码时用于急救；登录新设备只需主密码配合云同步或加密备份，无需恢复密钥。\n若日后遗失，只要还能解锁软件，随时可在「设置 → 安全 → 重新生成恢复密钥」中更换。',
+            Text(
+              ui(
+                ctx,
+                "恢复密钥仅在忘记主密码时用于急救；登录新设备只需主密码配合云同步或加密备份，无需恢复密钥。\n若日后遗失，只要还能解锁软件，随时可在「设置 → 安全 → 重新生成恢复密钥」中更换。",
+              ),
             ),
             const SizedBox(height: 12),
             Container(
@@ -465,11 +467,11 @@ class _HomeShellState extends ConsumerState<HomeShell>
               await ref.read(androidSecurityProvider).copySensitive(code);
               if (ctx.mounted) {
                 ScaffoldMessenger.of(ctx).showSnackBar(
-                  const SnackBar(content: Text('恢复码已复制（30 秒后自动清除剪贴板）')),
+                  SnackBar(content: Text(ui(ctx, "恢复码已复制（30 秒后自动清除剪贴板）"))),
                 );
               }
             },
-            child: const Text('复制'),
+            child: Text(ui(ctx, "复制")),
           ),
           FilledButton(
             onPressed: () {
@@ -495,7 +497,7 @@ class _HomeShellState extends ConsumerState<HomeShell>
                 );
               }
             },
-            child: const Text('我已妥善保存'),
+            child: Text(ui(ctx, "我已妥善保存")),
           ),
         ],
       ),
@@ -699,7 +701,7 @@ class _HomeShellState extends ConsumerState<HomeShell>
                                               ),
                                             ),
                                             Text(
-                                              '零知识保险库',
+                                              ui(context, "零知识保险库"),
                                               style: theme.textTheme.labelSmall
                                                   ?.copyWith(
                                                     color: theme
@@ -721,8 +723,8 @@ class _HomeShellState extends ConsumerState<HomeShell>
                                       : Alignment.center,
                                   child: IconButton(
                                     tooltip: isWideDesktop
-                                        ? '折叠导航侧栏'
-                                        : '展开导航侧栏',
+                                        ? ui(context, "折叠导航侧栏")
+                                        : ui(context, "展开导航侧栏"),
                                     icon: Icon(
                                       isWideDesktop
                                           ? Icons.chevron_left_rounded
@@ -836,8 +838,8 @@ class _HomeShellState extends ConsumerState<HomeShell>
                                     ),
                                     Tooltip(
                                       message: themeState.liquidGlass
-                                          ? '关闭液态玻璃主题'
-                                          : '开启液态玻璃主题',
+                                          ? ui(context, "关闭液态玻璃主题")
+                                          : ui(context, "开启液态玻璃主题"),
                                       child: Material(
                                         color: Colors.transparent,
                                         borderRadius: BorderRadius.circular(12),
@@ -881,7 +883,7 @@ class _HomeShellState extends ConsumerState<HomeShell>
                                                   const SizedBox(width: 10),
                                                   Expanded(
                                                     child: Text(
-                                                      '液态玻璃',
+                                                      ui(context, "液态玻璃"),
                                                       style: theme
                                                           .textTheme
                                                           .bodyMedium,
@@ -897,8 +899,8 @@ class _HomeShellState extends ConsumerState<HomeShell>
                                     const SizedBox(height: 4),
                                     Tooltip(
                                       message: VaultSessionNotifier.isWindows
-                                          ? '立即锁定保险库 (Ctrl+L)'
-                                          : '立即锁定 (Ctrl+L)',
+                                          ? ui(context, "立即锁定保险库 (Ctrl+L)")
+                                          : ui(context, "立即锁定 (Ctrl+L)"),
                                       child: Material(
                                         color: Colors.transparent,
                                         borderRadius: BorderRadius.circular(12),
@@ -934,7 +936,7 @@ class _HomeShellState extends ConsumerState<HomeShell>
                                                   const SizedBox(width: 10),
                                                   Expanded(
                                                     child: Text(
-                                                      '锁定保险库',
+                                                      ui(context, "锁定保险库"),
                                                       style: theme
                                                           .textTheme
                                                           .bodyMedium,

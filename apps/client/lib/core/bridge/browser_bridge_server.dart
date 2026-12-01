@@ -178,12 +178,16 @@ class BrowserBridgeServer {
 
   static Uint8List? _decodeBase64UrlRange(String raw, int minLen, int maxLen) {
     if (raw.isEmpty || raw.length > ((maxLen * 8 + 5) ~/ 6) ||
-        !_base64UrlRe.hasMatch(raw)) return null;
+        !_base64UrlRe.hasMatch(raw)) {
+      return null;
+    }
     try {
       final padded = raw.padRight((raw.length + 3) & ~3, '=');
       final bytes = base64Url.decode(padded);
       if (bytes.length < minLen || bytes.length > maxLen ||
-          DesktopPasskey.encode(bytes) != raw) return null;
+          DesktopPasskey.encode(bytes) != raw) {
+        return null;
+      }
       return bytes;
     } catch (_) {
       return null;
@@ -540,7 +544,9 @@ class BrowserBridgeServer {
   }) sync* {
     for (final item in repository.listAllItems()) {
       if (item.isDeleted ||
-          (forAutofill && (item.payload.isArchived || !item.payload.allowAutofill))) continue;
+          (forAutofill && (item.payload.isArchived || !item.payload.allowAutofill))) {
+        continue;
+      }
       for (final passkey in item.payload.passkeys) {
         if (passkey.rpId.toLowerCase() == rpId) yield (item: item, passkey: passkey);
       }

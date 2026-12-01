@@ -2,6 +2,9 @@ import 'dart:typed_data';
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
+
+import '../../core/l10n/app_strings.dart';
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:uuid/uuid.dart';
 
@@ -54,7 +57,11 @@ class ItemEditorScreen extends ConsumerStatefulWidget {
     Map<String, dynamic>? draft,
   }) => LiquidGlassTheme.vaultPageRoute(
     context,
-    (_) => ItemEditorScreen(existingItem: existingItem, template: template, draft: draft),
+    (_) => ItemEditorScreen(
+      existingItem: existingItem,
+      template: template,
+      draft: draft,
+    ),
   );
 
   final VaultItem? existingItem;
@@ -98,7 +105,8 @@ class _ItemEditorScreenState extends ConsumerState<ItemEditorScreen> {
     _session = ref.read(vaultSessionProvider.notifier);
     _preserveDraft = _preserveOnLock;
     _session.preserveOpenEditor = _preserveDraft;
-    _targetVaultId = ref.read(vaultSessionProvider).activeVaultId ??
+    _targetVaultId =
+        ref.read(vaultSessionProvider).activeVaultId ??
         ref.read(vaultRepositoryProvider).defaultVault?.id;
 
     final draft = widget.draft;
@@ -125,11 +133,13 @@ class _ItemEditorScreenState extends ConsumerState<ItemEditorScreen> {
       _titleController = TextEditingController();
       _notesController = TextEditingController();
       for (final f in tpl.fields) {
-        _fields.add(_EditableField(
-          id: _uuid.v4(),
-          label: f.label,
-          fieldType: f.fieldType,
-        ));
+        _fields.add(
+          _EditableField(
+            id: _uuid.v4(),
+            label: f.label,
+            fieldType: f.fieldType,
+          ),
+        );
       }
     } else {
       _itemType = widget.initialType ?? VaultItemType.websiteLogin;
@@ -141,11 +151,13 @@ class _ItemEditorScreenState extends ConsumerState<ItemEditorScreen> {
         orElse: () => CardTemplate.builtins.first,
       );
       for (final f in fallback.fields) {
-        _fields.add(_EditableField(
-          id: _uuid.v4(),
-          label: f.label,
-          fieldType: f.fieldType,
-        ));
+        _fields.add(
+          _EditableField(
+            id: _uuid.v4(),
+            label: f.label,
+            fieldType: f.fieldType,
+          ),
+        );
       }
     }
   }
@@ -153,13 +165,15 @@ class _ItemEditorScreenState extends ConsumerState<ItemEditorScreen> {
   void _hydrateFieldsFromPayload(VaultItemPayload p) {
     for (final entry in p.displayFields) {
       final field = entry.field;
-      _fields.add(_EditableField(
-        id: field.id.isEmpty ? _uuid.v4() : field.id,
-        layoutKey: entry.key,
-        label: field.label,
-        fieldType: field.fieldType,
-        initialValue: field.value,
-      ));
+      _fields.add(
+        _EditableField(
+          id: field.id.isEmpty ? _uuid.v4() : field.id,
+          layoutKey: entry.key,
+          label: field.label,
+          fieldType: field.fieldType,
+          initialValue: field.value,
+        ),
+      );
     }
   }
 
@@ -203,14 +217,17 @@ class _ItemEditorScreenState extends ConsumerState<ItemEditorScreen> {
     _titleController = TextEditingController(text: draft['title'] as String);
     _notesController = TextEditingController(text: draft['notes'] as String);
     _tags.addAll((draft['tags'] as List).cast<String>());
-    for (final field in (draft['fields'] as List).cast<Map<String, dynamic>>()) {
-      _fields.add(_EditableField(
-        id: field['id'] as String,
-        label: field['label'] as String,
-        fieldType: field['type'] as String,
-        initialValue: field['value'] as String,
-        layoutKey: field['layoutKey'] as String?,
-      ));
+    for (final field
+        in (draft['fields'] as List).cast<Map<String, dynamic>>()) {
+      _fields.add(
+        _EditableField(
+          id: field['id'] as String,
+          label: field['label'] as String,
+          fieldType: field['type'] as String,
+          initialValue: field['value'] as String,
+          layoutKey: field['layoutKey'] as String?,
+        ),
+      );
     }
   }
 
@@ -239,7 +256,9 @@ class _ItemEditorScreenState extends ConsumerState<ItemEditorScreen> {
   }
 
   static const _customField = FieldTypeSpec(
-    id: 'text', labelZh: '自定义', icon: Icons.edit_outlined,
+    id: 'text',
+    labelZh: '自定义',
+    icon: Icons.edit_outlined,
   );
 
   Future<void> _appendFieldOfType(FieldTypeSpec spec) async {
@@ -249,10 +268,10 @@ class _ItemEditorScreenState extends ConsumerState<ItemEditorScreen> {
       final customName = await showDialog<String>(
         context: context,
         builder: (ctx) => AlertDialog(
-          title: const Text('自定义项目'),
+          title: Text(ui(ctx, "自定义项目")),
           content: TextField(
             autofocus: true,
-            decoration: const InputDecoration(labelText: '项目名称'),
+            decoration: InputDecoration(labelText: ui(ctx, "项目名称")),
             onChanged: (value) => name = value.trim(),
             onSubmitted: (_) {
               if (name.isNotEmpty) Navigator.of(ctx).pop(name);
@@ -261,13 +280,13 @@ class _ItemEditorScreenState extends ConsumerState<ItemEditorScreen> {
           actions: [
             TextButton(
               onPressed: () => Navigator.of(ctx).pop(),
-              child: const Text('取消'),
+              child: Text(ui(ctx, "取消")),
             ),
             FilledButton(
               onPressed: () {
                 if (name.isNotEmpty) Navigator.of(ctx).pop(name);
               },
-              child: const Text('添加'),
+              child: Text(ui(ctx, "添加")),
             ),
           ],
         ),
@@ -293,7 +312,7 @@ class _ItemEditorScreenState extends ConsumerState<ItemEditorScreen> {
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setDialogState) => AlertDialog(
-          title: const Text('排序项目'),
+          title: Text(ui(ctx, "排序项目")),
           content: SizedBox(
             width: 340,
             height: 360,
@@ -306,7 +325,11 @@ class _ItemEditorScreenState extends ConsumerState<ItemEditorScreen> {
                 for (final (index, field) in ordered.indexed)
                   ListTile(
                     key: ObjectKey(field),
-                    title: Text(field.label),
+                    title: Text(
+                      field.fieldType == 'text'
+                          ? field.label
+                          : ui(ctx, field.label),
+                    ),
                     trailing: ReorderableDragStartListener(
                       index: index,
                       child: const Icon(Icons.drag_handle_rounded),
@@ -318,29 +341,29 @@ class _ItemEditorScreenState extends ConsumerState<ItemEditorScreen> {
           actions: [
             TextButton(
               onPressed: () => Navigator.of(ctx).pop(false),
-              child: const Text('取消'),
+              child: Text(ui(ctx, "取消")),
             ),
             FilledButton(
               onPressed: () => Navigator.of(ctx).pop(true),
-              child: const Text('确定'),
+              child: Text(ui(ctx, "确定")),
             ),
           ],
         ),
       ),
     );
     if (mounted && saved == true) {
-      setState(() => _fields
-        ..clear()
-        ..addAll(ordered));
+      setState(
+        () => _fields
+          ..clear()
+          ..addAll(ordered),
+      );
     }
   }
 
   /// 扫描 2FA (TOTP) 二维码并自动填入密钥（以及可选的发行方/账号）
   Future<void> _scanTotpQr(_EditableField field) async {
     final scanned = await Navigator.of(context).push<String>(
-      MaterialPageRoute<String>(
-        builder: (_) => const TotpQrScannerScreen(),
-      ),
+      MaterialPageRoute<String>(builder: (_) => const TotpQrScannerScreen()),
     );
     if (scanned == null || scanned.trim().isEmpty || !mounted) return;
     final parsed = TotpConfig.tryParse(scanned);
@@ -357,9 +380,11 @@ class _ItemEditorScreenState extends ConsumerState<ItemEditorScreen> {
         final account = parsed.accountName?.trim() ?? '';
         if (account.isNotEmpty) {
           final loginField = _fields
-              .where((f) =>
-                  (f.fieldType == 'login' || f.fieldType == 'email') &&
-                  f.controller.text.trim().isEmpty)
+              .where(
+                (f) =>
+                    (f.fieldType == 'login' || f.fieldType == 'email') &&
+                    f.controller.text.trim().isEmpty,
+              )
               .firstOrNull;
           if (loginField != null) {
             loginField.controller.text = account;
@@ -381,11 +406,11 @@ class _ItemEditorScreenState extends ConsumerState<ItemEditorScreen> {
     var pinLength = preferences.pinLength;
 
     GeneratorPreferences currentOptions() => GeneratorPreferences(
-          mode: mode,
-          password: options,
-          wordCount: wordCount,
-          pinLength: pinLength,
-        );
+      mode: mode,
+      password: options,
+      wordCount: wordCount,
+      pinLength: pinLength,
+    );
     String buildPwd() => currentOptions().generate(generator);
     void remember() => store.save(currentOptions(), editor: true);
 
@@ -407,25 +432,24 @@ class _ItemEditorScreenState extends ConsumerState<ItemEditorScreen> {
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
                     Text(
-                      '自定义生成密码',
-                      style: Theme.of(ctx).textTheme.titleMedium?.copyWith(
-                            fontWeight: FontWeight.bold,
-                          ),
+                      ui(ctx, "自定义生成密码"),
+                      style: Theme.of(ctx).textTheme.titleMedium
+                          ?.copyWith(fontWeight: FontWeight.bold),
                     ),
                     const SizedBox(height: 12),
                     SegmentedButton<GeneratorMode>(
-                      segments: const [
+                      segments: [
                         ButtonSegment(
                           value: GeneratorMode.password,
-                          label: Text('随机密码'),
+                          label: Text(ui(ctx, "随机密码")),
                         ),
                         ButtonSegment(
                           value: GeneratorMode.passphrase,
-                          label: Text('可读口令'),
+                          label: Text(ui(ctx, "可读口令")),
                         ),
                         ButtonSegment(
                           value: GeneratorMode.pin,
-                          label: Text('PIN 码'),
+                          label: Text(ui(ctx, "PIN 码")),
                         ),
                       ],
                       selected: {mode},
@@ -441,7 +465,9 @@ class _ItemEditorScreenState extends ConsumerState<ItemEditorScreen> {
                     Container(
                       padding: const EdgeInsets.all(14),
                       decoration: BoxDecoration(
-                        color: Theme.of(ctx).colorScheme.surfaceContainerHighest,
+                        color: Theme.of(ctx)
+                            .colorScheme
+                            .surfaceContainerHighest,
                         borderRadius: BorderRadius.circular(12),
                       ),
                       child: Column(
@@ -459,7 +485,7 @@ class _ItemEditorScreenState extends ConsumerState<ItemEditorScreen> {
                                 ),
                               ),
                               IconButton(
-                                tooltip: '换一个',
+                                tooltip: ui(ctx, "换一个"),
                                 icon: const Icon(Icons.refresh_rounded),
                                 onPressed: () =>
                                     setSheetState(() => preview = buildPwd()),
@@ -475,7 +501,7 @@ class _ItemEditorScreenState extends ConsumerState<ItemEditorScreen> {
                     if (mode == GeneratorMode.password) ...[
                       Row(
                         children: [
-                          Text('长度: ${options.length}'),
+                          Text(ui(ctx, "长度: {0}", [options.length])),
                           Expanded(
                             child: Slider(
                               min: 6,
@@ -496,7 +522,7 @@ class _ItemEditorScreenState extends ConsumerState<ItemEditorScreen> {
                         runSpacing: 4,
                         children: [
                           FilterChip(
-                            label: const Text('A-Z 大写'),
+                            label: Text(ui(ctx, "A-Z 大写")),
                             selected: options.includeUppercase,
                             onSelected: (v) => setSheetState(() {
                               options = options.copyWith(includeUppercase: v);
@@ -505,7 +531,7 @@ class _ItemEditorScreenState extends ConsumerState<ItemEditorScreen> {
                             }),
                           ),
                           FilterChip(
-                            label: const Text('a-z 小写'),
+                            label: Text(ui(ctx, "a-z 小写")),
                             selected: options.includeLowercase,
                             onSelected: (v) => setSheetState(() {
                               options = options.copyWith(includeLowercase: v);
@@ -514,7 +540,7 @@ class _ItemEditorScreenState extends ConsumerState<ItemEditorScreen> {
                             }),
                           ),
                           FilterChip(
-                            label: const Text('0-9 数字'),
+                            label: Text(ui(ctx, "0-9 数字")),
                             selected: options.includeDigits,
                             onSelected: (v) => setSheetState(() {
                               options = options.copyWith(includeDigits: v);
@@ -523,7 +549,7 @@ class _ItemEditorScreenState extends ConsumerState<ItemEditorScreen> {
                             }),
                           ),
                           FilterChip(
-                            label: const Text('!@# 符号'),
+                            label: Text(ui(ctx, "!@# 符号")),
                             selected: options.includeSymbols,
                             onSelected: (v) => setSheetState(() {
                               options = options.copyWith(includeSymbols: v);
@@ -532,7 +558,7 @@ class _ItemEditorScreenState extends ConsumerState<ItemEditorScreen> {
                             }),
                           ),
                           FilterChip(
-                            label: const Text('排除易混淆'),
+                            label: Text(ui(ctx, "排除易混淆")),
                             selected: options.excludeAmbiguous,
                             onSelected: (v) => setSheetState(() {
                               options = options.copyWith(excludeAmbiguous: v);
@@ -545,7 +571,7 @@ class _ItemEditorScreenState extends ConsumerState<ItemEditorScreen> {
                     ] else if (mode == GeneratorMode.passphrase) ...[
                       Row(
                         children: [
-                          Text('词数: $wordCount'),
+                          Text(ui(ctx, "词数: {0}", [wordCount])),
                           Expanded(
                             child: Slider(
                               min: 3,
@@ -564,7 +590,7 @@ class _ItemEditorScreenState extends ConsumerState<ItemEditorScreen> {
                     ] else ...[
                       Row(
                         children: [
-                          Text('PIN 位数: $pinLength'),
+                          Text(ui(ctx, "PIN 位数: {0}", [pinLength])),
                           Expanded(
                             child: Slider(
                               min: 4,
@@ -584,7 +610,7 @@ class _ItemEditorScreenState extends ConsumerState<ItemEditorScreen> {
                     const SizedBox(height: 16),
                     FilledButton(
                       onPressed: () => Navigator.of(ctx).pop(preview),
-                      child: const Text('使用此密码'),
+                      child: Text(ui(ctx, "使用此密码")),
                     ),
                   ],
                 ),
@@ -602,10 +628,9 @@ class _ItemEditorScreenState extends ConsumerState<ItemEditorScreen> {
 
   /// 最近使用的账号/邮箱快速选择器
   Future<void> _openRecentAccountsPicker(_EditableField field) async {
-    final items = ref.read(vaultSessionProvider).items
-        .where((i) => !i.isDeleted)
-        .toList()
-      ..sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
+    final items =
+        ref.read(vaultSessionProvider).items.where((i) => !i.isDeleted).toList()
+          ..sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
 
     final recentAccounts = <String>[];
     final seen = <String>{};
@@ -620,9 +645,8 @@ class _ItemEditorScreenState extends ConsumerState<ItemEditorScreen> {
     }
 
     if (recentAccounts.isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('暂无最近使用过的账号记录')),
-      );
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(ui(context, "暂无最近使用过的账号记录"))));
       return;
     }
 
@@ -633,9 +657,9 @@ class _ItemEditorScreenState extends ConsumerState<ItemEditorScreen> {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            const ListTile(
+            ListTile(
               title: Text(
-                '选择最近使用的账号',
+                ui(ctx, "选择最近使用的账号"),
                 style: TextStyle(fontWeight: FontWeight.bold),
               ),
             ),
@@ -666,7 +690,7 @@ class _ItemEditorScreenState extends ConsumerState<ItemEditorScreen> {
     if (!mounted) return;
     if (apps.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('未获取到已安装应用列表，可手动输入应用包名')),
+        SnackBar(content: Text(ui(context, "未获取到已安装应用列表，可手动输入应用包名"))),
       );
       return;
     }
@@ -682,10 +706,12 @@ class _ItemEditorScreenState extends ConsumerState<ItemEditorScreen> {
           final filtered = q.isEmpty
               ? apps
               : apps
-                  .where((a) =>
-                      a.label.toLowerCase().contains(q) ||
-                      a.packageName.toLowerCase().contains(q))
-                  .toList();
+                    .where(
+                      (a) =>
+                          a.label.toLowerCase().contains(q) ||
+                          a.packageName.toLowerCase().contains(q),
+                    )
+                    .toList();
           return DraggableScrollableSheet(
             expand: false,
             initialChildSize: 0.72,
@@ -698,9 +724,9 @@ class _ItemEditorScreenState extends ConsumerState<ItemEditorScreen> {
                   child: TextField(
                     autofocus: true,
                     onChanged: (v) => setSheetState(() => query = v),
-                    decoration: const InputDecoration(
+                    decoration: InputDecoration(
                       prefixIcon: Icon(Icons.search_rounded),
-                      hintText: '搜索手机已安装应用名称或包名...',
+                      hintText: ui(ctx, "搜索手机已安装应用名称或包名..."),
                       border: OutlineInputBorder(),
                       isDense: true,
                     ),
@@ -713,7 +739,10 @@ class _ItemEditorScreenState extends ConsumerState<ItemEditorScreen> {
                     itemBuilder: (_, i) {
                       final app = filtered[i];
                       return ListTile(
-                        leading: _AppIconThumb(iconBytes: app.iconBytes, size: 40),
+                        leading: _AppIconThumb(
+                          iconBytes: app.iconBytes,
+                          size: 40,
+                        ),
                         title: Text(
                           app.label,
                           style: const TextStyle(fontWeight: FontWeight.w600),
@@ -759,7 +788,8 @@ class _ItemEditorScreenState extends ConsumerState<ItemEditorScreen> {
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setDlgState) {
-          final previewBg = VaultCardStyle.parseHex(tempColor) ??
+          final previewBg =
+              VaultCardStyle.parseHex(tempColor) ??
               Theme.of(ctx).colorScheme.primary;
           final previewIcon =
               VaultCardStyle.iconByName(tempIcon) ?? _headerIcon;
@@ -772,7 +802,7 @@ class _ItemEditorScreenState extends ConsumerState<ItemEditorScreen> {
                   child: Icon(previewIcon, color: Colors.white, size: 20),
                 ),
                 const SizedBox(width: 12),
-                const Text('选择图标与配色'),
+                Text(ui(ctx, "选择图标与配色")),
               ],
             ),
             content: SizedBox(
@@ -783,7 +813,7 @@ class _ItemEditorScreenState extends ConsumerState<ItemEditorScreen> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      '卡片配色',
+                      ui(ctx, "卡片配色"),
                       style: Theme.of(ctx).textTheme.labelMedium,
                     ),
                     const SizedBox(height: 8),
@@ -813,7 +843,7 @@ class _ItemEditorScreenState extends ConsumerState<ItemEditorScreen> {
                       mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       children: [
                         Text(
-                          '常用项目图标',
+                          ui(ctx, "常用项目图标"),
                           style: Theme.of(ctx).textTheme.labelMedium,
                         ),
                         if (tempIcon != null)
@@ -821,9 +851,8 @@ class _ItemEditorScreenState extends ConsumerState<ItemEditorScreen> {
                             style: TextButton.styleFrom(
                               visualDensity: VisualDensity.compact,
                             ),
-                            onPressed: () =>
-                                setDlgState(() => tempIcon = null),
-                            child: const Text('恢复默认'),
+                            onPressed: () => setDlgState(() => tempIcon = null),
+                            child: Text(ui(ctx, "恢复默认")),
                           ),
                       ],
                     ),
@@ -833,10 +862,10 @@ class _ItemEditorScreenState extends ConsumerState<ItemEditorScreen> {
                       physics: const NeverScrollableScrollPhysics(),
                       gridDelegate:
                           const SliverGridDelegateWithFixedCrossAxisCount(
-                        crossAxisCount: 6,
-                        mainAxisSpacing: 8,
-                        crossAxisSpacing: 8,
-                      ),
+                            crossAxisCount: 6,
+                            mainAxisSpacing: 8,
+                            crossAxisSpacing: 8,
+                          ),
                       itemCount: VaultCardStyle.icons.length,
                       itemBuilder: (_, idx) {
                         final entry = VaultCardStyle.icons[idx];
@@ -845,15 +874,14 @@ class _ItemEditorScreenState extends ConsumerState<ItemEditorScreen> {
                           message: entry.label,
                           child: InkWell(
                             borderRadius: BorderRadius.circular(10),
-                            onTap: () =>
-                                setDlgState(() => tempIcon = entry.id),
+                            onTap: () => setDlgState(() => tempIcon = entry.id),
                             child: Container(
                               decoration: BoxDecoration(
                                 color: selected
                                     ? previewBg
                                     : Theme.of(ctx)
-                                        .colorScheme
-                                        .surfaceContainerHighest,
+                                          .colorScheme
+                                          .surfaceContainerHighest,
                                 borderRadius: BorderRadius.circular(10),
                               ),
                               child: Icon(
@@ -862,8 +890,8 @@ class _ItemEditorScreenState extends ConsumerState<ItemEditorScreen> {
                                 color: selected
                                     ? Colors.white
                                     : Theme.of(ctx)
-                                        .colorScheme
-                                        .onSurfaceVariant,
+                                          .colorScheme
+                                          .onSurfaceVariant,
                               ),
                             ),
                           ),
@@ -877,11 +905,11 @@ class _ItemEditorScreenState extends ConsumerState<ItemEditorScreen> {
             actions: [
               TextButton(
                 onPressed: () => Navigator.of(ctx).pop(false),
-                child: const Text('取消'),
+                child: Text(ui(ctx, "取消")),
               ),
               FilledButton(
                 onPressed: () => Navigator.of(ctx).pop(true),
-                child: const Text('确定'),
+                child: Text(ui(ctx, "确定")),
               ),
             ],
           );
@@ -904,7 +932,7 @@ class _ItemEditorScreenState extends ConsumerState<ItemEditorScreen> {
     final picked = await showDialog<String?>(
       context: context,
       builder: (ctx) => SimpleDialog(
-        title: const Text('选择分类'),
+        title: Text(ui(ctx, "选择分类")),
         children: [
           ListTile(
             leading: Icon(
@@ -912,7 +940,7 @@ class _ItemEditorScreenState extends ConsumerState<ItemEditorScreen> {
                   ? Icons.radio_button_checked_rounded
                   : Icons.radio_button_off_rounded,
             ),
-            title: const Text('未分类'),
+            title: Text(ui(ctx, "未分类")),
             onTap: () => Navigator.of(ctx).pop(''),
           ),
           for (final f in folders)
@@ -928,29 +956,29 @@ class _ItemEditorScreenState extends ConsumerState<ItemEditorScreen> {
           const Divider(),
           ListTile(
             leading: const Icon(Icons.create_new_folder_outlined),
-            title: const Text('新建分类...'),
+            title: Text(ui(ctx, "新建分类...")),
             onTap: () async {
               final ctrl = TextEditingController();
               final name = await showDialog<String>(
                 context: ctx,
                 builder: (c2) => AlertDialog(
-                  title: const Text('新建分类'),
+                  title: Text(ui(c2, "新建分类")),
                   content: TextField(
                     controller: ctrl,
                     autofocus: true,
-                    decoration: const InputDecoration(
-                      labelText: '分类名称',
+                    decoration: InputDecoration(
+                      labelText: ui(c2, "分类名称"),
                       border: OutlineInputBorder(),
                     ),
                   ),
                   actions: [
                     TextButton(
                       onPressed: () => Navigator.of(c2).pop(),
-                      child: const Text('取消'),
+                      child: Text(ui(c2, "取消")),
                     ),
                     FilledButton(
                       onPressed: () => Navigator.of(c2).pop(ctrl.text.trim()),
-                      child: const Text('创建'),
+                      child: Text(ui(c2, "创建")),
                     ),
                   ],
                 ),
@@ -982,24 +1010,24 @@ class _ItemEditorScreenState extends ConsumerState<ItemEditorScreen> {
     final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Text('管理标签'),
+        title: Text(ui(ctx, "管理标签")),
         content: TextField(
           controller: ctrl,
           autofocus: true,
-          decoration: const InputDecoration(
-            labelText: '标签（多个用逗号分隔）',
-            hintText: '如 工作, 常用, 金融',
+          decoration: InputDecoration(
+            labelText: ui(ctx, "标签（多个用逗号分隔）"),
+            hintText: ui(ctx, "如 工作, 常用, 金融"),
             border: OutlineInputBorder(),
           ),
         ),
         actions: [
           TextButton(
             onPressed: () => Navigator.of(ctx).pop(false),
-            child: const Text('取消'),
+            child: Text(ui(ctx, "取消")),
           ),
           FilledButton(
             onPressed: () => Navigator.of(ctx).pop(true),
-            child: const Text('确定'),
+            child: Text(ui(ctx, "确定")),
           ),
         ],
       ),
@@ -1024,7 +1052,7 @@ class _ItemEditorScreenState extends ConsumerState<ItemEditorScreen> {
     final existing = widget.existingItem;
     if (existing == null) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('请先点击左上角 ✓ 保存卡片，再添加加密附件')),
+        SnackBar(content: Text(ui(context, "请先点击左上角 ✓ 保存卡片，再添加加密附件"))),
       );
       return;
     }
@@ -1034,7 +1062,9 @@ class _ItemEditorScreenState extends ConsumerState<ItemEditorScreen> {
     if (files.isEmpty) return;
     final file = files.first;
     final bytes = await file.readAsBytes();
-    await ref.read(vaultRepositoryProvider).addAttachment(
+    await ref
+        .read(vaultRepositoryProvider)
+        .addAttachment(
           itemId: existing.id,
           fileName: file.name,
           plaintextBytes: bytes,
@@ -1043,7 +1073,7 @@ class _ItemEditorScreenState extends ConsumerState<ItemEditorScreen> {
     ref.read(vaultSessionProvider.notifier).refreshAll();
     if (mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('已加密添加：${file.name}')),
+        SnackBar(content: Text(ui(context, "已加密添加：{0}", [file.name]))),
       );
     }
   }
@@ -1051,9 +1081,8 @@ class _ItemEditorScreenState extends ConsumerState<ItemEditorScreen> {
   Future<void> _save() async {
     final title = _titleController.text.trim();
     if (title.isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('请填写卡片标题')),
-      );
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(ui(context, "请填写卡片标题"))));
       return;
     }
 
@@ -1104,13 +1133,15 @@ class _ItemEditorScreenState extends ConsumerState<ItemEditorScreen> {
         totpUri = val;
       } else {
         key = 'custom:${customFields.length}';
-        customFields.add(CustomField(
-          id: f.id,
-          label: f.label,
-          value: f.fieldType == 'password' ? f.controller.text : val,
-          isProtected: spec.isSensitive,
-          fieldType: f.fieldType,
-        ));
+        customFields.add(
+          CustomField(
+            id: f.id,
+            label: f.label,
+            value: f.fieldType == 'password' ? f.controller.text : val,
+            isProtected: spec.isSensitive,
+            fieldType: f.fieldType,
+          ),
+        );
       }
       fieldLayout.add((key: key, label: f.label));
     }
@@ -1161,16 +1192,16 @@ class _ItemEditorScreenState extends ConsumerState<ItemEditorScreen> {
     } catch (_) {
       if (mounted) {
         setState(() => _saving = false);
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('保存失败，编辑内容仍保留')),
-        );
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(ui(context, "保存失败，编辑内容仍保留"))));
       }
       return;
     } finally {
       if (_session.mounted) _session.resumeAutoLock();
     }
 
-    if (mounted && _editorRoute?.isCurrent == true &&
+    if (mounted &&
+        _editorRoute?.isCurrent == true &&
         ref.read(vaultSessionProvider).status == VaultAuthStatus.unlocked) {
       if (identical(_session.preserveOpenEditor, _preserveDraft)) {
         _session.preserveOpenEditor = null;
@@ -1186,13 +1217,14 @@ class _ItemEditorScreenState extends ConsumerState<ItemEditorScreen> {
     if (status == VaultAuthStatus.locked) return const SizedBox.shrink();
     final generator = ref.watch(passwordGeneratorProvider);
     final theme = Theme.of(context);
-    final accent = VaultCardStyle.parseHex(_colorHex) ?? theme.colorScheme.primary;
+    final accent =
+        VaultCardStyle.parseHex(_colorHex) ?? theme.colorScheme.primary;
     final history = widget.existingItem?.payload.passwordHistory ?? const [];
 
     return Scaffold(
       appBar: AppBar(
         leading: IconButton(
-          tooltip: '保存',
+          tooltip: ui(context, "保存"),
           icon: _saving
               ? const SizedBox(
                   width: 20,
@@ -1204,27 +1236,25 @@ class _ItemEditorScreenState extends ConsumerState<ItemEditorScreen> {
         ),
         title: Text(
           widget.existingItem != null
-              ? '编辑卡片'
-              : (widget.template?.name ?? _itemType.labelZh),
+              ? ui(context, "编辑卡片")
+              : ui(context, widget.template?.name ?? _itemType.labelZh),
           style: const TextStyle(fontSize: 17),
         ),
         actions: [
           IconButton(
-            tooltip: '分类',
+            tooltip: ui(context, "分类"),
             icon: Icon(
-              _folderId != null
-                  ? Icons.folder_rounded
-                  : Icons.folder_outlined,
+              _folderId != null ? Icons.folder_rounded : Icons.folder_outlined,
             ),
             onPressed: _pickFolderDialog,
           ),
           IconButton(
-            tooltip: '标签',
+            tooltip: ui(context, "标签"),
             icon: const Icon(Icons.label_outline_rounded),
             onPressed: _editTagsDialog,
           ),
           IconButton(
-            tooltip: _isFavorite ? '取消收藏' : '收藏',
+            tooltip: _isFavorite ? ui(context, "取消收藏") : ui(context, "收藏"),
             icon: Icon(
               _isFavorite ? Icons.star_rounded : Icons.star_outline_rounded,
               color: _isFavorite ? Colors.amber.shade700 : null,
@@ -1232,7 +1262,7 @@ class _ItemEditorScreenState extends ConsumerState<ItemEditorScreen> {
             onPressed: () => setState(() => _isFavorite = !_isFavorite),
           ),
           IconButton(
-            tooltip: '放弃返回',
+            tooltip: ui(context, "放弃返回"),
             icon: const Icon(Icons.close_rounded),
             onPressed: () => Navigator.of(context).pop(),
           ),
@@ -1249,9 +1279,9 @@ class _ItemEditorScreenState extends ConsumerState<ItemEditorScreen> {
                   controller: _titleController,
                   onChanged: (_) => _session.recordUserActivity(),
                   style: theme.textTheme.titleLarge,
-                  decoration: const InputDecoration(
-                    labelText: '标题',
-                    hintText: '输入卡片名称',
+                  decoration: InputDecoration(
+                    labelText: ui(context, "标题"),
+                    hintText: ui(context, "输入卡片名称"),
                     border: UnderlineInputBorder(),
                   ),
                 ),
@@ -1286,7 +1316,7 @@ class _ItemEditorScreenState extends ConsumerState<ItemEditorScreen> {
                               .where((f) => f.id == _folderId)
                               .firstOrNull
                               ?.name ??
-                          '已分类',
+                          ui(context, "已分类"),
                       style: const TextStyle(fontSize: 12),
                     ),
                     visualDensity: VisualDensity.compact,
@@ -1311,7 +1341,7 @@ class _ItemEditorScreenState extends ConsumerState<ItemEditorScreen> {
               child: TextButton.icon(
                 onPressed: _reorderFields,
                 icon: const Icon(Icons.sort_rounded),
-                label: const Text('排序项目'),
+                label: Text(ui(context, "排序项目")),
               ),
             ),
           // 动态下划线字段列表
@@ -1335,15 +1365,17 @@ class _ItemEditorScreenState extends ConsumerState<ItemEditorScreen> {
                         children: [
                           Icon(spec.icon, size: 18),
                           const SizedBox(width: 10),
-                          Text(spec.labelZh),
+                          Text(ui(ctx, spec.labelZh)),
                         ],
                       ),
                     ),
                   )
                   .toList(),
               child: Container(
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 20, vertical: 10),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 20,
+                  vertical: 10,
+                ),
                 decoration: BoxDecoration(
                   color: theme.colorScheme.surfaceContainerHighest,
                   borderRadius: BorderRadius.circular(8),
@@ -1351,11 +1383,14 @@ class _ItemEditorScreenState extends ConsumerState<ItemEditorScreen> {
                 child: Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    Icon(Icons.add_rounded,
-                        size: 18, color: theme.colorScheme.onSurfaceVariant),
+                    Icon(
+                      Icons.add_rounded,
+                      size: 18,
+                      color: theme.colorScheme.onSurfaceVariant,
+                    ),
                     const SizedBox(width: 6),
                     Text(
-                      '添加其它条目',
+                      ui(context, "添加其它条目"),
                       style: TextStyle(
                         color: theme.colorScheme.onSurfaceVariant,
                         fontWeight: FontWeight.w500,
@@ -1378,9 +1413,11 @@ class _ItemEditorScreenState extends ConsumerState<ItemEditorScreen> {
               ),
               child: ExpansionTile(
                 leading: const Icon(Icons.history_rounded, size: 20),
-                title: Text('历史密码 (${history.length})'),
+                title: Text(ui(context, "历史密码 ({0})", [history.length])),
                 trailing: IconButton(
-                  tooltip: _showHistoryPasswords ? '隐藏' : '显示',
+                  tooltip: _showHistoryPasswords
+                      ? ui(context, "隐藏")
+                      : ui(context, "显示"),
                   icon: Icon(
                     _showHistoryPasswords
                         ? Icons.visibility_off_rounded
@@ -1409,10 +1446,12 @@ class _ItemEditorScreenState extends ConsumerState<ItemEditorScreen> {
                               .where((f) => f.fieldType == 'password')
                               .firstOrNull;
                           if (pwdField != null) {
-                            setState(() => pwdField.controller.text = h.password);
+                            setState(
+                              () => pwdField.controller.text = h.password,
+                            );
                           }
                         },
-                        child: const Text('填入'),
+                        child: Text(ui(context, "填入")),
                       ),
                     ),
                 ],
@@ -1427,9 +1466,9 @@ class _ItemEditorScreenState extends ConsumerState<ItemEditorScreen> {
             onChanged: (_) => _session.recordUserActivity(),
             maxLines: 4,
             minLines: 2,
-            decoration: const InputDecoration(
-              labelText: '笔记',
-              hintText: '输入备注或安全笔记...',
+            decoration: InputDecoration(
+              labelText: ui(context, "笔记"),
+              hintText: ui(context, "输入备注或安全笔记..."),
               border: UnderlineInputBorder(),
             ),
           ),
@@ -1446,8 +1485,8 @@ class _ItemEditorScreenState extends ConsumerState<ItemEditorScreen> {
               secondary: Icon(
                 _allowAutofill ? Icons.bolt_rounded : Icons.block_rounded,
               ),
-              title: const Text('允许自动填充'),
-              subtitle: const Text('关闭后，此密码不会出现在 Android 自动填充候选列表中'),
+              title: Text(ui(context, "允许自动填充")),
+              subtitle: Text(ui(context, "关闭后，此密码不会出现在 Android 自动填充候选列表中")),
               value: _allowAutofill,
               onChanged: (v) => setState(() => _allowAutofill = v),
             ),
@@ -1461,13 +1500,13 @@ class _ItemEditorScreenState extends ConsumerState<ItemEditorScreen> {
               FilledButton.tonalIcon(
                 onPressed: () => _attachFile(isImage: true),
                 icon: const Icon(Icons.image_outlined, size: 18),
-                label: const Text('附加图片'),
+                label: Text(ui(context, "附加图片")),
               ),
               const SizedBox(width: 12),
               FilledButton.tonalIcon(
                 onPressed: () => _attachFile(isImage: false),
                 icon: const Icon(Icons.attach_file_rounded, size: 18),
-                label: const Text('附件'),
+                label: Text(ui(context, "附件")),
               ),
             ],
           ),
@@ -1487,8 +1526,9 @@ class _ItemEditorScreenState extends ConsumerState<ItemEditorScreen> {
         field.fieldType == 'login' || field.fieldType == 'email';
     final isApp = field.fieldType == 'app';
     final isTotp = field.fieldType == 'totp';
-    final strength =
-        isPassword ? generator.evaluateStrength(field.controller.text) : null;
+    final strength = isPassword
+        ? generator.evaluateStrength(field.controller.text)
+        : null;
     final totpParsed = isTotp && field.controller.text.trim().isNotEmpty
         ? TotpConfig.tryParse(field.controller.text)
         : null;
@@ -1518,7 +1558,7 @@ class _ItemEditorScreenState extends ConsumerState<ItemEditorScreen> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      field.label,
+                      ui(context, field.label),
                       style: theme.textTheme.labelSmall?.copyWith(
                         color: theme.colorScheme.onSurfaceVariant,
                       ),
@@ -1542,7 +1582,7 @@ class _ItemEditorScreenState extends ConsumerState<ItemEditorScreen> {
                 ),
               ),
               IconButton(
-                tooltip: '更换应用',
+                tooltip: ui(context, "更换应用"),
                 icon: Icon(
                   Icons.apps_rounded,
                   size: 20,
@@ -1551,7 +1591,7 @@ class _ItemEditorScreenState extends ConsumerState<ItemEditorScreen> {
                 onPressed: () => _openInstalledAppPicker(field),
               ),
               IconButton(
-                tooltip: '删除此字段',
+                tooltip: ui(context, "删除此字段"),
                 icon: Icon(
                   Icons.close_rounded,
                   size: 18,
@@ -1592,10 +1632,12 @@ class _ItemEditorScreenState extends ConsumerState<ItemEditorScreen> {
             if (isPassword || isTotp) setState(() {});
           },
           decoration: InputDecoration(
-            labelText: field.label,
+            labelText: field.fieldType == 'text'
+                ? field.label
+                : ui(context, field.label),
             hintText: isTotp
-                ? '扫描二维码或输入 Base32 / otpauth://'
-                : (isApp ? '点击选择手机已安装应用（自动填充标题）' : null),
+                ? ui(context, "扫描二维码或输入 Base32 / otpauth://")
+                : (isApp ? ui(context, "点击选择手机已安装应用（自动填充标题）") : null),
             border: const UnderlineInputBorder(),
             isDense: true,
             suffixIcon: Row(
@@ -1603,7 +1645,7 @@ class _ItemEditorScreenState extends ConsumerState<ItemEditorScreen> {
               children: [
                 if (isLoginOrEmail)
                   IconButton(
-                    tooltip: '选择最近使用的账号',
+                    tooltip: ui(context, "选择最近使用的账号"),
                     icon: Icon(
                       Icons.person_outline_rounded,
                       size: 20,
@@ -1613,7 +1655,7 @@ class _ItemEditorScreenState extends ConsumerState<ItemEditorScreen> {
                   ),
                 if (isPassword)
                   IconButton(
-                    tooltip: '自定义生成密码',
+                    tooltip: ui(context, "自定义生成密码"),
                     icon: Icon(
                       Icons.key_rounded,
                       size: 20,
@@ -1623,7 +1665,7 @@ class _ItemEditorScreenState extends ConsumerState<ItemEditorScreen> {
                   ),
                 if (isTotp)
                   IconButton(
-                    tooltip: '扫描 2FA 二维码',
+                    tooltip: ui(context, "扫描 2FA 二维码"),
                     icon: Icon(
                       Icons.qr_code_scanner_rounded,
                       size: 20,
@@ -1633,7 +1675,7 @@ class _ItemEditorScreenState extends ConsumerState<ItemEditorScreen> {
                   ),
                 if (isApp)
                   IconButton(
-                    tooltip: '选择手机已安装应用',
+                    tooltip: ui(context, "选择手机已安装应用"),
                     icon: Icon(
                       Icons.apps_rounded,
                       size: 20,
@@ -1642,7 +1684,7 @@ class _ItemEditorScreenState extends ConsumerState<ItemEditorScreen> {
                     onPressed: () => _openInstalledAppPicker(field),
                   ),
                 IconButton(
-                  tooltip: '删除此字段',
+                  tooltip: ui(context, "删除此字段"),
                   icon: Icon(
                     Icons.close_rounded,
                     size: 18,
@@ -1659,7 +1701,9 @@ class _ItemEditorScreenState extends ConsumerState<ItemEditorScreen> {
             ),
           ),
         ),
-        if (isPassword && strength != null && field.controller.text.isNotEmpty) ...[
+        if (isPassword &&
+            strength != null &&
+            field.controller.text.isNotEmpty) ...[
           const SizedBox(height: 6),
           _FiveSegmentStrengthBar(score: strength.score),
         ],
@@ -1678,8 +1722,11 @@ class _ItemEditorScreenState extends ConsumerState<ItemEditorScreen> {
               Expanded(
                 child: Text(
                   totpParsed != null
-                      ? '已识别 2FA 密钥（${totpParsed.digits} 位 / ${totpParsed.period} 秒）'
-                      : '密钥格式无效，请点击右侧扫码或输入 Base32 / otpauth://',
+                      ? ui(context, "已识别 2FA 密钥（{0} 位 / {1} 秒）", [
+                          totpParsed.digits,
+                          totpParsed.period,
+                        ])
+                      : ui(context, "密钥格式无效，请点击右侧扫码或输入 Base32 / otpauth://"),
                   style: theme.textTheme.bodySmall?.copyWith(
                     color: totpParsed != null ? Colors.green : Colors.orange,
                   ),

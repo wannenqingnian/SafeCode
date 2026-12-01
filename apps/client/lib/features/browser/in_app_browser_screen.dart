@@ -1,6 +1,9 @@
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
+
+import '../../core/l10n/app_strings.dart';
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:webview_flutter/webview_flutter.dart';
 
@@ -20,8 +23,11 @@ String? credentialFillOrigin(String rawUrl, Iterable<String> savedUrls) {
     final raw = value.trim();
     if (raw.isEmpty) continue;
     final saved = Uri.tryParse(raw.contains('://') ? raw : 'https://$raw');
-    if (saved != null && saved.scheme == 'https' && saved.host.isNotEmpty &&
-        saved.userInfo.isEmpty && saved.origin == page.origin) {
+    if (saved != null &&
+        saved.scheme == 'https' &&
+        saved.host.isNotEmpty &&
+        saved.userInfo.isEmpty &&
+        saved.origin == page.origin) {
       return page.origin;
     }
   }
@@ -102,12 +108,17 @@ class _InAppBrowserScreenState extends ConsumerState<InAppBrowserScreen> {
     if (!mounted) return;
     final session = ref.read(vaultSessionProvider);
     final item = ref.read(vaultRepositoryProvider).getItemById(selection.id);
-    final origin = item == null ? null : credentialFillOrigin(page ?? '', item.payload.urls);
-    if (session.status != VaultAuthStatus.unlocked || item == null ||
-        item.isDeleted || item.payload.isArchived || !item.payload.allowAutofill ||
+    final origin = item == null
+        ? null
+        : credentialFillOrigin(page ?? '', item.payload.urls);
+    if (session.status != VaultAuthStatus.unlocked ||
+        item == null ||
+        item.isDeleted ||
+        item.payload.isArchived ||
+        !item.payload.allowAutofill ||
         origin == null) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('网页与条目网址不匹配，或该条目不可自动填充')),
+        SnackBar(content: Text(ui(context, "网页与条目网址不匹配，或该条目不可自动填充"))),
       );
       return;
     }
@@ -118,7 +129,8 @@ class _InAppBrowserScreenState extends ConsumerState<InAppBrowserScreen> {
     final uJson = jsonEncode(username);
     final pJson = jsonEncode(password);
 
-    final js = '''
+    final js =
+        '''
 (function() {
   if (window.location.origin !== ${jsonEncode(origin)}) return 0;
   function setNativeValue(el, val) {
@@ -157,9 +169,9 @@ class _InAppBrowserScreenState extends ConsumerState<InAppBrowserScreen> {
       final filled = await _controller.runJavaScriptReturningResult(js);
       if (!mounted) return;
       if (filled.toString() == '0') {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('页面已跳转或没有可填充的输入框')),
-        );
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text(ui(context, "页面已跳转或没有可填充的输入框"))));
         return;
       }
       // 若开启自动复制动态口令且条目含 2FA，同时复制 2FA 验证码
@@ -173,14 +185,18 @@ class _InAppBrowserScreenState extends ConsumerState<InAppBrowserScreen> {
       }
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('已尝试向网页填入「${item.payload.title}」的凭据')),
+          SnackBar(
+            content: Text(
+              ui(context, "已尝试向网页填入「{0}」的凭据", [item.payload.title]),
+            ),
+          ),
         );
       }
     } catch (e) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('自动填入失败：$e')),
-        );
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text(ui(context, "自动填入失败：{0}", [e]))));
       }
     }
   }
@@ -196,14 +212,16 @@ class _InAppBrowserScreenState extends ConsumerState<InAppBrowserScreen> {
         .read(vaultSessionProvider)
         .items
         .where(
-          (i) => !i.isDeleted && !i.payload.isArchived && i.payload.allowAutofill &&
+          (i) =>
+              !i.isDeleted &&
+              !i.payload.isArchived &&
+              i.payload.allowAutofill &&
               credentialFillOrigin(page ?? '', i.payload.urls) != null,
         )
         .toList();
     if (items.isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('当前网站没有可自动填充的条目')),
-      );
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(ui(context, "当前网站没有可自动填充的条目"))));
       return;
     }
     final chosen = await showModalBottomSheet<VaultItem>(
@@ -240,8 +258,8 @@ class _InAppBrowserScreenState extends ConsumerState<InAppBrowserScreen> {
           keyboardType: TextInputType.url,
           textInputAction: TextInputAction.go,
           style: const TextStyle(fontSize: 14),
-          decoration: const InputDecoration(
-            hintText: '输入网址...',
+          decoration: InputDecoration(
+            hintText: ui(context, "输入网址..."),
             border: InputBorder.none,
             isDense: true,
           ),
@@ -250,12 +268,12 @@ class _InAppBrowserScreenState extends ConsumerState<InAppBrowserScreen> {
         ),
         actions: [
           IconButton(
-            tooltip: '填入账号密码',
+            tooltip: ui(context, "填入账号密码"),
             icon: const Icon(Icons.key_rounded),
             onPressed: _pickAndFill,
           ),
           IconButton(
-            tooltip: '刷新',
+            tooltip: ui(context, "刷新"),
             icon: const Icon(Icons.refresh_rounded),
             onPressed: () => _controller.reload(),
           ),
@@ -275,7 +293,7 @@ class _InAppBrowserScreenState extends ConsumerState<InAppBrowserScreen> {
           mainAxisAlignment: MainAxisAlignment.spaceEvenly,
           children: [
             IconButton(
-              tooltip: '后退',
+              tooltip: ui(context, "后退"),
               icon: const Icon(Icons.arrow_back_ios_new_rounded, size: 18),
               onPressed: () async {
                 if (await _controller.canGoBack()) {
@@ -284,7 +302,7 @@ class _InAppBrowserScreenState extends ConsumerState<InAppBrowserScreen> {
               },
             ),
             IconButton(
-              tooltip: '前进',
+              tooltip: ui(context, "前进"),
               icon: const Icon(Icons.arrow_forward_ios_rounded, size: 18),
               onPressed: () async {
                 if (await _controller.canGoForward()) {
@@ -295,7 +313,7 @@ class _InAppBrowserScreenState extends ConsumerState<InAppBrowserScreen> {
             FilledButton.tonalIcon(
               onPressed: _pickAndFill,
               icon: const Icon(Icons.bolt_rounded, size: 18),
-              label: const Text('自动填入'),
+              label: Text(ui(context, "自动填入")),
             ),
           ],
         ),

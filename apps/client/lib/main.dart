@@ -4,6 +4,9 @@ import 'dart:ui' show AppExitResponse;
 
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
+
+import 'core/l10n/app_strings.dart';
+
 import 'package:flutter/services.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -136,8 +139,9 @@ class _SafeCodeAppState extends ConsumerState<SafeCodeApp> {
             });
             try {
               await repository.verifyMasterPassword(password);
-              if (context.mounted && route.isCurrent)
+              if (context.mounted && route.isCurrent) {
                 navigator.pop(sessionIsCurrent());
+              }
             } catch (_) {
               if (context.mounted) {
                 setState(() {
@@ -151,10 +155,12 @@ class _SafeCodeAppState extends ConsumerState<SafeCodeApp> {
           return AlertDialog(
             title: Text(
               creating
-                  ? (english ? 'Create a browser passkey' : '创建浏览器通行密钥')
+                  ? (english
+                        ? 'Create a browser passkey'
+                        : ui(context, "创建浏览器通行密钥"))
                   : (english
                         ? 'Sign in with a browser passkey'
-                        : '使用浏览器通行密钥登录'),
+                        : ui(context, "使用浏览器通行密钥登录")),
             ),
             content: SingleChildScrollView(
               child: Column(
@@ -172,9 +178,13 @@ class _SafeCodeAppState extends ConsumerState<SafeCodeApp> {
                     onChanged: (value) => password = value,
                     onSubmitted: (_) => unawaited(confirm()),
                     decoration: InputDecoration(
-                      labelText: english ? 'Master password' : '主密码',
+                      labelText: english
+                          ? 'Master password'
+                          : ui(context, "主密码"),
                       errorText: incorrect
-                          ? (english ? 'Verification failed' : '验证失败')
+                          ? (english
+                                ? 'Verification failed'
+                                : ui(context, "验证失败"))
                           : null,
                     ),
                   ),
@@ -190,7 +200,7 @@ class _SafeCodeAppState extends ConsumerState<SafeCodeApp> {
               ),
               FilledButton(
                 onPressed: checking ? null : confirm,
-                child: Text(english ? 'Verify' : '验证'),
+                child: Text(english ? 'Verify' : ui(context, "验证")),
               ),
             ],
           );
@@ -199,8 +209,9 @@ class _SafeCodeAppState extends ConsumerState<SafeCodeApp> {
     );
     final result = navigator.push(route);
     final timeout = Timer(remaining, () {
-      if (navigator.mounted && route.isActive)
+      if (navigator.mounted && route.isActive) {
         navigator.removeRoute(route, false);
+      }
     });
     try {
       return await result == true && sessionIsCurrent();
@@ -235,7 +246,8 @@ class _SafeCodeAppState extends ConsumerState<SafeCodeApp> {
     }
     final repo = ref.read(vaultRepositoryProvider);
     final draft = await repo.takeEditorDraft();
-    if (!mounted || draft == null ||
+    if (!mounted ||
+        draft == null ||
         ref.read(vaultSessionProvider).status != VaultAuthStatus.unlocked) {
       return;
     }
@@ -261,7 +273,8 @@ class _SafeCodeAppState extends ConsumerState<SafeCodeApp> {
   Widget build(BuildContext context) {
     final (mode, locale, seedColor, liquidGlass) = ref.watch(
       appThemeProvider.select(
-        (state) => (state.mode, state.locale, state.seedColor, state.liquidGlass),
+        (state) =>
+            (state.mode, state.locale, state.seedColor, state.liquidGlass),
       ),
     );
 
@@ -285,15 +298,12 @@ class _SafeCodeAppState extends ConsumerState<SafeCodeApp> {
       themeMode: mode,
       locale: locale,
       localizationsDelegates: const [
+        AppStrings.delegate,
         GlobalMaterialLocalizations.delegate,
         GlobalWidgetsLocalizations.delegate,
         GlobalCupertinoLocalizations.delegate,
       ],
-      supportedLocales: const [
-        Locale('zh', 'CN'),
-        Locale('zh', 'TW'),
-        Locale('en', 'US'),
-      ],
+      supportedLocales: AppStrings.supportedLocales,
       theme: LiquidGlassTheme.buildTheme(
         seedColor: seedColor,
         brightness: Brightness.light,

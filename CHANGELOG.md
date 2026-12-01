@@ -2,6 +2,15 @@
 
 > **重要提示：除 Android 端外，其余平台及组件（Windows / macOS / Linux / iOS / Web / 浏览器扩展 / 自托管同步服务端）均未经过实际测试。**
 
+## [v0.1.22] - 2026-12-01
+
+### 界面文案国际化重构、测试拆分与签名指纹校验
+- **文案国际化重构**：新增 `core/l10n/ui_translations.dart`，集中存放简体中文原文到英文 / 繁体中文的翻译映射；`AppStrings.translate()` 统一处理占位符替换与回退，设置页、保险库、自动填充、生成器、导入导出等界面文案均接入 `Localizations` 委托，支持运行时切换语言并即时生效。
+- **测试套件拆分**：原 `widget_test.dart` 拆分为主测试与 `autofill_widget_test.dart`、`editor_lock_widget_test.dart`、`vault_widget_test.dart` 三个专用文件，公共夹具提取到 `test/support/widget_fixtures.dart`（离线更新服务、内存生成器偏好、测试保险库会话与统一 override 集合）。新增 `isolatedWidgetTest` 辅助函数，在用例结束时先卸载界面再释放 mock，避免用例间互相污染。
+- **修复测试挂起**：共享夹具中 `autoSyncConnectivityProvider` 误用 `Stream.empty()`，导致自动同步协程永不结束、后续用例连续超时；已改为 `Stream.value([ConnectivityResult.wifi])`。修复后全部 19 个测试文件、75 条用例一次通过。
+- **Android 签名指纹校验**：`build.gradle.kts` 在正式构建时读取密钥库中选定条目的公钥证书，校验其 SHA-256 指纹必须与 `v0.1.21` 发布证书一致，避免误用其它密钥构建出无法覆盖升级的安装包。
+- **移除冗余模块**：删除 `core/security/security_analyzer.dart`（功能已被其它模块覆盖，无残留引用）。
+
 ## [v0.1.21] - 2026-12-01
 
 ### 安全加固：设备令牌过期与撤销、扩展快捷解锁改为会话级

@@ -67,7 +67,7 @@ class UpdateDownloadSource {
 class UpdateService {
   UpdateService({HttpClient? httpClient}) : _injectedClient = httpClient;
 
-  static const String currentVersion = '0.1.21';
+  static const String currentVersion = '0.1.22';
   static const projectUrl = 'https://github.com/wannenqingnian/SafeCode';
   static const String repoOwner = 'wannenqingnian';
   static const String repoName = 'SafeCode';

@@ -1,3 +1,6 @@
+import java.security.KeyStore
+import java.security.MessageDigest
+
 plugins {
     id("com.android.application")
     // The Flutter Gradle Plugin must be applied after the Android and Kotlin Gradle plugins.
@@ -60,6 +63,22 @@ val checkReleaseSigning = tasks.register("checkReleaseSigning") {
         check(hasReleaseSigning) {
             "Set SAFECODE_ANDROID_KEYSTORE, SAFECODE_ANDROID_STORE_PASSWORD, " +
                 "SAFECODE_ANDROID_KEY_ALIAS and SAFECODE_ANDROID_KEY_PASSWORD to build a release."
+        }
+        // Public certificate of the SafeCode release key first used in v0.1.21.
+        val expectedSigner = "4e9ed52a8833eadce0f0e075c46eeaef094d276e38461b9d63097a3635dde874"
+        val password = releaseStorePassword.get().toCharArray()
+        val keyStore = try {
+            KeyStore.getInstance(file(releaseStore.get()), password)
+        } finally {
+            password.fill('\u0000')
+        }
+        val alias = releaseKeyAlias.get()
+        val certificate = keyStore.getCertificate(alias)
+        check(keyStore.isKeyEntry(alias) && certificate != null &&
+            MessageDigest.getInstance("SHA-256").digest(certificate.encoded)
+                .joinToString("") { "%02x".format(it) } == expectedSigner
+        ) {
+            "The configured Android release signer does not match the SafeCode v0.1.21 certificate."
         }
     }
 }

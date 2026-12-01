@@ -1,6 +1,9 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+
+import '../../core/l10n/app_strings.dart';
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/crypto/totp_engine.dart';
@@ -41,7 +44,9 @@ class _ItemDetailScreenState extends ConsumerState<ItemDetailScreen> {
         ref.read(vaultSessionProvider.notifier).recordItemViewed(widget.itemId);
       }
     });
-    final initialItem = ref.read(vaultRepositoryProvider).getItemById(widget.itemId);
+    final initialItem = ref
+        .read(vaultRepositoryProvider)
+        .getItemById(widget.itemId);
     final appValues = [
       if (initialItem != null)
         for (final cf in initialItem.payload.customFields)
@@ -52,8 +57,8 @@ class _ItemDetailScreenState extends ConsumerState<ItemDetailScreen> {
           .read(androidSecurityProvider)
           .prefetchIconsForPackages(appValues)
           .then((ok) {
-        if (ok && mounted) setState(() {});
-      });
+            if (ok && mounted) setState(() {});
+          });
     }
     _totpTimer = Timer.periodic(const Duration(seconds: 1), (_) {
       _refreshTotp();
@@ -91,7 +96,7 @@ class _ItemDetailScreenState extends ConsumerState<ItemDetailScreen> {
     await sec.copySensitive(value);
     if (mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('$label ${sec.copyFeedbackText}')),
+        SnackBar(content: Text('$label ${ui(context, sec.copyFeedbackText)}')),
       );
     }
   }
@@ -104,8 +109,8 @@ class _ItemDetailScreenState extends ConsumerState<ItemDetailScreen> {
     );
     if (item == null) {
       return Scaffold(
-        appBar: AppBar(title: const Text('条目详情')),
-        body: const Center(child: Text('条目不存在或已删除')),
+        appBar: AppBar(title: Text(ui(context, "条目详情"))),
+        body: Center(child: Text(ui(context, "条目不存在或已删除"))),
       );
     }
 
@@ -114,10 +119,12 @@ class _ItemDetailScreenState extends ConsumerState<ItemDetailScreen> {
 
     return Scaffold(
       appBar: AppBar(
-        title: Text(payload.title.isEmpty ? '未命名条目' : payload.title),
+        title: Text(
+          payload.title.isEmpty ? ui(context, "未命名条目") : payload.title,
+        ),
         actions: [
           IconButton(
-            tooltip: item.isFavorite ? '取消收藏' : '收藏',
+            tooltip: item.isFavorite ? ui(context, "取消收藏") : ui(context, "收藏"),
             icon: Icon(
               item.isFavorite ? Icons.star_rounded : Icons.star_outline_rounded,
             ),
@@ -126,7 +133,9 @@ class _ItemDetailScreenState extends ConsumerState<ItemDetailScreen> {
           ),
           if (!item.isDeleted)
             IconButton(
-              tooltip: payload.isArchived ? '取消归档' : '归档',
+              tooltip: payload.isArchived
+                  ? ui(context, "取消归档")
+                  : ui(context, "归档"),
               icon: Icon(
                 payload.isArchived
                     ? Icons.unarchive_outlined
@@ -139,7 +148,11 @@ class _ItemDetailScreenState extends ConsumerState<ItemDetailScreen> {
                 if (context.mounted) {
                   ScaffoldMessenger.of(context).showSnackBar(
                     SnackBar(
-                      content: Text(payload.isArchived ? '已取消归档' : '已归档'),
+                      content: Text(
+                        payload.isArchived
+                            ? ui(context, "已取消归档")
+                            : ui(context, "已归档"),
+                      ),
                     ),
                   );
                 }
@@ -147,16 +160,17 @@ class _ItemDetailScreenState extends ConsumerState<ItemDetailScreen> {
             ),
           if (!item.isDeleted)
             IconButton(
-              tooltip: '编辑',
+              tooltip: ui(context, "编辑"),
               icon: const Icon(Icons.edit_rounded),
               onPressed: () {
-                Navigator.of(context).push(
-                  ItemEditorScreen.route(context, existingItem: item),
-                );
+                Navigator.of(context)
+                    .push(ItemEditorScreen.route(context, existingItem: item));
               },
             ),
           IconButton(
-            tooltip: item.isDeleted ? '永久删除' : '移入回收站',
+            tooltip: item.isDeleted
+                ? ui(context, "永久删除")
+                : ui(context, "移入回收站"),
             icon: const Icon(Icons.delete_outline_rounded),
             onPressed: () async {
               final notifier = ref.read(vaultSessionProvider.notifier);
@@ -176,11 +190,14 @@ class _ItemDetailScreenState extends ConsumerState<ItemDetailScreen> {
           // 统一卡片头部（显示真实应用图标或自定义图标 + 配色）
           Card(
             child: ListTile(
-              contentPadding:
-                  const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+              contentPadding: const EdgeInsets.symmetric(
+                horizontal: 16,
+                vertical: 8,
+              ),
               leading: CircleAvatar(
                 radius: 24,
-                backgroundColor: VaultCardStyle.parseHex(payload.colorHex) ??
+                backgroundColor:
+                    VaultCardStyle.parseHex(payload.colorHex) ??
                     theme.colorScheme.primaryContainer,
                 child: Icon(
                   VaultCardStyle.iconByName(payload.iconName) ?? item.type.icon,
@@ -190,13 +207,13 @@ class _ItemDetailScreenState extends ConsumerState<ItemDetailScreen> {
                 ),
               ),
               title: Text(
-                payload.title.isEmpty ? '未命名条目' : payload.title,
+                payload.title.isEmpty ? ui(context, "未命名条目") : payload.title,
                 style: theme.textTheme.titleMedium?.copyWith(
                   fontWeight: FontWeight.bold,
                 ),
               ),
               subtitle: Text(
-                item.type.labelZh,
+                ui(context, item.type.labelZh),
                 style: theme.textTheme.bodySmall,
               ),
             ),
@@ -207,14 +224,14 @@ class _ItemDetailScreenState extends ConsumerState<ItemDetailScreen> {
               color: theme.colorScheme.errorContainer,
               child: ListTile(
                 leading: const Icon(Icons.restore_from_trash_rounded),
-                title: const Text('此条目位于回收站'),
+                title: Text(ui(context, "此条目位于回收站")),
                 trailing: FilledButton(
                   onPressed: () async {
                     await ref
                         .read(vaultSessionProvider.notifier)
                         .restore(item.id);
                   },
-                  child: const Text('恢复'),
+                  child: Text(ui(context, "恢复")),
                 ),
               ),
             ),
@@ -225,7 +242,10 @@ class _ItemDetailScreenState extends ConsumerState<ItemDetailScreen> {
                 clipBehavior: Clip.antiAlias,
                 child: ListTile(
                   onTap: () => _copySensitive(field.label, field.value),
-                  title: Text(field.label, style: const TextStyle(fontSize: 12)),
+                  title: Text(
+                    ui(context, field.label),
+                    style: const TextStyle(fontSize: 12),
+                  ),
                   subtitle: Padding(
                     padding: const EdgeInsets.only(top: 4),
                     child: _showPassword
@@ -240,7 +260,9 @@ class _ItemDetailScreenState extends ConsumerState<ItemDetailScreen> {
                           ),
                   ),
                   trailing: IconButton(
-                    tooltip: _showPassword ? '隐藏密码' : '显示密码',
+                    tooltip: _showPassword
+                        ? ui(context, "隐藏密码")
+                        : ui(context, "显示密码"),
                     icon: Icon(
                       _showPassword
                           ? Icons.visibility_off_rounded
@@ -256,7 +278,9 @@ class _ItemDetailScreenState extends ConsumerState<ItemDetailScreen> {
                 Card(
                   clipBehavior: Clip.antiAlias,
                   elevation: 0,
-                  color: theme.colorScheme.secondaryContainer.withValues(alpha: 0.4),
+                  color: theme.colorScheme.secondaryContainer.withValues(
+                    alpha: 0.4,
+                  ),
                   shape: RoundedRectangleBorder(
                     borderRadius: BorderRadius.circular(14),
                     side: BorderSide(color: theme.colorScheme.outlineVariant),
@@ -280,7 +304,10 @@ class _ItemDetailScreenState extends ConsumerState<ItemDetailScreen> {
                         ],
                       ),
                     ),
-                    title: Text(field.label, style: const TextStyle(fontSize: 12)),
+                    title: Text(
+                      ui(context, field.label),
+                      style: const TextStyle(fontSize: 12),
+                    ),
                     subtitle: Text(
                       _totpCode!,
                       style: const TextStyle(
@@ -294,21 +321,24 @@ class _ItemDetailScreenState extends ConsumerState<ItemDetailScreen> {
                 )
               else
                 ListTile(
-                  title: Text(field.label),
-                  subtitle: const Text('无法生成验证码'),
+                  title: Text(ui(context, field.label)),
+                  subtitle: Text(ui(context, "无法生成验证码")),
                 )
             else if (key.startsWith('url:'))
               Card(
                 clipBehavior: Clip.antiAlias,
                 child: ListTile(
                   onTap: () => _copySensitive(field.label, field.value),
-                  title: Text(field.label, style: const TextStyle(fontSize: 12)),
+                  title: Text(
+                    ui(context, field.label),
+                    style: const TextStyle(fontSize: 12),
+                  ),
                   subtitle: Text(
                     field.value,
                     style: const TextStyle(fontSize: 15),
                   ),
                   trailing: IconButton(
-                    tooltip: '打开网页',
+                    tooltip: ui(context, "打开网页"),
                     icon: const Icon(Icons.open_in_browser_rounded),
                     onPressed: () {
                       final targetUrl = field.value;
@@ -332,7 +362,7 @@ class _ItemDetailScreenState extends ConsumerState<ItemDetailScreen> {
               )
             else if (field.fieldType == 'app')
               _AppFieldCard(
-                label: field.label,
+                label: ui(context, field.label),
                 rawValue: field.value,
                 appInfo: ref
                     .read(androidSecurityProvider)
@@ -344,7 +374,9 @@ class _ItemDetailScreenState extends ConsumerState<ItemDetailScreen> {
               )
             else
               _FieldCard(
-                label: field.label,
+                label: key.startsWith('custom:') || key.startsWith('extra:')
+                    ? field.label
+                    : ui(context, field.label),
                 value: field.isProtected && !_showPassword
                     ? '••••••••'
                     : field.value,
@@ -353,18 +385,22 @@ class _ItemDetailScreenState extends ConsumerState<ItemDetailScreen> {
           ],
           if (payload.passkeys.isNotEmpty) ...[
             const SizedBox(height: 16),
-            Text('通行密钥 (${payload.passkeys.length})',
-                style: theme.textTheme.titleSmall),
+            Text(
+              ui(context, "通行密钥 ({0})", [payload.passkeys.length]),
+              style: theme.textTheme.titleSmall,
+            ),
             for (final pk in payload.passkeys)
               ListTile(
                 dense: true,
                 leading: const Icon(Icons.key_rounded),
                 title: Text(pk.rpId),
-                subtitle: Text('${pk.username} · 已随保险库端到端同步（换机可用）'),
+                subtitle: Text(
+                  ui(context, "{0} · 已随保险库端到端同步（换机可用）", [pk.username]),
+                ),
                 trailing: item.isDeleted
                     ? null
                     : IconButton(
-                        tooltip: '删除通行密钥',
+                        tooltip: ui(context, "删除通行密钥"),
                         icon: const Icon(Icons.delete_outline_rounded),
                         onPressed: () async {
                           await ref
@@ -376,14 +412,20 @@ class _ItemDetailScreenState extends ConsumerState<ItemDetailScreen> {
           ],
           if (payload.attachments.isNotEmpty) ...[
             const SizedBox(height: 16),
-            Text('加密附件 (${payload.attachments.length})',
-                style: theme.textTheme.titleSmall),
+            Text(
+              ui(context, "加密附件 ({0})", [payload.attachments.length]),
+              style: theme.textTheme.titleSmall,
+            ),
             for (final att in payload.attachments)
               ListTile(
                 dense: true,
                 leading: const Icon(Icons.attach_file_rounded),
                 title: Text(att.fileName),
-                subtitle: Text('${(att.byteSize / 1024).toStringAsFixed(1)} KB · 本地加密存储'),
+                subtitle: Text(
+                  ui(context, "{0} KB · 本地加密存储", [
+                    (att.byteSize / 1024).toStringAsFixed(1),
+                  ]),
+                ),
                 trailing: IconButton(
                   icon: const Icon(Icons.delete_outline_rounded),
                   onPressed: () async {
@@ -398,9 +440,9 @@ class _ItemDetailScreenState extends ConsumerState<ItemDetailScreen> {
           if (payload.notes.isNotEmpty) ...[
             const SizedBox(height: 8),
             _FieldCard(
-              label: '安全笔记',
+              label: ui(context, "安全笔记"),
               value: payload.notes,
-              onCopy: () => _copySensitive('笔记', payload.notes),
+              onCopy: () => _copySensitive(ui(context, "笔记"), payload.notes),
             ),
           ],
           if (payload.tags.isNotEmpty) ...[
@@ -423,21 +465,22 @@ class _ItemDetailScreenState extends ConsumerState<ItemDetailScreen> {
                     ? Icons.bolt_rounded
                     : Icons.block_rounded,
               ),
-              title: const Text('允许自动填充'),
+              title: Text(ui(context, "允许自动填充")),
               subtitle: Text(
                 payload.allowAutofill
-                    ? '已启用，Android 自动填充与内置浏览器填表将显示此条目'
-                    : '已关闭，此条目不会出现在 Android 自动填充候选列表中',
+                    ? ui(context, "已启用，Android 自动填充与内置浏览器填表将显示此条目")
+                    : ui(context, "已关闭，此条目不会出现在 Android 自动填充候选列表中"),
               ),
               value: payload.allowAutofill,
               onChanged: item.isDeleted
                   ? null
                   : (_) => ref
-                      .read(vaultSessionProvider.notifier)
-                      .toggleAutofill(item.id),
+                        .read(vaultSessionProvider.notifier)
+                        .toggleAutofill(item.id),
             ),
           ),
-          if (payload.password.isNotEmpty || payload.passwordHistory.isNotEmpty) ...[
+          if (payload.password.isNotEmpty ||
+              payload.passwordHistory.isNotEmpty) ...[
             const SizedBox(height: 16),
             Card(
               elevation: 0,
@@ -447,20 +490,23 @@ class _ItemDetailScreenState extends ConsumerState<ItemDetailScreen> {
               ),
               child: ExpansionTile(
                 leading: const Icon(Icons.history_rounded),
-                title: Text('密码历史记录 (${payload.passwordHistory.length})'),
-                subtitle: const Text('每次新建或修改密码均自动记录时间与版本'),
+                title: Text(
+                  ui(context, "密码历史记录 ({0})", [payload.passwordHistory.length]),
+                ),
+                subtitle: Text(ui(context, "每次新建或修改密码均自动记录时间与版本")),
                 children: payload.passwordHistory.isEmpty
-                    ? const [
+                    ? [
                         ListTile(
                           dense: true,
-                          title: Text('暂无历史变更记录'),
+                          title: Text(ui(context, "暂无历史变更记录")),
                         ),
                       ]
                     : [
                         for (final h in payload.passwordHistory)
                           ListTile(
                             dense: true,
-                            onTap: () => _copySensitive('历史密码', h.password),
+                            onTap: () =>
+                                _copySensitive(ui(context, "历史密码"), h.password),
                             title: Text(
                               _showPassword ? h.password : '••••••••••••',
                               style: const TextStyle(fontFamily: 'monospace'),
@@ -497,7 +543,12 @@ class _ColoredPasswordText extends StatelessWidget {
       } else if (RegExp(r'[^a-zA-Z0-9]').hasMatch(ch)) {
         color = Colors.deepOrange;
       }
-      spans.add(TextSpan(text: ch, style: TextStyle(color: color)));
+      spans.add(
+        TextSpan(
+          text: ch,
+          style: TextStyle(color: color),
+        ),
+      );
     }
     return Text.rich(
       TextSpan(

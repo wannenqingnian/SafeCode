@@ -1,4 +1,7 @@
 import 'package:flutter/material.dart';
+
+import '../../core/l10n/app_strings.dart';
+
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -77,7 +80,9 @@ class _PasskeySettingsScreenState extends ConsumerState<PasskeySettingsScreen>
 
   void _showError(Object error) {
     _showMessage(
-      error is PlatformException ? error.message ?? '无法访问通行密钥' : '无法访问通行密钥',
+      error is PlatformException
+          ? error.message ?? ui(context, "无法访问通行密钥")
+          : ui(context, "无法访问通行密钥"),
     );
   }
 
@@ -101,7 +106,7 @@ class _PasskeySettingsScreenState extends ConsumerState<PasskeySettingsScreen>
           .reconcilePasskeysWithDevice();
       if (mounted) {
         setState(() => _entries = _loadEntries(reconcile: false));
-        _showMessage('已同步 $count 把保险库通行密钥到本机系统');
+        _showMessage(ui(context, "已同步 {0} 把保险库通行密钥到本机系统", [count]));
       }
     } catch (error) {
       _showError(error);
@@ -114,20 +119,28 @@ class _PasskeySettingsScreenState extends ConsumerState<PasskeySettingsScreen>
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
-        title: Text(entry.syncable ? '删除可同步通行密钥？' : '删除本机通行密钥？'),
+        title: Text(
+          entry.syncable ? ui(context, "删除可同步通行密钥？") : ui(context, "删除本机通行密钥？"),
+        ),
         content: Text(
           entry.syncable
-              ? '删除后，此通行密钥会同时从本机和加密保险库移除（同步后其他设备也将移除），无法再用它登录 ${entry.rpId}。请确认你还能通过其他方式登录。'
-              : '删除后，此设备将无法再用这把通行密钥登录 ${entry.rpId}。请确认你还能通过其他方式登录。',
+              ? ui(
+                  context,
+                  "删除后，此通行密钥会同时从本机和加密保险库移除（同步后其他设备也将移除），无法再用它登录 {0}。请确认你还能通过其他方式登录。",
+                  [entry.rpId],
+                )
+              : ui(context, "删除后，此设备将无法再用这把通行密钥登录 {0}。请确认你还能通过其他方式登录。", [
+                  entry.rpId,
+                ]),
         ),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(context, false),
-            child: const Text('取消'),
+            child: Text(ui(context, "取消")),
           ),
           FilledButton(
             onPressed: () => Navigator.pop(context, true),
-            child: const Text('删除'),
+            child: Text(ui(context, "删除")),
           ),
         ],
       ),
@@ -156,7 +169,7 @@ class _PasskeySettingsScreenState extends ConsumerState<PasskeySettingsScreen>
         .fold<int>(0, (sum, i) => sum + i.payload.passkeys.length);
 
     return Scaffold(
-      appBar: AppBar(title: const Text('通行密钥 (Passkey)')),
+      appBar: AppBar(title: Text(ui(context, "通行密钥 (Passkey)"))),
       body: ListView(
         padding: const EdgeInsets.all(16),
         children: [
@@ -170,22 +183,36 @@ class _PasskeySettingsScreenState extends ConsumerState<PasskeySettingsScreen>
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Text('系统通行密钥提供程序', style: theme.textTheme.titleSmall),
+                      Text(
+                        ui(context, "系统通行密钥提供程序"),
+                        style: theme.textTheme.titleSmall,
+                      ),
                       const SizedBox(height: 6),
                       Text(switch (status) {
-                        'enabled' => '系统已启用 SafeCode。',
-                        'disabled' => '系统尚未启用 SafeCode。请去系统设置选择 SafeCode。',
-                        'unsupported' => '系统通行密钥提供程序需要 Android 14 或更新版本。',
-                        'unavailable' => '系统未能识别此设备上的 SafeCode 通行密钥服务。',
+                        'enabled' => ui(context, "系统已启用 SafeCode。"),
+                        'disabled' => ui(
+                          context,
+                          "系统尚未启用 SafeCode。请去系统设置选择 SafeCode。",
+                        ),
+                        'unsupported' => ui(
+                          context,
+                          "系统通行密钥提供程序需要 Android 14 或更新版本。",
+                        ),
+                        'unavailable' => ui(
+                          context,
+                          "系统未能识别此设备上的 SafeCode 通行密钥服务。",
+                        ),
                         _
                             when snapshot.connectionState !=
                                 ConnectionState.done =>
-                          '正在读取系统状态…',
-                        _ => '系统暂未提供通行密钥启用状态，请在系统设置中确认。',
+                          ui(context, "正在读取系统状态…"),
+                        _ => ui(context, "系统暂未提供通行密钥启用状态，请在系统设置中确认。"),
                       }),
                       if (status != 'unsupported') ...[
                         if (_settingsSearchNeeded)
-                          const Text('在系统设置中搜索「通行密钥」或「自动填充」，然后选择 SafeCode。'),
+                          Text(
+                            ui(context, "在系统设置中搜索「通行密钥」或「自动填充」，然后选择 SafeCode。"),
+                          ),
                         const SizedBox(height: 8),
                         FilledButton.tonalIcon(
                           onPressed: _openingSettings
@@ -193,9 +220,9 @@ class _PasskeySettingsScreenState extends ConsumerState<PasskeySettingsScreen>
                               : _openSystemSettings,
                           icon: const Icon(Icons.key_rounded, size: 18),
                           label: Text(switch (status) {
-                            'enabled' => '管理系统通行密钥设置',
-                            'disabled' => '在系统中启用 SafeCode',
-                            _ => '打开系统通行密钥设置',
+                            'enabled' => ui(context, "管理系统通行密钥设置"),
+                            'disabled' => ui(context, "在系统中启用 SafeCode"),
+                            _ => ui(context, "打开系统通行密钥设置"),
                           }),
                         ),
                       ],
@@ -206,7 +233,7 @@ class _PasskeySettingsScreenState extends ConsumerState<PasskeySettingsScreen>
             },
           ),
           const SizedBox(height: 12),
-          Text('保险库已加密保存 $vaultPasskeyCount 把可同步通行密钥。'),
+          Text(ui(context, "保险库已加密保存 {0} 把可同步通行密钥。", [vaultPasskeyCount])),
           FutureBuilder(
             future: _entries,
             builder: (context, snapshot) {
@@ -217,7 +244,7 @@ class _PasskeySettingsScreenState extends ConsumerState<PasskeySettingsScreen>
               if (result?.hasError == true) {
                 return TextButton(
                   onPressed: () => setState(() => _entries = _loadEntries()),
-                  child: const Text('无法读取通行密钥，点此重试'),
+                  child: Text(ui(context, "无法读取通行密钥，点此重试")),
                 );
               }
               final entries = result?.valueOrNull;
@@ -226,15 +253,17 @@ class _PasskeySettingsScreenState extends ConsumerState<PasskeySettingsScreen>
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
                   const SizedBox(height: 12),
-                  const Text('新创建的密钥随加密保险库同步。登录仍需要本机生物识别或锁屏验证。'),
+                  Text(ui(context, "新创建的密钥随加密保险库同步。登录仍需要本机生物识别或锁屏验证。")),
                   const SizedBox(height: 8),
                   OutlinedButton.icon(
                     onPressed: _busy ? null : _syncNow,
                     icon: const Icon(Icons.sync_rounded, size: 18),
-                    label: const Text('立即同步到本机'),
+                    label: Text(ui(context, "立即同步到本机")),
                   ),
                   if (entries.isEmpty)
-                    const ListTile(title: Text('在支持通行密钥的网站或应用中创建后，密钥会显示在这里。')),
+                    ListTile(
+                      title: Text(ui(context, "在支持通行密钥的网站或应用中创建后，密钥会显示在这里。")),
+                    ),
                   for (final entry in entries)
                     ListTile(
                       leading: Icon(
@@ -244,10 +273,10 @@ class _PasskeySettingsScreenState extends ConsumerState<PasskeySettingsScreen>
                       ),
                       title: Text(entry.rpId),
                       subtitle: Text(
-                        '${entry.username} · ${entry.syncable ? '已随保险库同步' : '仅本机'}',
+                        '${entry.username} · ${entry.syncable ? ui(context, "已随保险库同步") : ui(context, "仅本机")}',
                       ),
                       trailing: IconButton(
-                        tooltip: '删除通行密钥',
+                        tooltip: ui(context, "删除通行密钥"),
                         icon: const Icon(Icons.delete_outline_rounded),
                         onPressed: _busy ? null : () => _delete(entry),
                       ),

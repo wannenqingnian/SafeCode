@@ -1,4 +1,7 @@
 import 'package:flutter/material.dart';
+
+import '../../core/l10n/app_strings.dart';
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/state/vault_providers.dart';
@@ -55,7 +58,7 @@ class _GeneratorScreenState extends ConsumerState<GeneratorScreen> {
     final preferences = _preferences;
     if (preferences == null) {
       return Scaffold(
-        appBar: AppBar(title: const Text('密码生成器')),
+        appBar: AppBar(title: Text(ui(context, "密码生成器"))),
         body: const Center(child: CircularProgressIndicator()),
       );
     }
@@ -65,19 +68,25 @@ class _GeneratorScreenState extends ConsumerState<GeneratorScreen> {
     final theme = Theme.of(context);
 
     return Scaffold(
-      appBar: AppBar(title: const Text('密码生成器')),
+      appBar: AppBar(title: Text(ui(context, "密码生成器"))),
       body: ListView(
         padding: const EdgeInsets.fromLTRB(16, 8, 16, 112),
         children: [
           SegmentedButton<GeneratorMode>(
             showSelectedIcon: false,
-            segments: const [
-              ButtonSegment(value: GeneratorMode.password, label: Text('随机密码')),
+            segments: [
+              ButtonSegment(
+                value: GeneratorMode.password,
+                label: Text(ui(context, "随机密码")),
+              ),
               ButtonSegment(
                 value: GeneratorMode.passphrase,
-                label: Text('可读口令'),
+                label: Text(ui(context, "可读口令")),
               ),
-              ButtonSegment(value: GeneratorMode.pin, label: Text('PIN 码')),
+              ButtonSegment(
+                value: GeneratorMode.pin,
+                label: Text(ui(context, "PIN 码")),
+              ),
             ],
             selected: {preferences.mode},
             onSelectionChanged: (s) =>
@@ -107,7 +116,10 @@ class _GeneratorScreenState extends ConsumerState<GeneratorScreen> {
                   ),
                   const SizedBox(height: 6),
                   Text(
-                    '强度: ${strength.score}/100 · 熵值约 ${strength.entropyBits} bits',
+                    ui(context, "强度: {0}/100 · 熵值约 {1} bits", [
+                      strength.score,
+                      strength.entropyBits,
+                    ]),
                     textAlign: TextAlign.center,
                     style: theme.textTheme.bodySmall,
                   ),
@@ -118,7 +130,7 @@ class _GeneratorScreenState extends ConsumerState<GeneratorScreen> {
                       OutlinedButton.icon(
                         onPressed: () => _regenerate(preferences),
                         icon: const Icon(Icons.refresh_rounded),
-                        label: const Text('重新生成'),
+                        label: Text(ui(context, "重新生成")),
                       ),
                       const SizedBox(width: 12),
                       FilledButton.icon(
@@ -128,13 +140,17 @@ class _GeneratorScreenState extends ConsumerState<GeneratorScreen> {
                           if (context.mounted) {
                             ScaffoldMessenger.of(context).showSnackBar(
                               SnackBar(
-                                content: Text('密码 ${sec.copyFeedbackText}'),
+                                content: Text(
+                                  ui(context, "密码 {0}", [
+                                    ui(context, sec.copyFeedbackText),
+                                  ]),
+                                ),
                               ),
                             );
                           }
                         },
                         icon: const Icon(Icons.copy_rounded),
-                        label: const Text('安全复制'),
+                        label: Text(ui(context, "安全复制")),
                       ),
                     ],
                   ),
@@ -148,7 +164,7 @@ class _GeneratorScreenState extends ConsumerState<GeneratorScreen> {
               title: '生成选项',
               children: [
                 ListTile(
-                  title: Text('密码长度: ${options.length}'),
+                  title: Text(ui(context, "密码长度: {0}", [options.length])),
                   subtitle: Slider(
                     min: 8,
                     max: 64,
@@ -163,7 +179,7 @@ class _GeneratorScreenState extends ConsumerState<GeneratorScreen> {
                   ),
                 ),
                 SwitchListTile(
-                  title: const Text('包含大写字母 (A-Z)'),
+                  title: Text(ui(context, "包含大写字母 (A-Z)")),
                   value: options.includeUppercase,
                   onChanged: (v) => _change(
                     preferences.copyWith(
@@ -172,7 +188,7 @@ class _GeneratorScreenState extends ConsumerState<GeneratorScreen> {
                   ),
                 ),
                 SwitchListTile(
-                  title: const Text('包含小写字母 (a-z)'),
+                  title: Text(ui(context, "包含小写字母 (a-z)")),
                   value: options.includeLowercase,
                   onChanged: (v) => _change(
                     preferences.copyWith(
@@ -181,7 +197,7 @@ class _GeneratorScreenState extends ConsumerState<GeneratorScreen> {
                   ),
                 ),
                 SwitchListTile(
-                  title: const Text('包含数字 (0-9)'),
+                  title: Text(ui(context, "包含数字 (0-9)")),
                   value: options.includeDigits,
                   onChanged: (v) => _change(
                     preferences.copyWith(
@@ -190,7 +206,7 @@ class _GeneratorScreenState extends ConsumerState<GeneratorScreen> {
                   ),
                 ),
                 SwitchListTile(
-                  title: const Text('包含特殊符号 (!@#\$...)'),
+                  title: Text(ui(context, "包含特殊符号 (!@#\$...)")),
                   value: options.includeSymbols,
                   onChanged: (v) => _change(
                     preferences.copyWith(
@@ -199,7 +215,7 @@ class _GeneratorScreenState extends ConsumerState<GeneratorScreen> {
                   ),
                 ),
                 SwitchListTile(
-                  title: const Text('排除易混淆字符 (0, O, o, l, 1, I)'),
+                  title: Text(ui(context, "排除易混淆字符 (0, O, o, l, 1, I)")),
                   value: options.excludeAmbiguous,
                   onChanged: (v) => _change(
                     preferences.copyWith(
@@ -214,7 +230,7 @@ class _GeneratorScreenState extends ConsumerState<GeneratorScreen> {
               title: '口令选项',
               children: [
                 ListTile(
-                  title: Text('词数: ${preferences.wordCount}'),
+                  title: Text(ui(context, "词数: {0}", [preferences.wordCount])),
                   subtitle: Slider(
                     min: 4,
                     max: 10,
@@ -232,7 +248,9 @@ class _GeneratorScreenState extends ConsumerState<GeneratorScreen> {
               title: 'PIN 选项',
               children: [
                 ListTile(
-                  title: Text('PIN 长度: ${preferences.pinLength}'),
+                  title: Text(
+                    ui(context, "PIN 长度: {0}", [preferences.pinLength]),
+                  ),
                   subtitle: Slider(
                     min: 4,
                     max: 12,

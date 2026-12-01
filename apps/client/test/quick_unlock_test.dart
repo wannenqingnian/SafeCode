@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:typed_data';
 
+import 'package:flutter/widgets.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:safecode/core/crypto/crypto_engine.dart';
@@ -18,7 +19,7 @@ void main() {
 
   setUp(() => FlutterSecureStorage.setMockInitialValues({}));
 
-  test('Sidebar and individual group preferences survive reopening', () async {
+  test('Language, sidebar and group preferences survive reopening', () async {
     sqfliteFfiInit();
     final database = VaultDatabase(
       customPath: inMemoryDatabasePath,
@@ -26,6 +27,7 @@ void main() {
     );
     addTearDown(database.close);
     final first = AppThemeNotifier(AndroidSecurityService(), database);
+    await first.setLocale(const Locale('en', 'US'));
     await first.toggleVaultPanel('navigation');
     await first.toggleVaultPanel('section:常用');
     first.dispose();
@@ -35,6 +37,7 @@ void main() {
     late AppThemeState current;
     final unsubscribe = reopened.addListener((value) => current = value);
     await reopened.toggleVaultPanel('details');
+    expect(current.locale, const Locale('en', 'US'));
     expect(current.collapsedVaultPanels, {
       'navigation',
       'section:常用',

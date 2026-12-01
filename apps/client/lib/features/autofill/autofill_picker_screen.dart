@@ -1,4 +1,7 @@
 import 'package:flutter/material.dart';
+
+import '../../core/l10n/app_strings.dart';
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:uuid/uuid.dart';
 
@@ -32,11 +35,11 @@ class _AutofillPickerScreenState extends ConsumerState<AutofillPickerScreen> {
     super.initState();
     final pkg = widget.request.packageName;
     if (pkg.isNotEmpty) {
-      ref.read(androidSecurityProvider).prefetchIconsForPackages([pkg]).then(
-        (updated) {
-          if (updated && mounted) setState(() {});
-        },
-      );
+      ref.read(androidSecurityProvider).prefetchIconsForPackages([pkg]).then((
+        updated,
+      ) {
+        if (updated && mounted) setState(() {});
+      });
     }
   }
 
@@ -76,11 +79,19 @@ class _AutofillPickerScreenState extends ConsumerState<AutofillPickerScreen> {
         final allowed = await showDialog<bool>(
           context: context,
           builder: (context) => AlertDialog(
-            title: const Text('确认填充应用账号'),
-            content: Text('向应用 $pkg 填充「${item.payload.title}」的凭据？'),
+            title: Text(ui(context, "确认填充应用账号")),
+            content: Text(
+              ui(context, "向应用 {0} 填充「{1}」的凭据？", [pkg, item.payload.title]),
+            ),
             actions: [
-              TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('取消')),
-              FilledButton(onPressed: () => Navigator.pop(context, true), child: const Text('填充')),
+              TextButton(
+                onPressed: () => Navigator.pop(context, false),
+                child: Text(ui(context, "取消")),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.pop(context, true),
+                child: Text(ui(context, "填充")),
+              ),
             ],
           ),
         );
@@ -88,25 +99,31 @@ class _AutofillPickerScreenState extends ConsumerState<AutofillPickerScreen> {
       }
 
       if (!isWebsite && !alreadyMatched && _bindAppOnFill && pkg.isNotEmpty) {
-        await ref.read(vaultSessionProvider.notifier).updateItem(
-          item.copyWith(payload: item.payload.copyWith(customFields: [
-            ...item.payload.customFields,
-            CustomField(
-              id: _uuid.v4(),
-              label: '应用程序',
-              value: security.findCachedApp(pkg)?.displayValue ?? pkg,
-              isProtected: false,
-              fieldType: 'app',
-            ),
-          ])),
-        );
+        await ref
+            .read(vaultSessionProvider.notifier)
+            .updateItem(
+              item.copyWith(
+                payload: item.payload.copyWith(
+                  customFields: [
+                    ...item.payload.customFields,
+                    CustomField(
+                      id: _uuid.v4(),
+                      label: '应用程序',
+                      value: security.findCachedApp(pkg)?.displayValue ?? pkg,
+                      isProtected: false,
+                      fieldType: 'app',
+                    ),
+                  ],
+                ),
+              ),
+            );
       }
       final request = widget.request;
       final username = item.payload.username.isNotEmpty
           ? item.payload.username
           : item.payload.email;
-      final totp = request.needsPassword &&
-              ref.read(appThemeProvider).autofillCopyTotp
+      final totp =
+          request.needsPassword && ref.read(appThemeProvider).autofillCopyTotp
           ? TotpConfig.tryParse(item.payload.totpUri)
           : null;
       final filled = await security.completeAutofill(
@@ -117,9 +134,9 @@ class _AutofillPickerScreenState extends ConsumerState<AutofillPickerScreen> {
       );
       if (!mounted) return;
       if (!filled) {
-        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-          content: Text('未能填充。请返回登录页，重新点击登录框。'),
-        ));
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(ui(context, "未能填充。请返回登录页，重新点击登录框。"))),
+        );
         return;
       }
 
@@ -178,9 +195,7 @@ class _AutofillPickerScreenState extends ConsumerState<AutofillPickerScreen> {
               child: GestureDetector(
                 behavior: HitTestBehavior.opaque,
                 onTap: _dismiss,
-                child: ColoredBox(
-                  color: Colors.black.withValues(alpha: 0.28),
-                ),
+                child: ColoredBox(color: Colors.black.withValues(alpha: 0.28)),
               ),
             ),
             // 底部抽屉面板
@@ -255,13 +270,13 @@ class _AutofillPickerScreenState extends ConsumerState<AutofillPickerScreen> {
                                           child: Text(
                                             targetLabel.isNotEmpty
                                                 ? targetLabel
-                                                : 'SafeCode 自动填充',
+                                                : ui(ctx, "SafeCode 自动填充"),
                                             maxLines: 1,
                                             overflow: TextOverflow.ellipsis,
                                             style: theme.textTheme.titleSmall
                                                 ?.copyWith(
-                                              fontWeight: FontWeight.w700,
-                                            ),
+                                                  fontWeight: FontWeight.w700,
+                                                ),
                                           ),
                                         ),
                                         const SizedBox(width: 6),
@@ -272,18 +287,23 @@ class _AutofillPickerScreenState extends ConsumerState<AutofillPickerScreen> {
                                           ),
                                           decoration: BoxDecoration(
                                             color: theme
-                                                .colorScheme.secondaryContainer,
-                                            borderRadius:
-                                                BorderRadius.circular(6),
+                                                .colorScheme
+                                                .secondaryContainer,
+                                            borderRadius: BorderRadius.circular(
+                                              6,
+                                            ),
                                           ),
                                           child: Text(
-                                            isWebsite ? '按域名匹配' : '按包名匹配',
+                                            isWebsite
+                                                ? ui(ctx, "按域名匹配")
+                                                : ui(ctx, "按包名匹配"),
                                             style: theme.textTheme.labelSmall
                                                 ?.copyWith(
-                                              color: theme.colorScheme
-                                                  .onSecondaryContainer,
-                                              fontSize: 10,
-                                            ),
+                                                  color: theme
+                                                      .colorScheme
+                                                      .onSecondaryContainer,
+                                                  fontSize: 10,
+                                                ),
                                           ),
                                         ),
                                       ],
@@ -293,18 +313,19 @@ class _AutofillPickerScreenState extends ConsumerState<AutofillPickerScreen> {
                                         pkg,
                                         maxLines: 1,
                                         overflow: TextOverflow.ellipsis,
-                                        style:
-                                            theme.textTheme.bodySmall?.copyWith(
-                                          fontFamily: 'monospace',
-                                          color: theme
-                                              .colorScheme.onSurfaceVariant,
-                                        ),
+                                        style: theme.textTheme.bodySmall
+                                            ?.copyWith(
+                                              fontFamily: 'monospace',
+                                              color: theme
+                                                  .colorScheme
+                                                  .onSurfaceVariant,
+                                            ),
                                       ),
                                   ],
                                 ),
                               ),
                               IconButton(
-                                tooltip: '关闭',
+                                tooltip: ui(ctx, "关闭"),
                                 icon: const Icon(Icons.close_rounded),
                                 onPressed: _dismiss,
                               ),
@@ -317,15 +338,16 @@ class _AutofillPickerScreenState extends ConsumerState<AutofillPickerScreen> {
                             padding: const EdgeInsets.fromLTRB(16, 10, 16, 4),
                             child: TextField(
                               onChanged: (v) => setState(() => _query = v),
-                              decoration: const InputDecoration(
+                              decoration: InputDecoration(
                                 prefixIcon: Icon(Icons.search_rounded),
-                                hintText: '搜索条目名称、账号、网址或应用包名...',
+                                hintText: ui(ctx, "搜索条目名称、账号、网址或应用包名..."),
                                 border: OutlineInputBorder(),
                                 isDense: true,
                               ),
                             ),
                           ),
-                        if (!isWebsite && pkg.isNotEmpty &&
+                        if (!isWebsite &&
+                            pkg.isNotEmpty &&
                             _showAllEntries &&
                             others.isNotEmpty)
                           CheckboxListTile(
@@ -334,7 +356,7 @@ class _AutofillPickerScreenState extends ConsumerState<AutofillPickerScreen> {
                             onChanged: (v) =>
                                 setState(() => _bindAppOnFill = v ?? false),
                             title: Text(
-                              '填充后将此应用包名绑定到所选条目',
+                              ui(ctx, "填充后将此应用包名绑定到所选条目"),
                               style: theme.textTheme.bodySmall,
                             ),
                           ),
@@ -351,7 +373,9 @@ class _AutofillPickerScreenState extends ConsumerState<AutofillPickerScreen> {
                                 const SizedBox(width: 6),
                                 Expanded(
                                   child: Text(
-                                    '已按单条设置隐藏 $disabledCount 条关闭自动填充的密码',
+                                    ui(ctx, "已按单条设置隐藏 {0} 条关闭自动填充的密码", [
+                                      disabledCount,
+                                    ]),
                                     style: theme.textTheme.bodySmall?.copyWith(
                                       color: theme.colorScheme.onSurfaceVariant,
                                     ),
@@ -376,20 +400,30 @@ class _AutofillPickerScreenState extends ConsumerState<AutofillPickerScreen> {
                                     const SizedBox(height: 12),
                                     Text(
                                       isWebsite
-                                          ? '没有严格匹配此网站的条目，可手动选择并自动绑定域名'
+                                          ? ui(ctx, "没有严格匹配此网站的条目，可手动选择并自动绑定域名")
                                           : pkg.isNotEmpty
-                                              ? '暂无绑定包名 $pkg 的账号\n可从全部条目中选择并自动绑定，下次将直接命中'
-                                              : disabledCount > 0
-                                                  ? '当前没有允许自动填充的匹配条目\n可在对应密码详情或编辑页重新开启「允许自动填充」'
-                                                  : '暂无可用于自动填充的条目',
+                                          ? ui(
+                                              ctx,
+                                              "暂无绑定包名 {0} 的账号\n可从全部条目中选择并自动绑定，下次将直接命中",
+                                              [pkg],
+                                            )
+                                          : disabledCount > 0
+                                          ? ui(
+                                              ctx,
+                                              "当前没有允许自动填充的匹配条目\n可在对应密码详情或编辑页重新开启「允许自动填充」",
+                                            )
+                                          : ui(ctx, "暂无可用于自动填充的条目"),
                                       textAlign: TextAlign.center,
-                                      style:
-                                          theme.textTheme.bodyMedium?.copyWith(
-                                        color:
-                                            theme.colorScheme.onSurfaceVariant,
-                                      ),
+                                      style: theme.textTheme.bodyMedium
+                                          ?.copyWith(
+                                            color: theme
+                                                .colorScheme
+                                                .onSurfaceVariant,
+                                          ),
                                     ),
-                                    if (!isWebsite && !_showAllEntries && items.isNotEmpty) ...[
+                                    if (!isWebsite &&
+                                        !_showAllEntries &&
+                                        items.isNotEmpty) ...[
                                       const SizedBox(height: 16),
                                       Center(
                                         child: FilledButton.tonalIcon(
@@ -401,7 +435,9 @@ class _AutofillPickerScreenState extends ConsumerState<AutofillPickerScreen> {
                                             size: 18,
                                           ),
                                           label: Text(
-                                            '从全部条目中选择并绑定 (${items.length})',
+                                            ui(ctx, "从全部条目中选择并绑定 ({0})", [
+                                              items.length,
+                                            ]),
                                           ),
                                         ),
                                       ),
@@ -421,23 +457,31 @@ class _AutofillPickerScreenState extends ConsumerState<AutofillPickerScreen> {
                                           4,
                                         ),
                                         child: Text(
-                                          '匹配${isWebsite ? '此网站' : '此应用'}的账号 (${matched.length})',
+                                          ui(ctx, "匹配{0}的账号 ({1})", [
+                                            isWebsite
+                                                ? ui(ctx, "此网站")
+                                                : ui(ctx, "此应用"),
+                                            matched.length,
+                                          ]),
                                           style: theme.textTheme.labelLarge
                                               ?.copyWith(
-                                            color: theme.colorScheme.primary,
-                                            fontWeight: FontWeight.w600,
-                                          ),
+                                                color:
+                                                    theme.colorScheme.primary,
+                                                fontWeight: FontWeight.w600,
+                                              ),
                                         ),
                                       ),
                                       for (final item in matched)
                                         ListTile(
                                           leading: CircleAvatar(
                                             backgroundColor: theme
-                                                .colorScheme.primaryContainer,
+                                                .colorScheme
+                                                .primaryContainer,
                                             child: Icon(
                                               item.type.icon,
                                               size: 20,
-                                              color: theme.colorScheme
+                                              color: theme
+                                                  .colorScheme
                                                   .onPrimaryContainer,
                                             ),
                                           ),
@@ -465,7 +509,9 @@ class _AutofillPickerScreenState extends ConsumerState<AutofillPickerScreen> {
                                           4,
                                         ),
                                         child: Text(
-                                          '其他条目 (${others.length})',
+                                          ui(ctx, "其他条目 ({0})", [
+                                            others.length,
+                                          ]),
                                           style: theme.textTheme.labelLarge,
                                         ),
                                       ),
@@ -489,7 +535,8 @@ class _AutofillPickerScreenState extends ConsumerState<AutofillPickerScreen> {
                                           ),
                                         ),
                                     ],
-                                    if (!isWebsite && !_showAllEntries &&
+                                    if (!isWebsite &&
+                                        !_showAllEntries &&
                                         q.isEmpty &&
                                         items.length > matched.length)
                                       Padding(
@@ -508,7 +555,9 @@ class _AutofillPickerScreenState extends ConsumerState<AutofillPickerScreen> {
                                             size: 18,
                                           ),
                                           label: Text(
-                                            '未找到？从全部条目中选择 (${items.length - matched.length})',
+                                            ui(ctx, "未找到？从全部条目中选择 ({0})", [
+                                              items.length - matched.length,
+                                            ]),
                                           ),
                                         ),
                                       ),

@@ -2,6 +2,9 @@ import 'dart:typed_data';
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
+
+import '../../core/l10n/app_strings.dart';
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/importers/safeincloud/sic_models.dart';
@@ -78,7 +81,9 @@ class _SicImportWizardScreenState extends ConsumerState<SicImportWizardScreen> {
     });
 
     try {
-      final parsed = await ref.read(sicImporterProvider).parseFile(
+      final parsed = await ref
+          .read(sicImporterProvider)
+          .parseFile(
             bytes: _fileBytes!,
             fileName: _fileName,
             masterPassword: _header!.format == SicFileFormat.nativeDb
@@ -95,10 +100,12 @@ class _SicImportWizardScreenState extends ConsumerState<SicImportWizardScreen> {
           .toSet();
       final dups = defaultVaultId == null
           ? <String, dynamic>{}
-          : ref.read(sicImporterProvider).detectDuplicates(
-                targetVaultId: defaultVaultId,
-                cards: parsed.cards,
-              );
+          : ref
+                .read(sicImporterProvider)
+                .detectDuplicates(
+                  targetVaultId: defaultVaultId,
+                  cards: parsed.cards,
+                );
 
       if (mounted) {
         setState(() {
@@ -123,7 +130,7 @@ class _SicImportWizardScreenState extends ConsumerState<SicImportWizardScreen> {
     } catch (e) {
       if (mounted) {
         setState(() {
-          _errorText = '解析失败: $e';
+          _errorText = ui(context, "解析失败: {0}", [e]);
           _decrypting = false;
         });
       }
@@ -141,7 +148,9 @@ class _SicImportWizardScreenState extends ConsumerState<SicImportWizardScreen> {
     });
 
     try {
-      final report = await ref.read(sicImporterProvider).executeImport(
+      final report = await ref
+          .read(sicImporterProvider)
+          .executeImport(
             targetVaultId: _targetVaultId!,
             parsed: _parsed!,
             selectedSourceUuids: _selectedUuids,
@@ -167,14 +176,14 @@ class _SicImportWizardScreenState extends ConsumerState<SicImportWizardScreen> {
       if (mounted) {
         setState(() {
           _step = 2;
-          _errorText = '导入已取消，所有变更已原子回滚，原保险库不受影响。';
+          _errorText = ui(context, "导入已取消，所有变更已原子回滚，原保险库不受影响。");
         });
       }
     } catch (e) {
       if (mounted) {
         setState(() {
           _step = 2;
-          _errorText = '导入失败并已回滚: $e';
+          _errorText = ui(context, "导入失败并已回滚: {0}", [e]);
         });
       }
     }
@@ -186,7 +195,7 @@ class _SicImportWizardScreenState extends ConsumerState<SicImportWizardScreen> {
     final theme = Theme.of(context);
 
     return Scaffold(
-      appBar: AppBar(title: const Text('SafeInCloud 原生备份导入')),
+      appBar: AppBar(title: Text(ui(context, "SafeInCloud 原生备份导入"))),
       body: Padding(
         padding: const EdgeInsets.all(16),
         child: switch (_step) {
@@ -206,12 +215,14 @@ class _SicImportWizardScreenState extends ConsumerState<SicImportWizardScreen> {
         Card(
           elevation: 0,
           color: theme.colorScheme.primaryContainer.withValues(alpha: 0.4),
-          child: const ListTile(
+          child: ListTile(
             leading: Icon(Icons.security_rounded),
-            title: Text('全程本地零知识解密'),
+            title: Text(ui(context, "全程本地零知识解密")),
             subtitle: Text(
-              '支持直接导入 SafeInCloud.db、SafeInCloud(name).db、XML 与 CSV。'
-              '原始文件只读不修改，主密码与明文绝不上传、不落地临时文件。',
+              ui(
+                context,
+                "支持直接导入 SafeInCloud.db、SafeInCloud(name).db、XML 与 CSV。原始文件只读不修改，主密码与明文绝不上传、不落地临时文件。",
+              ),
             ),
           ),
         ),
@@ -219,7 +230,9 @@ class _SicImportWizardScreenState extends ConsumerState<SicImportWizardScreen> {
         OutlinedButton.icon(
           onPressed: _pickFile,
           icon: const Icon(Icons.folder_open_rounded),
-          label: Text(_fileName ?? '选择 SafeInCloud 备份文件 (.db / .xml / .csv)'),
+          label: Text(
+            _fileName ?? ui(context, "选择 SafeInCloud 备份文件 (.db / .xml / .csv)"),
+          ),
         ),
         if (_header != null) ...[
           const SizedBox(height: 16),
@@ -258,7 +271,7 @@ class _SicImportWizardScreenState extends ConsumerState<SicImportWizardScreen> {
                     _decryptAndParse();
                   }
                 },
-          child: const Text('下一步'),
+          child: Text(ui(context, "下一步")),
         ),
       ],
     );
@@ -267,10 +280,13 @@ class _SicImportWizardScreenState extends ConsumerState<SicImportWizardScreen> {
   Widget _buildStepDecrypt(ThemeData theme) {
     return ListView(
       children: [
-        Text('输入原 SafeInCloud 保险库主密码', style: theme.textTheme.titleMedium),
+        Text(
+          ui(context, "输入原 SafeInCloud 保险库主密码"),
+          style: theme.textTheme.titleMedium,
+        ),
         const SizedBox(height: 8),
         Text(
-          '密码仅用于在本地内存中解密 $_fileName，导入结束后立即清零，不会保存。',
+          ui(context, "密码仅用于在本地内存中解密 {0}，导入结束后立即清零，不会保存。", [_fileName]),
           style: theme.textTheme.bodySmall,
         ),
         const SizedBox(height: 16),
@@ -279,7 +295,7 @@ class _SicImportWizardScreenState extends ConsumerState<SicImportWizardScreen> {
           obscureText: _obscurePassword,
           onSubmitted: (_) => _decryptAndParse(),
           decoration: InputDecoration(
-            labelText: 'SafeInCloud 主密码',
+            labelText: ui(context, "SafeInCloud 主密码"),
             border: const OutlineInputBorder(),
             suffixIcon: IconButton(
               icon: Icon(
@@ -305,7 +321,7 @@ class _SicImportWizardScreenState extends ConsumerState<SicImportWizardScreen> {
           children: [
             OutlinedButton(
               onPressed: () => setState(() => _step = 0),
-              child: const Text('上一步'),
+              child: Text(ui(context, "上一步")),
             ),
             const SizedBox(width: 12),
             Expanded(
@@ -317,7 +333,7 @@ class _SicImportWizardScreenState extends ConsumerState<SicImportWizardScreen> {
                         height: 18,
                         child: CircularProgressIndicator(strokeWidth: 2),
                       )
-                    : const Text('本地解密并预览'),
+                    : Text(ui(context, "本地解密并预览")),
               ),
             ),
           ],
@@ -332,29 +348,35 @@ class _SicImportWizardScreenState extends ConsumerState<SicImportWizardScreen> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Text(
-          '解析成功：共 ${parsed.cards.length} 张卡片（已选 ${_selectedUuids.length}，检测到 ${_duplicates.length} 项重复）',
+          ui(context, "解析成功：共 {0} 张卡片（已选 {1}，检测到 {2} 项重复）", [
+            parsed.cards.length,
+            _selectedUuids.length,
+            _duplicates.length,
+          ]),
           style: theme.textTheme.titleSmall,
         ),
         const SizedBox(height: 8),
         if (vaults.isNotEmpty)
           DropdownButtonFormField<String>(
             initialValue: _targetVaultId,
-            decoration: const InputDecoration(
-              labelText: '目标保险库',
+            decoration: InputDecoration(
+              labelText: ui(context, "目标保险库"),
               border: OutlineInputBorder(),
               isDense: true,
             ),
             items: vaults
                 .map<DropdownMenuItem<String>>(
-                  (v) => DropdownMenuItem(value: v.id as String, child: Text(v.name as String)),
+                  (v) => DropdownMenuItem(
+                    value: v.id as String,
+                    child: Text(v.name as String),
+                  ),
                 )
                 .toList(),
             onChanged: (v) {
               if (v == null) return;
-              final dups = ref.read(sicImporterProvider).detectDuplicates(
-                    targetVaultId: v,
-                    cards: parsed.cards,
-                  );
+              final dups = ref
+                  .read(sicImporterProvider)
+                  .detectDuplicates(targetVaultId: v, cards: parsed.cards);
               setState(() {
                 _targetVaultId = v;
                 _duplicates = dups;
@@ -364,13 +386,18 @@ class _SicImportWizardScreenState extends ConsumerState<SicImportWizardScreen> {
         const SizedBox(height: 8),
         DropdownButtonFormField<DuplicateStrategy>(
           initialValue: _duplicateStrategy,
-          decoration: const InputDecoration(
-            labelText: '重复条目处理策略',
+          decoration: InputDecoration(
+            labelText: ui(context, "重复条目处理策略"),
             border: OutlineInputBorder(),
             isDense: true,
           ),
           items: DuplicateStrategy.values
-              .map((s) => DropdownMenuItem(value: s, child: Text(s.labelZh)))
+              .map(
+                (s) => DropdownMenuItem(
+                  value: s,
+                  child: Text(ui(context, s.labelZh)),
+                ),
+              )
               .toList(),
           onChanged: (v) {
             if (v != null) setState(() => _duplicateStrategy = v);
@@ -384,18 +411,21 @@ class _SicImportWizardScreenState extends ConsumerState<SicImportWizardScreen> {
                   ..clear()
                   ..addAll(parsed.cards.map((c) => c.sourceUuid));
               }),
-              child: const Text('全选'),
+              child: Text(ui(context, "全选")),
             ),
             TextButton(
               onPressed: () => setState(() => _selectedUuids.clear()),
-              child: const Text('全不选'),
+              child: Text(ui(context, "全不选")),
             ),
           ],
         ),
         if (_errorText != null)
           Padding(
             padding: const EdgeInsets.only(bottom: 8),
-            child: Text(_errorText!, style: TextStyle(color: theme.colorScheme.error)),
+            child: Text(
+              _errorText!,
+              style: TextStyle(color: theme.colorScheme.error),
+            ),
           ),
         Expanded(
           child: ListView.builder(
@@ -415,11 +445,11 @@ class _SicImportWizardScreenState extends ConsumerState<SicImportWizardScreen> {
                 }),
                 title: Text(c.title),
                 subtitle: Text(
-                  '${c.isTemplate ? "[模板] " : ""}${c.itemType.labelZh}'
+                  '${c.isTemplate ? ui(ctx, "[模板] ") : ""}${ui(ctx, c.itemType.labelZh)}'
                   '${c.payload.username.isNotEmpty ? " · ${c.payload.username}" : ""}'
-                  '${c.attachments.isNotEmpty ? " · ${c.attachments.length}附件" : ""}'
+                  '${c.attachments.isNotEmpty ? ui(ctx, " · {0}附件", [c.attachments.length]) : ""}'
                   '${c.payload.totpUri.isNotEmpty ? " · 2FA" : ""}'
-                  '${isDup ? " · [重复]" : ""}',
+                  '${isDup ? ui(ctx, " · [重复]") : ""}',
                 ),
               );
             },
@@ -427,7 +457,7 @@ class _SicImportWizardScreenState extends ConsumerState<SicImportWizardScreen> {
         ),
         FilledButton(
           onPressed: _selectedUuids.isEmpty ? null : _executeImport,
-          child: Text('开始安全导入 (${_selectedUuids.length} 项)'),
+          child: Text(ui(context, "开始安全导入 ({0} 项)", [_selectedUuids.length])),
         ),
       ],
     );
@@ -441,11 +471,16 @@ class _SicImportWizardScreenState extends ConsumerState<SicImportWizardScreen> {
         children: [
           LinearProgressIndicator(value: ratio),
           const SizedBox(height: 16),
-          Text('正在本地重新加密写入保险库：$_progressDone / $_progressTotal'),
+          Text(
+            ui(context, "正在本地重新加密写入保险库：{0} / {1}", [
+              _progressDone,
+              _progressTotal,
+            ]),
+          ),
           const SizedBox(height: 20),
           OutlinedButton(
             onPressed: () => setState(() => _cancelRequested = true),
-            child: const Text('取消并回滚'),
+            child: Text(ui(context, "取消并回滚")),
           ),
         ],
       ),
@@ -459,7 +494,7 @@ class _SicImportWizardScreenState extends ConsumerState<SicImportWizardScreen> {
         const Icon(Icons.check_circle_rounded, color: Colors.green, size: 56),
         const SizedBox(height: 12),
         Text(
-          '迁移完成',
+          ui(context, "迁移完成"),
           textAlign: TextAlign.center,
           style: theme.textTheme.headlineSmall,
         ),
@@ -471,26 +506,41 @@ class _SicImportWizardScreenState extends ConsumerState<SicImportWizardScreen> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text('总解析卡片：${r.totalParsed}'),
-                Text('实际写入/更新：${r.importedCount}'),
-                Text('跳过重复：${r.skippedCount}'),
-                Text('覆盖：${r.overwrittenCount} · 合并：${r.mergedCount}'),
-                Text('迁移附件：${r.attachmentCount} · TOTP：${r.totpCount} · 历史密码：${r.historyCount}'),
+                Text(ui(context, "总解析卡片：{0}", [r.totalParsed])),
+                Text(ui(context, "实际写入/更新：{0}", [r.importedCount])),
+                Text(ui(context, "跳过重复：{0}", [r.skippedCount])),
+                Text(
+                  ui(context, "覆盖：{0} · 合并：{1}", [
+                    r.overwrittenCount,
+                    r.mergedCount,
+                  ]),
+                ),
+                Text(
+                  ui(context, "迁移附件：{0} · TOTP：{1} · 历史密码：{2}", [
+                    r.attachmentCount,
+                    r.totpCount,
+                    r.historyCount,
+                  ]),
+                ),
               ],
             ),
           ),
         ),
         if (r.preservedUnknownFields.isNotEmpty) ...[
           const SizedBox(height: 12),
-          Text('已无损保留的扩展/未知字段 (${r.preservedUnknownFields.length})',
-              style: theme.textTheme.titleSmall),
+          Text(
+            ui(context, "已无损保留的扩展/未知字段 ({0})", [
+              r.preservedUnknownFields.length,
+            ]),
+            style: theme.textTheme.titleSmall,
+          ),
           for (final f in r.preservedUnknownFields)
             ListTile(dense: true, title: Text(f)),
         ],
         const SizedBox(height: 20),
         FilledButton(
           onPressed: () => Navigator.of(context).pop(),
-          child: const Text('返回保险库'),
+          child: Text(ui(context, "返回保险库")),
         ),
       ],
     );

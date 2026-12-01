@@ -1,5 +1,8 @@
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
+
+import '../../core/l10n/app_strings.dart';
+
 import 'package:mobile_scanner/mobile_scanner.dart';
 
 import '../../core/crypto/totp_engine.dart';
@@ -44,8 +47,10 @@ class _TotpQrScannerScreenState extends State<TotpQrScannerScreen> {
       _lastInvalidHintAt = now;
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('未识别到有效的 2FA 二维码（需为 otpauth:// 或 Base32 密钥）'),
+          SnackBar(
+            content: Text(
+              ui(context, "未识别到有效的 2FA 二维码（需为 otpauth:// 或 Base32 密钥）"),
+            ),
             duration: Duration(seconds: 2),
           ),
         );
@@ -59,17 +64,15 @@ class _TotpQrScannerScreenState extends State<TotpQrScannerScreen> {
       if (files.isEmpty || !mounted) return;
       final path = files.first.path;
       if (path == null || path.isEmpty) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('无法读取所选图片路径')),
-        );
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(ui(context, "无法读取所选图片路径"))));
         return;
       }
       final capture = await _controller.analyzeImage(path);
       if (!mounted) return;
       if (capture == null || capture.barcodes.isEmpty) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('图片中未检测到二维码')),
-        );
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(ui(context, "图片中未检测到二维码"))));
         return;
       }
       for (final b in capture.barcodes) {
@@ -81,15 +84,13 @@ class _TotpQrScannerScreenState extends State<TotpQrScannerScreen> {
         }
       }
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('图片中的二维码不是有效的 2FA 密钥'),
-        ),
+        SnackBar(content: Text(ui(context, "图片中的二维码不是有效的 2FA 密钥"))),
       );
     } catch (e) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('识别图片失败：$e')),
-        );
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text(ui(context, "识别图片失败：{0}", [e]))));
       }
     }
   }
@@ -102,10 +103,10 @@ class _TotpQrScannerScreenState extends State<TotpQrScannerScreen> {
       appBar: AppBar(
         backgroundColor: Colors.black87,
         foregroundColor: Colors.white,
-        title: const Text('扫描 2FA 二维码'),
+        title: Text(ui(context, "扫描 2FA 二维码")),
         actions: [
           IconButton(
-            tooltip: _torchOn ? '关闭手电筒' : '打开手电筒',
+            tooltip: _torchOn ? ui(context, "关闭手电筒") : ui(context, "打开手电筒"),
             icon: Icon(
               _torchOn ? Icons.flash_on_rounded : Icons.flash_off_rounded,
             ),
@@ -115,7 +116,7 @@ class _TotpQrScannerScreenState extends State<TotpQrScannerScreen> {
             },
           ),
           IconButton(
-            tooltip: '切换摄像头',
+            tooltip: ui(context, "切换摄像头"),
             icon: const Icon(Icons.cameraswitch_rounded),
             onPressed: () => _controller.switchCamera(),
           ),
@@ -145,7 +146,9 @@ class _TotpQrScannerScreenState extends State<TotpQrScannerScreen> {
                     ),
                     const SizedBox(height: 12),
                     Text(
-                      '无法打开摄像头（请检查相机权限）\n${error.errorDetails?.message ?? error.errorCode.name}',
+                      ui(context, "无法打开摄像头（请检查相机权限）\n{0}", [
+                        error.errorDetails?.message ?? error.errorCode.name,
+                      ]),
                       textAlign: TextAlign.center,
                       style: const TextStyle(color: Colors.white),
                     ),
@@ -160,10 +163,7 @@ class _TotpQrScannerScreenState extends State<TotpQrScannerScreen> {
               width: 240,
               height: 240,
               decoration: BoxDecoration(
-                border: Border.all(
-                  color: theme.colorScheme.primary,
-                  width: 3,
-                ),
+                border: Border.all(color: theme.colorScheme.primary, width: 3),
                 borderRadius: BorderRadius.circular(18),
               ),
             ),
@@ -185,8 +185,8 @@ class _TotpQrScannerScreenState extends State<TotpQrScannerScreen> {
                     color: Colors.black54,
                     borderRadius: BorderRadius.circular(20),
                   ),
-                  child: const Text(
-                    '将网站或应用的双因素验证二维码放入框内',
+                  child: Text(
+                    ui(context, "将网站或应用的双因素验证二维码放入框内"),
                     style: TextStyle(color: Colors.white, fontSize: 13),
                   ),
                 ),
@@ -194,7 +194,7 @@ class _TotpQrScannerScreenState extends State<TotpQrScannerScreen> {
                 FilledButton.tonalIcon(
                   onPressed: _scanFromGallery,
                   icon: const Icon(Icons.photo_library_outlined),
-                  label: const Text('从相册选择二维码图片'),
+                  label: Text(ui(context, "从相册选择二维码图片")),
                 ),
               ],
             ),

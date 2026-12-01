@@ -1,5 +1,8 @@
 import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/material.dart';
+
+import '../../core/l10n/app_strings.dart';
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:scrollable_positioned_list/scrollable_positioned_list.dart';
 
@@ -149,7 +152,7 @@ class _VaultListScreenState extends ConsumerState<VaultListScreen> {
           ];
 
           return AlertDialog(
-            title: const Text('选择模板'),
+            title: Text(ui(ctx, "选择模板")),
             contentPadding: const EdgeInsets.fromLTRB(0, 12, 0, 0),
             content: SizedBox(
               width: 340,
@@ -172,7 +175,7 @@ class _VaultListScreenState extends ConsumerState<VaultListScreen> {
                       ),
                     ),
                     title: Text(
-                      tpl.name,
+                      ui(ctx, tpl.name),
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                     ),
@@ -196,11 +199,11 @@ class _VaultListScreenState extends ConsumerState<VaultListScreen> {
                   recentIds = const [];
                   setDlgState(() {});
                 },
-                child: const Text('还原'),
+                child: Text(ui(ctx, "还原")),
               ),
               TextButton(
                 onPressed: () => Navigator.of(ctx).pop(),
-                child: const Text('取消'),
+                child: Text(ui(ctx, "取消")),
               ),
             ],
           );
@@ -211,9 +214,8 @@ class _VaultListScreenState extends ConsumerState<VaultListScreen> {
     if (chosen != null && mounted) {
       await repo.recordRecentTemplate(chosen.id);
       if (!mounted) return;
-      Navigator.of(context).push(
-        ItemEditorScreen.route(context, template: chosen),
-      );
+      Navigator.of(context)
+          .push(ItemEditorScreen.route(context, template: chosen));
     }
   }
 
@@ -241,15 +243,21 @@ class _VaultListScreenState extends ConsumerState<VaultListScreen> {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(
-              '同步完成 (Rev ${report.newVaultRevision}) · ${SyncConfig.formatSyncTime(report.syncedAt)} · 拉取 ${report.pulledNew + report.pulledUpdated} · 上传 ${report.pushedCount}',
+              ui(context, "同步完成 (Rev {0}) · {1} · 拉取 {2} · 上传 {3}", [
+                report.newVaultRevision,
+                SyncConfig.formatSyncTime(report.syncedAt),
+                report.pulledNew + report.pulledUpdated,
+                report.pushedCount,
+              ]),
             ),
           ),
         );
       }
     } catch (e) {
       if (mounted) {
-        ScaffoldMessenger.of(context)
-            .showSnackBar(SnackBar(content: Text('同步失败：$e')));
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text(ui(context, "同步失败：{0}", [e]))));
       }
     } finally {
       if (mounted) setState(() => _syncing = false);
@@ -261,7 +269,7 @@ class _VaultListScreenState extends ConsumerState<VaultListScreen> {
     final picked = await showDialog<VaultSortMode>(
       context: context,
       builder: (ctx) => SimpleDialog(
-        title: const Text('排序方式'),
+        title: Text(ui(ctx, "排序方式")),
         children: [
           for (final mode in VaultSortMode.values)
             ListTile(
@@ -270,7 +278,7 @@ class _VaultListScreenState extends ConsumerState<VaultListScreen> {
                     ? Icons.radio_button_checked_rounded
                     : Icons.radio_button_off_rounded,
               ),
-              title: Text(mode.label),
+              title: Text(ui(ctx, mode.label)),
               onTap: () => Navigator.of(ctx).pop(mode),
             ),
         ],
@@ -282,16 +290,18 @@ class _VaultListScreenState extends ConsumerState<VaultListScreen> {
   }
 
   Future<bool> _confirmPermanentDelete(VaultItem item) async {
-    final title = item.payload.title.isEmpty ? '未命名条目' : item.payload.title;
+    final title = item.payload.title.isEmpty
+        ? ui(context, "未命名条目")
+        : item.payload.title;
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Text('永久删除条目'),
-        content: Text('确定要永久删除「$title」吗？此操作无法撤销。'),
+        title: Text(ui(ctx, "永久删除条目")),
+        content: Text(ui(ctx, "确定要永久删除「{0}」吗？此操作无法撤销。", [title])),
         actions: [
           TextButton(
             onPressed: () => Navigator.of(ctx).pop(false),
-            child: const Text('取消'),
+            child: Text(ui(ctx, "取消")),
           ),
           FilledButton(
             style: FilledButton.styleFrom(
@@ -299,7 +309,7 @@ class _VaultListScreenState extends ConsumerState<VaultListScreen> {
               foregroundColor: Theme.of(ctx).colorScheme.onError,
             ),
             onPressed: () => Navigator.of(ctx).pop(true),
-            child: const Text('永久删除'),
+            child: Text(ui(ctx, "永久删除")),
           ),
         ],
       ),
@@ -323,13 +333,17 @@ class _VaultListScreenState extends ConsumerState<VaultListScreen> {
       setState(() => _desktopSelectedItemId = null);
     }
     final notifier = ref.read(vaultSessionProvider.notifier);
-    final title = item.payload.title.isEmpty ? '未命名条目' : item.payload.title;
+    final title = item.payload.title.isEmpty
+        ? ui(context, "未命名条目")
+        : item.payload.title;
     if (isTrash) {
       await notifier.permanentlyDelete(item.id);
       if (mounted) {
         final messenger = ScaffoldMessenger.of(context);
         messenger.hideCurrentSnackBar();
-        messenger.showSnackBar(SnackBar(content: Text('已永久删除「$title」')));
+        messenger.showSnackBar(
+          SnackBar(content: Text(ui(context, "已永久删除「{0}」", [title]))),
+        );
       }
       return;
     }
@@ -340,9 +354,9 @@ class _VaultListScreenState extends ConsumerState<VaultListScreen> {
       messenger.hideCurrentSnackBar();
       messenger.showSnackBar(
         SnackBar(
-          content: Text('已将「$title」移入回收站'),
+          content: Text(ui(context, "已将「{0}」移入回收站", [title])),
           action: SnackBarAction(
-            label: '撤销',
+            label: ui(context, "撤销"),
             onPressed: () {
               notifier.restore(item.id);
             },
@@ -362,7 +376,9 @@ class _VaultListScreenState extends ConsumerState<VaultListScreen> {
     for (final item in items) {
       for (final h in item.payload.passwordHistory) {
         entries.add((
-          title: item.payload.title.isEmpty ? '未命名条目' : item.payload.title,
+          title: item.payload.title.isEmpty
+              ? ui(context, "未命名条目")
+              : item.payload.title,
           password: h.password,
           at: h.changedAt,
         ));
@@ -381,13 +397,13 @@ class _VaultListScreenState extends ConsumerState<VaultListScreen> {
             children: [
               ListTile(
                 title: Text(
-                  '全局密码历史记录 (${entries.length})',
+                  ui(ctx, "全局密码历史记录 ({0})", [entries.length]),
                   style: const TextStyle(fontWeight: FontWeight.bold),
                 ),
               ),
               Expanded(
                 child: entries.isEmpty
-                    ? const Center(child: Text('暂无密码历史记录'))
+                    ? Center(child: Text(ui(ctx, "暂无密码历史记录")))
                     : ListView.builder(
                         itemCount: entries.length,
                         itemBuilder: (_, i) {
@@ -405,13 +421,15 @@ class _VaultListScreenState extends ConsumerState<VaultListScreen> {
                                     .copySensitive(e.password);
                                 if (ctx.mounted) {
                                   ScaffoldMessenger.of(ctx).showSnackBar(
-                                    const SnackBar(
-                                      content: Text('历史密码已复制，30 秒后自动清除'),
+                                    SnackBar(
+                                      content: Text(
+                                        ui(ctx, "历史密码已复制，30 秒后自动清除"),
+                                      ),
                                     ),
                                   );
                                 }
                               },
-                              child: const Text('复制'),
+                              child: Text(ui(ctx, "复制")),
                             ),
                           );
                         },
@@ -600,8 +618,8 @@ class _VaultListScreenState extends ConsumerState<VaultListScreen> {
         ?.name;
     final appBarTitle = switch (_viewFilter) {
       _VaultViewFilter.tag => '# ${_selectedTag ?? ''}',
-      _VaultViewFilter.folder => selectedFolderName ?? '分类',
-      _ => _viewFilter.title,
+      _VaultViewFilter.folder => selectedFolderName ?? ui(context, "分类"),
+      _ => ui(context, _viewFilter.title),
     };
 
     final screenWidth = MediaQuery.of(context).size.width;
@@ -643,7 +661,7 @@ class _VaultListScreenState extends ConsumerState<VaultListScreen> {
     Widget sectionHeader(String title, {Color? color, VoidCallback? onEdit}) {
       final collapsed = sectionCollapsed(title);
       return _DrawerSectionHeader(
-        title,
+        ui(context, title),
         color: color,
         onEdit: onEdit,
         collapsed: collapsed,
@@ -693,13 +711,16 @@ class _VaultListScreenState extends ConsumerState<VaultListScreen> {
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
                               Text(
-                                '云同步',
+                                ui(context, "云同步"),
                                 style: theme.textTheme.labelLarge?.copyWith(
                                   fontWeight: FontWeight.w700,
                                 ),
                               ),
                               Text(
-                                themeState.syncConfig.providerLabel,
+                                ui(
+                                  context,
+                                  themeState.syncConfig.providerLabel,
+                                ),
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
                                 style: theme.textTheme.bodySmall?.copyWith(
@@ -709,7 +730,9 @@ class _VaultListScreenState extends ConsumerState<VaultListScreen> {
                               if (themeState.syncConfig.formattedLastSyncAt !=
                                   null)
                                 Text(
-                                  '最近：${themeState.syncConfig.formattedLastSyncAt}',
+                                  ui(context, "最近：{0}", [
+                                    themeState.syncConfig.formattedLastSyncAt,
+                                  ]),
                                   maxLines: 1,
                                   overflow: TextOverflow.ellipsis,
                                   style: theme.textTheme.labelSmall?.copyWith(
@@ -735,7 +758,7 @@ class _VaultListScreenState extends ConsumerState<VaultListScreen> {
           if (!sectionCollapsed('常用')) ...[
             _DrawerItem(
               icon: Icons.grid_view_rounded,
-              label: '全部项目',
+              label: ui(context, "全部项目"),
               count: active.length,
               selected: _viewFilter == _VaultViewFilter.all,
               onTap: () =>
@@ -744,7 +767,7 @@ class _VaultListScreenState extends ConsumerState<VaultListScreen> {
             _DrawerItem(
               icon: Icons.star_rounded,
               iconColor: Colors.amber.shade700,
-              label: '收藏',
+              label: ui(context, "收藏"),
               count: favCount,
               selected: _viewFilter == _VaultViewFilter.favorites,
               onTap: () => selectFilter(
@@ -754,7 +777,7 @@ class _VaultListScreenState extends ConsumerState<VaultListScreen> {
             ),
             _DrawerItem(
               icon: Icons.history_rounded,
-              label: '历史记录',
+              label: ui(context, "历史记录"),
               count: historyItems.length,
               selected: _viewFilter == _VaultViewFilter.history,
               onTap: () =>
@@ -762,7 +785,7 @@ class _VaultListScreenState extends ConsumerState<VaultListScreen> {
             ),
             _DrawerItem(
               icon: Icons.vpn_key_outlined,
-              label: '通行密钥',
+              label: ui(context, "通行密钥"),
               count: active
                   .where((item) => item.payload.passkeys.isNotEmpty)
                   .length,
@@ -802,7 +825,7 @@ class _VaultListScreenState extends ConsumerState<VaultListScreen> {
               ),
             _DrawerItem(
               icon: Icons.key_rounded,
-              label: '密码',
+              label: ui(context, "密码"),
               count: pwdCount,
               selected: _viewFilter == _VaultViewFilter.passwords,
               onTap: () => selectFilter(
@@ -812,7 +835,7 @@ class _VaultListScreenState extends ConsumerState<VaultListScreen> {
             ),
             _DrawerItem(
               icon: Icons.credit_card_rounded,
-              label: '信用卡',
+              label: ui(context, "信用卡"),
               count: cardCount,
               selected: _viewFilter == _VaultViewFilter.cards,
               onTap: () =>
@@ -820,7 +843,7 @@ class _VaultListScreenState extends ConsumerState<VaultListScreen> {
             ),
             _DrawerItem(
               icon: Icons.note_alt_outlined,
-              label: '笔记',
+              label: ui(context, "笔记"),
               count: noteCount,
               selected: _viewFilter == _VaultViewFilter.notes,
               onTap: () =>
@@ -828,7 +851,7 @@ class _VaultListScreenState extends ConsumerState<VaultListScreen> {
             ),
             _DrawerItem(
               icon: Icons.image_outlined,
-              label: '图片',
+              label: ui(context, "图片"),
               count: imgCount,
               selected: _viewFilter == _VaultViewFilter.images,
               onTap: () =>
@@ -836,7 +859,7 @@ class _VaultListScreenState extends ConsumerState<VaultListScreen> {
             ),
             _DrawerItem(
               icon: Icons.attach_file_rounded,
-              label: '文件',
+              label: ui(context, "文件"),
               count: fileCount,
               selected: _viewFilter == _VaultViewFilter.files,
               onTap: () =>
@@ -844,7 +867,7 @@ class _VaultListScreenState extends ConsumerState<VaultListScreen> {
             ),
             _DrawerItem(
               icon: Icons.dashboard_customize_outlined,
-              label: '模板',
+              label: ui(context, "模板"),
               count: CardTemplate.builtins.length,
               selected: false,
               onTap: () {
@@ -888,7 +911,7 @@ class _VaultListScreenState extends ConsumerState<VaultListScreen> {
             _DrawerItem(
               icon: Icons.lock_open_rounded,
               iconColor: weakIds.isNotEmpty ? theme.colorScheme.error : null,
-              label: '弱密码',
+              label: ui(context, "弱密码"),
               count: weakIds.length,
               selected: _viewFilter == _VaultViewFilter.weakPasswords,
               onTap: () => selectFilter(
@@ -899,7 +922,7 @@ class _VaultListScreenState extends ConsumerState<VaultListScreen> {
             _DrawerItem(
               icon: Icons.warning_amber_rounded,
               iconColor: reusedIds.isNotEmpty ? theme.colorScheme.error : null,
-              label: '密码相同',
+              label: ui(context, "密码相同"),
               count: reusedIds.length,
               selected: _viewFilter == _VaultViewFilter.reusedPasswords,
               onTap: () => selectFilter(
@@ -913,7 +936,7 @@ class _VaultListScreenState extends ConsumerState<VaultListScreen> {
           if (!sectionCollapsed('特殊')) ...[
             _DrawerItem(
               icon: Icons.hourglass_bottom_rounded,
-              label: '即将到期',
+              label: ui(context, "即将到期"),
               count: expiringCount,
               selected: _viewFilter == _VaultViewFilter.expiringSoon,
               onTap: () => selectFilter(
@@ -923,7 +946,7 @@ class _VaultListScreenState extends ConsumerState<VaultListScreen> {
             ),
             _DrawerItem(
               icon: Icons.event_busy_rounded,
-              label: '已过期',
+              label: ui(context, "已过期"),
               count: expiredCount,
               selected: _viewFilter == _VaultViewFilter.expired,
               onTap: () =>
@@ -931,7 +954,7 @@ class _VaultListScreenState extends ConsumerState<VaultListScreen> {
             ),
             _DrawerItem(
               icon: Icons.archive_outlined,
-              label: '已归档',
+              label: ui(context, "已归档"),
               count: archivedCount,
               selected: _viewFilter == _VaultViewFilter.archived,
               onTap: () => selectFilter(
@@ -941,7 +964,7 @@ class _VaultListScreenState extends ConsumerState<VaultListScreen> {
             ),
             _DrawerItem(
               icon: Icons.delete_outline_rounded,
-              label: '回收站',
+              label: ui(context, "回收站"),
               count: trashCount,
               selected: _viewFilter == _VaultViewFilter.trash,
               onTap: () =>
@@ -961,7 +984,9 @@ class _VaultListScreenState extends ConsumerState<VaultListScreen> {
               actions: [
                 if (isWideSplit)
                   IconButton(
-                    tooltip: detailSidebarCollapsed ? '展开详情侧栏' : '折叠详情侧栏',
+                    tooltip: detailSidebarCollapsed
+                        ? ui(context, "展开详情侧栏")
+                        : ui(context, "折叠详情侧栏"),
                     icon: const Icon(Icons.view_sidebar_outlined),
                     onPressed: () => togglePanel('details'),
                   ),
@@ -1016,59 +1041,61 @@ class _VaultListScreenState extends ConsumerState<VaultListScreen> {
                           Icons.cloud_sync_outlined,
                           size: 20,
                         ),
-                        title: const Text('同步'),
+                        title: Text(ui(context, "同步")),
                         subtitle:
                             themeState.syncConfig.formattedLastSyncAt != null
                             ? Text(
-                                '最近：${themeState.syncConfig.formattedLastSyncAt}',
+                                ui(context, "最近：{0}", [
+                                  themeState.syncConfig.formattedLastSyncAt,
+                                ]),
                                 style: theme.textTheme.labelSmall,
                               )
                             : null,
                       ),
                     ),
-                    const PopupMenuItem(
+                    PopupMenuItem(
                       value: 'browser',
                       child: ListTile(
                         dense: true,
                         contentPadding: EdgeInsets.zero,
                         leading: Icon(Icons.public_rounded, size: 20),
-                        title: Text('内置浏览器'),
+                        title: Text(ui(context, "内置浏览器")),
                       ),
                     ),
-                    const PopupMenuItem(
+                    PopupMenuItem(
                       value: 'sort',
                       child: ListTile(
                         dense: true,
                         contentPadding: EdgeInsets.zero,
                         leading: Icon(Icons.sort_rounded, size: 20),
-                        title: Text('排序'),
+                        title: Text(ui(context, "排序")),
                       ),
                     ),
-                    const PopupMenuItem(
+                    PopupMenuItem(
                       value: 'tags',
                       child: ListTile(
                         dense: true,
                         contentPadding: EdgeInsets.zero,
                         leading: Icon(Icons.folder_outlined, size: 20),
-                        title: Text('管理分类与标签'),
+                        title: Text(ui(context, "管理分类与标签")),
                       ),
                     ),
-                    const PopupMenuItem(
+                    PopupMenuItem(
                       value: 'history',
                       child: ListTile(
                         dense: true,
                         contentPadding: EdgeInsets.zero,
                         leading: Icon(Icons.history_rounded, size: 20),
-                        title: Text('密码历史记录'),
+                        title: Text(ui(context, "密码历史记录")),
                       ),
                     ),
-                    const PopupMenuItem(
+                    PopupMenuItem(
                       value: 'lock',
                       child: ListTile(
                         dense: true,
                         contentPadding: EdgeInsets.zero,
                         leading: Icon(Icons.lock_rounded, size: 20),
-                        title: Text('锁定'),
+                        title: Text(ui(context, "锁定")),
                       ),
                     ),
                   ],
@@ -1088,7 +1115,9 @@ class _VaultListScreenState extends ConsumerState<VaultListScreen> {
                   child: Row(
                     children: [
                       IconButton(
-                        tooltip: categorySidebarCollapsed ? '展开分类侧栏' : '折叠分类侧栏',
+                        tooltip: categorySidebarCollapsed
+                            ? ui(context, "展开分类侧栏")
+                            : ui(context, "折叠分类侧栏"),
                         visualDensity: VisualDensity.compact,
                         icon: Icon(
                           categorySidebarCollapsed
@@ -1133,7 +1162,9 @@ class _VaultListScreenState extends ConsumerState<VaultListScreen> {
                         ),
                       ),
                       IconButton(
-                        tooltip: detailSidebarCollapsed ? '展开详情侧栏' : '折叠详情侧栏',
+                        tooltip: detailSidebarCollapsed
+                            ? ui(context, "展开详情侧栏")
+                            : ui(context, "折叠详情侧栏"),
                         visualDensity: VisualDensity.compact,
                         icon: const Icon(Icons.view_sidebar_outlined, size: 20),
                         onPressed: () => togglePanel('details'),
@@ -1151,20 +1182,22 @@ class _VaultListScreenState extends ConsumerState<VaultListScreen> {
                         IconButton(
                           tooltip:
                               themeState.syncConfig.formattedLastSyncAt != null
-                              ? '立即同步（最近同步：${themeState.syncConfig.formattedLastSyncAt}）'
-                              : '立即同步',
+                              ? ui(context, "立即同步（最近同步：{0}）", [
+                                  themeState.syncConfig.formattedLastSyncAt,
+                                ])
+                              : ui(context, "立即同步"),
                           visualDensity: VisualDensity.compact,
                           icon: const Icon(Icons.cloud_sync_outlined, size: 19),
                           onPressed: _triggerQuickSync,
                         ),
                       IconButton(
-                        tooltip: '排序方式',
+                        tooltip: ui(context, "排序方式"),
                         visualDensity: VisualDensity.compact,
                         icon: const Icon(Icons.sort_rounded, size: 19),
                         onPressed: _showSortDialog,
                       ),
                       IconButton(
-                        tooltip: '密码历史记录',
+                        tooltip: ui(context, "密码历史记录"),
                         visualDensity: VisualDensity.compact,
                         icon: const Icon(Icons.history_rounded, size: 19),
                         onPressed: _showGlobalPasswordHistory,
@@ -1185,7 +1218,7 @@ class _VaultListScreenState extends ConsumerState<VaultListScreen> {
                           ),
                           onPressed: _openTemplatePickerDialog,
                           icon: const Icon(Icons.add_rounded, size: 17),
-                          label: const Text('新建'),
+                          label: Text(ui(context, "新建")),
                         ),
                       ],
                     ],
@@ -1194,7 +1227,9 @@ class _VaultListScreenState extends ConsumerState<VaultListScreen> {
               if (session.corruptedItemIds.isNotEmpty)
                 MaterialBanner(
                   content: Text(
-                    '检测到 ${session.corruptedItemIds.length} 条记录密文异常，已安全跳过以免影响其他数据。',
+                    ui(context, "检测到 {0} 条记录密文异常，已安全跳过以免影响其他数据。", [
+                      session.corruptedItemIds.length,
+                    ]),
                   ),
                   leading: Icon(
                     Icons.warning_amber_rounded,
@@ -1209,7 +1244,7 @@ class _VaultListScreenState extends ConsumerState<VaultListScreen> {
                     controller: _searchController,
                     onChanged: (_) => setState(() {}),
                     decoration: InputDecoration(
-                      hintText: '搜索密码、账号、标签...',
+                      hintText: ui(context, "搜索密码、账号、标签..."),
                       prefixIcon: const Icon(Icons.search_rounded, size: 20),
                       suffixIcon: _searchController.text.isNotEmpty
                           ? IconButton(
@@ -1244,7 +1279,9 @@ class _VaultListScreenState extends ConsumerState<VaultListScreen> {
                             ),
                             const SizedBox(height: 12),
                             Text(
-                              isTrash ? '回收站为空' : '暂无符合条件的条目',
+                              isTrash
+                                  ? ui(context, "回收站为空")
+                                  : ui(context, "暂无符合条件的条目"),
                               style: theme.textTheme.bodyLarge?.copyWith(
                                 color: theme.colorScheme.onSurfaceVariant,
                               ),
@@ -1266,7 +1303,7 @@ class _VaultListScreenState extends ConsumerState<VaultListScreen> {
                                     ? payload.username
                                     : (payload.tags.isNotEmpty
                                           ? payload.tags.join(' · ')
-                                          : item.type.labelZh);
+                                          : ui(context, item.type.labelZh));
                                 final boundApp = _resolveItemApp(item);
                                 final isDesktopSelected =
                                     isWideSplit &&
@@ -1280,7 +1317,9 @@ class _VaultListScreenState extends ConsumerState<VaultListScreen> {
                                       'vault-item-${item.id}-${isTrash ? 'trash' : 'active'}',
                                     ),
                                     isRevealed: isRevealed,
-                                    actionLabel: isTrash ? '永久删除' : '删除',
+                                    actionLabel: isTrash
+                                        ? ui(context, "永久删除")
+                                        : ui(context, "删除"),
                                     actionIcon: isTrash
                                         ? Icons.delete_forever_rounded
                                         : Icons.delete_outline_rounded,
@@ -1359,7 +1398,7 @@ class _VaultListScreenState extends ConsumerState<VaultListScreen> {
                                               ),
                                         title: Text(
                                           item.payload.title.isEmpty
-                                              ? '未命名条目'
+                                              ? ui(context, "未命名条目")
                                               : item.payload.title,
                                           softWrap: true,
                                           maxLines: 3,
@@ -1370,7 +1409,9 @@ class _VaultListScreenState extends ConsumerState<VaultListScreen> {
                                         subtitle: Text(
                                           payload.passkeys.isEmpty
                                               ? subtitle
-                                              : '通行密钥 · $subtitle',
+                                              : ui(context, "通行密钥 · {0}", [
+                                                  subtitle,
+                                                ]),
                                           maxLines: 1,
                                           overflow: TextOverflow.ellipsis,
                                         ),
@@ -1383,7 +1424,7 @@ class _VaultListScreenState extends ConsumerState<VaultListScreen> {
                                                     .isNotEmpty &&
                                                 !isTrash)
                                               IconButton(
-                                                tooltip: '复制密码',
+                                                tooltip: ui(context, "复制密码"),
                                                 visualDensity:
                                                     VisualDensity.compact,
                                                 constraints:
@@ -1408,7 +1449,12 @@ class _VaultListScreenState extends ConsumerState<VaultListScreen> {
                                                     ).showSnackBar(
                                                       SnackBar(
                                                         content: Text(
-                                                          '密码 ${sec.copyFeedbackText}',
+                                                          ui(context, "密码 {0}", [
+                                                            ui(
+                                                              context,
+                                                              sec.copyFeedbackText,
+                                                            ),
+                                                          ]),
                                                         ),
                                                       ),
                                                     );
@@ -1417,8 +1463,8 @@ class _VaultListScreenState extends ConsumerState<VaultListScreen> {
                                               ),
                                             IconButton(
                                               tooltip: item.isFavorite
-                                                  ? '取消收藏'
-                                                  : '收藏',
+                                                  ? ui(context, "取消收藏")
+                                                  : ui(context, "收藏"),
                                               visualDensity:
                                                   VisualDensity.compact,
                                               constraints: const BoxConstraints(
@@ -1464,7 +1510,10 @@ class _VaultListScreenState extends ConsumerState<VaultListScreen> {
                                             );
                                           } else {
                                             Navigator.of(context).push(
-                                              ItemDetailScreen.route(context, item.id),
+                                              ItemDetailScreen.route(
+                                                context,
+                                                item.id,
+                                              ),
                                             );
                                           }
                                         },
@@ -1562,7 +1611,7 @@ class _VaultListScreenState extends ConsumerState<VaultListScreen> {
                                         ),
                                         const SizedBox(height: 18),
                                         Text(
-                                          '选择一个条目查看详情',
+                                          ui(context, "选择一个条目查看详情"),
                                           style: theme.textTheme.titleMedium
                                               ?.copyWith(
                                                 fontWeight: FontWeight.w700,
@@ -1573,7 +1622,7 @@ class _VaultListScreenState extends ConsumerState<VaultListScreen> {
                                           children: [
                                             Expanded(
                                               child: _DesktopStatChip(
-                                                label: '全部条目',
+                                                label: ui(context, "全部条目"),
                                                 value: '${active.length}',
                                                 icon:
                                                     Icons.lock_outline_rounded,
@@ -1582,7 +1631,7 @@ class _VaultListScreenState extends ConsumerState<VaultListScreen> {
                                             const SizedBox(width: 10),
                                             Expanded(
                                               child: _DesktopStatChip(
-                                                label: '已收藏',
+                                                label: ui(context, "已收藏"),
                                                 value: '$favCount',
                                                 icon:
                                                     Icons.star_outline_rounded,
@@ -1591,7 +1640,7 @@ class _VaultListScreenState extends ConsumerState<VaultListScreen> {
                                             const SizedBox(width: 10),
                                             Expanded(
                                               child: _DesktopStatChip(
-                                                label: '弱密码',
+                                                label: ui(context, "弱密码"),
                                                 value: '${weakIds.length}',
                                                 icon: Icons.shield_outlined,
                                                 highlightError:
@@ -1613,7 +1662,7 @@ class _VaultListScreenState extends ConsumerState<VaultListScreen> {
                                                 Icons.add_rounded,
                                                 size: 18,
                                               ),
-                                              label: const Text('新建项目'),
+                                              label: Text(ui(context, "新建项目")),
                                             ),
                                             OutlinedButton.icon(
                                               onPressed: _openQuickNote,
@@ -1621,7 +1670,7 @@ class _VaultListScreenState extends ConsumerState<VaultListScreen> {
                                                 Icons.note_add_outlined,
                                                 size: 18,
                                               ),
-                                              label: const Text('快速笔记'),
+                                              label: Text(ui(context, "快速笔记")),
                                             ),
                                           ],
                                         ),
@@ -1659,14 +1708,14 @@ class _VaultListScreenState extends ConsumerState<VaultListScreen> {
                 children: [
                   if (_speedDialOpen) ...[
                     _SpeedDialRow(
-                      label: '添加项目',
+                      label: ui(context, "添加项目"),
                       icon: Icons.add_card_rounded,
                       color: const Color(0xFF16A34A),
                       onTap: _openTemplatePickerDialog,
                     ),
                     const SizedBox(height: 12),
                     _SpeedDialRow(
-                      label: '添加备注',
+                      label: ui(context, "添加备注"),
                       icon: Icons.note_add_rounded,
                       color: const Color(0xFFCA8A04),
                       onTap: _openQuickNote,
@@ -1708,8 +1757,9 @@ class _VaultLetterIndex extends StatelessWidget {
         if (height < 5) return const SizedBox.shrink();
         void jump(DragUpdateDetails details) {
           final index = (details.localPosition.dy / height).floor();
-          if (index >= 0 && index < _letters.length)
+          if (index >= 0 && index < _letters.length) {
             onSelected(_letters[index]);
+          }
         }
 
         return GestureDetector(
@@ -1722,7 +1772,9 @@ class _VaultLetterIndex extends StatelessWidget {
                 Semantics(
                   button: true,
                   enabled: available.contains(letter),
-                  label: letter == '#' ? '其他首字符' : '定位到 $letter',
+                  label: letter == '#'
+                      ? ui(context, "其他首字符")
+                      : ui(context, "定位到 {0}", [letter]),
                   child: InkWell(
                     onTap: available.contains(letter)
                         ? () => onSelected(letter)
@@ -1803,7 +1855,9 @@ class _DrawerSectionHeader extends StatelessWidget {
                           ? Icons.expand_more_rounded
                           : Icons.expand_less_rounded,
                       size: 18,
-                      semanticLabel: collapsed ? '展开$title' : '折叠$title',
+                      semanticLabel: collapsed
+                          ? ui(context, "展开{0}", [title])
+                          : ui(context, "折叠{0}", [title]),
                     ),
                   ],
                 ),
@@ -1812,7 +1866,7 @@ class _DrawerSectionHeader extends StatelessWidget {
           ),
           if (onEdit != null)
             IconButton(
-              tooltip: '编辑$title',
+              tooltip: ui(context, "编辑{0}", [title]),
               visualDensity: VisualDensity.compact,
               constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
               icon: const Icon(Icons.edit_outlined, size: 16),

@@ -86,6 +86,8 @@ git push origin v0.1.0
 
 Android 正式包需要发布密钥。将 `SAFECODE_ANDROID_KEYSTORE_BASE64`、`SAFECODE_ANDROID_STORE_PASSWORD`、`SAFECODE_ANDROID_KEY_ALIAS` 和 `SAFECODE_ANDROID_KEY_PASSWORD` 配置为 GitHub Actions Secrets。若在本地构建，使用 `SAFECODE_ANDROID_KEYSTORE` 指定密钥库的绝对路径。应用内更新会核验 GitHub 提供的 SHA-256 摘要，Android 安装还要求与当前应用签名一致且版本号更高。以前用调试签名分发的安装包需先备份保险库并验证备份，再迁移到正式签名版本。
 
+正式构建会校验密钥库选定条目的公开证书，必须与 v0.1.21 发布包的签名一致。密钥库和口令由发布环境保管。
+
 也可直接在 GitHub 仓库的 **Actions → Release SafeCode → Run workflow** 手动触发发布。
 
 ---

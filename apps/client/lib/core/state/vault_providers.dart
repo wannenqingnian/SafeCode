@@ -366,8 +366,9 @@ class VaultSessionNotifier extends StateNotifier<VaultSessionState> {
   Future<bool> unlockWithBiometric() async {
     if (!state.biometricEnrolled ||
         state.status != VaultAuthStatus.locked ||
-        _windowsSessionLocked)
+        _windowsSessionLocked) {
       return false;
+    }
     final generation = _lockGeneration;
     _automaticAuthPending = false;
     state = state.copyWith(clearError: true);
@@ -377,8 +378,9 @@ class VaultSessionNotifier extends StateNotifier<VaultSessionState> {
       if (!mounted ||
           generation != _lockGeneration ||
           _windowsSessionLocked ||
-          state.status != VaultAuthStatus.locked)
+          state.status != VaultAuthStatus.locked) {
         return false;
+      }
       await _repo.unlockWithUserKey(userKey);
       if (_unlockWasInterrupted(generation)) return false;
       await _repo.setPreferredUnlockMethod('biometric');
@@ -465,8 +467,9 @@ class VaultSessionNotifier extends StateNotifier<VaultSessionState> {
   }
 
   void _refreshUnlockOptions() {
-    if (mounted && state.status == VaultAuthStatus.locked)
+    if (mounted && state.status == VaultAuthStatus.locked) {
       state = state.copyWith();
+    }
   }
 
   void onWindowsSessionChanged(bool locked) {
@@ -501,8 +504,9 @@ class VaultSessionNotifier extends StateNotifier<VaultSessionState> {
   }
 
   Future<bool> unlockWithQuickPrefix(String prefix) async {
-    if (state.status != VaultAuthStatus.locked || !canUseQuickPrefix)
+    if (state.status != VaultAuthStatus.locked || !canUseQuickPrefix) {
       return false;
+    }
     _automaticAuthPending = false;
     final generation = _lockGeneration;
     try {
@@ -526,8 +530,9 @@ class VaultSessionNotifier extends StateNotifier<VaultSessionState> {
   }
 
   bool _unlockWasInterrupted(int generation) {
-    if (mounted && generation == _lockGeneration && !_windowsSessionLocked)
+    if (mounted && generation == _lockGeneration && !_windowsSessionLocked) {
       return false;
+    }
     _repo.lock();
     return true;
   }
@@ -539,8 +544,9 @@ class VaultSessionNotifier extends StateNotifier<VaultSessionState> {
   ) async {
     state = state.copyWith(clearError: true);
     try {
-      if (!mounted || generation != _lockGeneration || _windowsSessionLocked)
+      if (!mounted || generation != _lockGeneration || _windowsSessionLocked) {
         return false;
+      }
       await _repo.unlockWithUserKey(key);
       if (_unlockWasInterrupted(generation)) return false;
       await _repo.setPreferredUnlockMethod(method);
@@ -674,8 +680,9 @@ class VaultSessionNotifier extends StateNotifier<VaultSessionState> {
   void _resetIdleTimer() {
     _idleTimer?.cancel();
     if (_autoLockSuspendCount > 0) return;
-    if (idleLockDuration > Duration.zero)
+    if (idleLockDuration > Duration.zero) {
       _idleTimer = Timer(idleLockDuration, lock);
+    }
   }
 
   void Function()? preserveOpenEditor;
@@ -1084,8 +1091,9 @@ class AutoSyncCoordinator extends StateNotifier<AutoSyncState> {
 
   void scheduleDebouncedSync({Duration delay = const Duration(seconds: 6)}) {
     final cfg = _config;
-    if (!_unlockedAndActive || !_isConfigured(cfg) || !cfg.autoSyncOnChange)
+    if (!_unlockedAndActive || !_isConfigured(cfg) || !cfg.autoSyncOnChange) {
       return;
+    }
     _debounceTimer?.cancel();
     _debounceTimer = Timer(delay, () {
       if (_config.autoSyncOnChange) unawaited(runSilentSyncNow());
@@ -1097,8 +1105,9 @@ class AutoSyncCoordinator extends StateNotifier<AutoSyncState> {
     if (_running ||
         !_unlockedAndActive ||
         !_isConfigured(cfg) ||
-        !_allowsNetwork(cfg))
+        !_allowsNetwork(cfg)) {
       return;
+    }
 
     _running = true;
     _debounceTimer?.cancel();
@@ -1116,8 +1125,9 @@ class AutoSyncCoordinator extends StateNotifier<AutoSyncState> {
         clearError: true,
       );
     } catch (e) {
-      if (mounted)
+      if (mounted) {
         state = state.copyWith(isSyncing: false, lastError: e.toString());
+      }
     } finally {
       _running = false;
     }
@@ -1353,6 +1363,12 @@ class AppThemeNotifier extends StateNotifier<AppThemeState> {
                 ?.whereType<String>()
                 .toSet(),
             mode: savedMode,
+            locale: switch (m['locale']) {
+              'en_US' => const Locale('en', 'US'),
+              'zh_TW' => const Locale('zh', 'TW'),
+              'zh_CN' => const Locale('zh', 'CN'),
+              _ => state.locale,
+            },
             seedColor: savedSeedArgb != null
                 ? Color(savedSeedArgb)
                 : state.seedColor,
@@ -1432,6 +1448,7 @@ class AppThemeNotifier extends StateNotifier<AppThemeState> {
         'key': _prefsMetaKey,
         'value': jsonEncode({
           'themeMode': state.mode.name,
+          'locale': state.locale.toString(),
           'seedColorArgb': state.seedColor.toARGB32(),
           'liquidGlass': state.liquidGlass,
           'screenSecure': state.screenSecure,
@@ -1477,7 +1494,12 @@ class AppThemeNotifier extends StateNotifier<AppThemeState> {
     _savePrefs();
   }
 
-  void setLocale(Locale locale) => state = state.copyWith(locale: locale);
+  Future<void> setLocale(Locale locale) async {
+    await _settingsLoaded;
+    if (!mounted) return;
+    state = state.copyWith(locale: locale);
+    await _savePrefs();
+  }
 
   void setIdleLockMinutes(int minutes) {
     state = state.copyWith(idleLockMinutes: minutes);

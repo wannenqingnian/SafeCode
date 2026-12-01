@@ -1,4 +1,7 @@
 import 'package:flutter/material.dart';
+
+import '../../core/l10n/app_strings.dart';
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/state/vault_providers.dart';
@@ -36,7 +39,7 @@ class _SecurityCenterScreenState extends ConsumerState<SecurityCenterScreen> {
     } catch (e) {
       if (mounted) {
         setState(() {
-          _breachError = '在线检测不可用（离线或网络受限）: $e';
+          _breachError = ui(context, "在线检测不可用（离线或网络受限）: {0}", [e]);
           _checkingBreaches = false;
         });
       }
@@ -55,10 +58,12 @@ class _SecurityCenterScreenState extends ConsumerState<SecurityCenterScreen> {
 
     final scoreColor = report.securityScore >= 80
         ? Colors.green
-        : (report.securityScore >= 55 ? Colors.orange : theme.colorScheme.error);
+        : (report.securityScore >= 55
+              ? Colors.orange
+              : theme.colorScheme.error);
 
     return Scaffold(
-      appBar: AppBar(title: const Text('安全中心')),
+      appBar: AppBar(title: Text(ui(context, "安全中心"))),
       body: ListView(
         padding: const EdgeInsets.fromLTRB(16, 8, 16, 112),
         children: [
@@ -81,8 +86,8 @@ class _SecurityCenterScreenState extends ConsumerState<SecurityCenterScreen> {
                             strokeWidth: 6.5,
                             strokeCap: StrokeCap.round,
                             color: scoreColor,
-                            backgroundColor:
-                                theme.colorScheme.outlineVariant.withValues(alpha: 0.4),
+                            backgroundColor: theme.colorScheme.outlineVariant
+                                .withValues(alpha: 0.4),
                           ),
                         ),
                         Text(
@@ -101,14 +106,14 @@ class _SecurityCenterScreenState extends ConsumerState<SecurityCenterScreen> {
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(
-                          '保险库安全评分',
+                          ui(context, "保险库安全评分"),
                           style: theme.textTheme.titleMedium?.copyWith(
                             fontWeight: FontWeight.bold,
                           ),
                         ),
                         const SizedBox(height: 4),
                         Text(
-                          '已分析 ${report.totalChecked} 个含密码条目',
+                          ui(context, "已分析 {0} 个含密码条目", [report.totalChecked]),
                           style: theme.textTheme.bodySmall,
                         ),
                         const SizedBox(height: 10),
@@ -125,7 +130,7 @@ class _SecurityCenterScreenState extends ConsumerState<SecurityCenterScreen> {
                                   ),
                                 )
                               : const Icon(Icons.shield_outlined, size: 18),
-                          label: const Text('泄露密码检测'),
+                          label: Text(ui(context, "泄露密码检测")),
                         ),
                       ],
                     ),
@@ -136,43 +141,52 @@ class _SecurityCenterScreenState extends ConsumerState<SecurityCenterScreen> {
           ),
           const SizedBox(height: 8),
           Text(
-            '隐私保障：泄露检测采用 k-Anonymity 协议，仅发送 SHA-1 前 5 位哈希前缀，绝不上传完整密码。',
+            ui(
+              context,
+              "隐私保障：泄露检测采用 k-Anonymity 协议，仅发送 SHA-1 前 5 位哈希前缀，绝不上传完整密码。",
+            ),
             style: theme.textTheme.bodySmall?.copyWith(
               color: theme.colorScheme.onSurfaceVariant,
             ),
           ),
           if (_breachError != null) ...[
             const SizedBox(height: 8),
-            Text(_breachError!, style: TextStyle(color: theme.colorScheme.error)),
+            Text(
+              _breachError!,
+              style: TextStyle(color: theme.colorScheme.error),
+            ),
           ],
           const SizedBox(height: 16),
           _AuditSection(
-            title: '弱密码 (${report.weakItems.length})',
+            title: ui(context, "弱密码 ({0})", [report.weakItems.length]),
             icon: Icons.warning_amber_rounded,
             color: Colors.orange,
             items: report.weakItems,
           ),
           _AuditSection(
-            title: '重复使用密码 (${report.reusedItemCount})',
+            title: ui(context, "重复使用密码 ({0})", [report.reusedItemCount]),
             icon: Icons.copy_all_rounded,
             color: Colors.deepOrange,
             items: report.reusedGroups.expand((g) => g).toList(),
           ),
           _AuditSection(
-            title: '长期未更新 (>180天) (${report.staleItems.length})',
+            title: ui(context, "长期未更新 (>180天) ({0})", [
+              report.staleItems.length,
+            ]),
             icon: Icons.history_toggle_off_rounded,
             color: Colors.blueGrey,
             items: report.staleItems,
           ),
           _AuditSection(
-            title: '疑似已泄露密码 (${report.breachedCounts.length})',
+            title: ui(context, "疑似已泄露密码 ({0})", [report.breachedCounts.length]),
             icon: Icons.gpp_bad_rounded,
             color: theme.colorScheme.error,
             items: session.items
                 .where((i) => report.breachedCounts.containsKey(i.id))
                 .toList(),
-            subtitleBuilder: (item) =>
-                '公开泄露库出现 ${report.breachedCounts[item.id]} 次，请立即更换！',
+            subtitleBuilder: (item) => ui(context, "公开泄露库出现 {0} 次，请立即更换！", [
+              report.breachedCounts[item.id],
+            ]),
           ),
         ],
       ),
@@ -206,34 +220,28 @@ class _AuditSection extends StatelessWidget {
           collapsedShape: const Border(),
           leading: Icon(icon, color: color),
           title: Text(title),
-        children: items.isEmpty
-            ? const [
-                ListTile(
-                  dense: true,
-                  title: Text('未发现风险项'),
-                ),
-              ]
-            : items
-                .map(
-                  (item) => ListTile(
-                    dense: true,
-                    title: Text(item.payload.title),
-                    subtitle: Text(
-                      subtitleBuilder != null
-                          ? subtitleBuilder!(item)
-                          : (item.payload.username.isEmpty
-                              ? item.type.labelZh
-                              : item.payload.username),
-                    ),
-                    trailing: const Icon(Icons.chevron_right_rounded),
-                    onTap: () {
-                      Navigator.of(context).push(
-                        ItemDetailScreen.route(context, item.id),
-                      );
-                    },
-                  ),
-                )
-                .toList(),
+          children: items.isEmpty
+              ? [ListTile(dense: true, title: Text(ui(context, "未发现风险项")))]
+              : items
+                    .map(
+                      (item) => ListTile(
+                        dense: true,
+                        title: Text(item.payload.title),
+                        subtitle: Text(
+                          subtitleBuilder != null
+                              ? subtitleBuilder!(item)
+                              : (item.payload.username.isEmpty
+                                    ? ui(context, item.type.labelZh)
+                                    : item.payload.username),
+                        ),
+                        trailing: const Icon(Icons.chevron_right_rounded),
+                        onTap: () {
+                          Navigator.of(context)
+                              .push(ItemDetailScreen.route(context, item.id));
+                        },
+                      ),
+                    )
+                    .toList(),
         ),
       ),
     );

@@ -3,6 +3,8 @@ import 'dart:ui';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../l10n/app_strings.dart';
+
 /// SafeCode 统一设计系统（标准精致卡片模式 + 液态玻璃 Liquid Glass 模式）：
 /// 统一全应用圆角 (20px)、表面层次、描边、分组卡片、导航栏与弹窗语言，消除页面间割裂感。
 class LiquidGlassTheme {
@@ -243,12 +245,16 @@ class AppGroupedSection extends StatelessWidget {
                     leadingIcon,
                     size: 17,
                     color: isDark
-                        ? Color.lerp(theme.colorScheme.primary, Colors.white, 0.28)
+                        ? Color.lerp(
+                            theme.colorScheme.primary,
+                            Colors.white,
+                            0.28,
+                          )
                         : theme.colorScheme.primary,
                   ),
                 ),
           title: Text(
-            title!,
+            ui(context, title!),
             style: theme.textTheme.titleSmall?.copyWith(
               fontWeight: FontWeight.w600,
               fontSize: 15,
@@ -266,7 +272,7 @@ class AppGroupedSection extends StatelessWidget {
           Padding(
             padding: const EdgeInsets.fromLTRB(8, 12, 8, 8),
             child: Text(
-              title!,
+              ui(context, title!),
               style: theme.textTheme.labelLarge?.copyWith(
                 fontWeight: FontWeight.w600,
                 color: theme.colorScheme.onSurfaceVariant,
@@ -573,7 +579,9 @@ class _LiquidGlassNavBarState extends State<LiquidGlassNavBar>
 
   double get _currentIndex {
     if (_dragIndex != null) return _dragIndex!;
-    final t = Curves.easeOutBack.transform(_posController.value.clamp(0.0, 1.0));
+    final t = Curves.easeOutBack.transform(
+      _posController.value.clamp(0.0, 1.0),
+    );
     return lerpDouble(_fromIndex, _toIndex, t) ?? _toIndex;
   }
 
@@ -744,10 +752,13 @@ class _LiquidGlassNavBarState extends State<LiquidGlassNavBar>
                               _morphController,
                             ]),
                             builder: (context, _) {
-                              final activePos = _currentIndex
-                                  .clamp(0.0, (count - 1).toDouble());
-                              final morph = Curves.easeOutCubic
-                                  .transform(_morphController.value);
+                              final activePos = _currentIndex.clamp(
+                                0.0,
+                                (count - 1).toDouble(),
+                              );
+                              final morph = Curves.easeOutCubic.transform(
+                                _morphController.value,
+                              );
                               final pillScaleX = 1.0 + 0.12 * morph;
                               final pillScaleY = 1.0 + 0.22 * morph;
                               final pillLeft = activePos * slotWidth;
@@ -783,7 +794,8 @@ class _LiquidGlassNavBarState extends State<LiquidGlassNavBar>
                                             selected: i == highlightedIndex,
                                             isDark: isDark,
                                             accent: primary,
-                                            lensScale: 1.0 +
+                                            lensScale:
+                                                1.0 +
                                                 0.14 *
                                                     morph *
                                                     (1.0 -
@@ -856,8 +868,9 @@ class _LiquidPillIndicator extends StatelessWidget {
           boxShadow: morph > 0.05
               ? [
                   BoxShadow(
-                    color: (isDark ? Colors.black : accent)
-                        .withValues(alpha: (isDark ? 0.20 : 0.12) * morph),
+                    color: (isDark ? Colors.black : accent).withValues(
+                      alpha: (isDark ? 0.20 : 0.12) * morph,
+                    ),
                     blurRadius: 12 * morph,
                     spreadRadius: -2,
                     offset: Offset(0, 2 * morph),

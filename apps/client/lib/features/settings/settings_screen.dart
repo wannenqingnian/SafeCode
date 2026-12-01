@@ -1,6 +1,9 @@
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+
+import '../../core/l10n/app_strings.dart';
+
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -21,20 +24,25 @@ class SettingsScreen extends ConsumerWidget {
   const SettingsScreen({super.key});
 
   Future<void> _saveUnlockOptions(
-    BuildContext context, WidgetRef ref, ClientSecuritySettings options,
+    BuildContext context,
+    WidgetRef ref,
+    ClientSecuritySettings options,
   ) async {
     final theme = ref.read(appThemeProvider.notifier);
     try {
-      await ref.read(vaultSessionProvider.notifier).setQuickUnlockOptions(options);
+      await ref
+          .read(vaultSessionProvider.notifier)
+          .setQuickUnlockOptions(options);
       theme.setClientSecurity(options);
     } on StateError catch (error) {
       if (context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(error.message)));
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(error.message)));
       }
     } catch (_) {
       if (context.mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('系统安全存储不可用，无法调整快捷解锁。')),
+          SnackBar(content: Text(ui(context, "系统安全存储不可用，无法调整快捷解锁。"))),
         );
       }
     }
@@ -59,15 +67,15 @@ class SettingsScreen extends ConsumerWidget {
     final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Text('修改主密码'),
+        title: Text(ui(ctx, "修改主密码")),
         content: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
             TextField(
               controller: oldCtrl,
               obscureText: true,
-              decoration: const InputDecoration(
-                labelText: '当前主密码',
+              decoration: InputDecoration(
+                labelText: ui(ctx, "当前主密码"),
                 border: OutlineInputBorder(),
               ),
             ),
@@ -75,8 +83,8 @@ class SettingsScreen extends ConsumerWidget {
             TextField(
               controller: newCtrl,
               obscureText: true,
-              decoration: const InputDecoration(
-                labelText: '新主密码（至少 8 位）',
+              decoration: InputDecoration(
+                labelText: ui(ctx, "新主密码（至少 8 位）"),
                 border: OutlineInputBorder(),
               ),
             ),
@@ -85,11 +93,11 @@ class SettingsScreen extends ConsumerWidget {
         actions: [
           TextButton(
             onPressed: () => Navigator.of(ctx).pop(false),
-            child: const Text('取消'),
+            child: Text(ui(ctx, "取消")),
           ),
           FilledButton(
             onPressed: () => Navigator.of(ctx).pop(true),
-            child: const Text('确认修改'),
+            child: Text(ui(ctx, "确认修改")),
           ),
         ],
       ),
@@ -100,27 +108,30 @@ class SettingsScreen extends ConsumerWidget {
         final newPassword = newCtrl.text;
         final theme = ref.read(appThemeProvider.notifier);
         final cloud = ref.read(cloudSyncEngineProvider);
-        await ref.read(vaultSessionProvider.notifier).changeMasterPassword(
-          currentPassword: currentPassword,
-          newPassword: newPassword,
-          rotateCloudPassword: () async {
-            final config = await theme.loadSyncConfig();
-            if (config.provider != CloudSyncProvider.none) {
-              await cloud.rotateMasterPassword(
-                config, previousPassword: currentPassword, newPassword: newPassword,
-              );
-            }
-          },
-        );
+        await ref
+            .read(vaultSessionProvider.notifier)
+            .changeMasterPassword(
+              currentPassword: currentPassword,
+              newPassword: newPassword,
+              rotateCloudPassword: () async {
+                final config = await theme.loadSyncConfig();
+                if (config.provider != CloudSyncProvider.none) {
+                  await cloud.rotateMasterPassword(
+                    config,
+                    previousPassword: currentPassword,
+                    newPassword: newPassword,
+                  );
+                }
+              },
+            );
         if (context.mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(content: Text('主密码已更新')),
-          );
+          ScaffoldMessenger.of(context)
+              .showSnackBar(SnackBar(content: Text(ui(context, "主密码已更新"))));
         }
       } catch (e) {
         if (context.mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(content: Text('修改失败: $e')),
+            SnackBar(content: Text(ui(context, "修改失败: {0}", [e]))),
           );
         }
       }
@@ -139,18 +150,16 @@ class SettingsScreen extends ConsumerWidget {
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setState) => AlertDialog(
-          title: const Text('重新生成 256-bit 恢复密钥'),
+          title: Text(ui(ctx, "重新生成 256-bit 恢复密钥")),
           content: SingleChildScrollView(
             child: Column(
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                const Text(
-                  '恢复密钥仅在忘记主密码时用于急救；登录新设备只需主密码配合云同步或加密备份，无需恢复密钥。',
-                ),
+                Text(ui(ctx, "恢复密钥仅在忘记主密码时用于急救；登录新设备只需主密码配合云同步或加密备份，无需恢复密钥。")),
                 const SizedBox(height: 8),
                 Text(
-                  '重新生成后，旧的恢复密钥将立即永久作废。',
+                  ui(ctx, "重新生成后，旧的恢复密钥将立即永久作废。"),
                   style: TextStyle(
                     color: Theme.of(ctx).colorScheme.error,
                     fontWeight: FontWeight.w600,
@@ -161,8 +170,8 @@ class SettingsScreen extends ConsumerWidget {
                   TextField(
                     controller: pwdCtrl,
                     obscureText: true,
-                    decoration: const InputDecoration(
-                      labelText: '输入当前主密码以确认',
+                    decoration: InputDecoration(
+                      labelText: ui(ctx, "输入当前主密码以确认"),
                       border: OutlineInputBorder(),
                     ),
                   ),
@@ -172,7 +181,7 @@ class SettingsScreen extends ConsumerWidget {
                   dense: true,
                   value: skipPwdCheck,
                   onChanged: (v) => setState(() => skipPwdCheck = v ?? false),
-                  title: const Text('我忘记了主密码（使用当前已解锁会话直接签发）'),
+                  title: Text(ui(ctx, "我忘记了主密码（使用当前已解锁会话直接签发）")),
                 ),
               ],
             ),
@@ -180,12 +189,12 @@ class SettingsScreen extends ConsumerWidget {
           actions: [
             TextButton(
               onPressed: () => Navigator.of(ctx).pop(),
-              child: const Text('取消'),
+              child: Text(ui(ctx, "取消")),
             ),
             FilledButton(
               onPressed: () =>
                   Navigator.of(ctx).pop(skipPwdCheck ? 'session' : 'password'),
-              child: const Text('生成新密钥'),
+              child: Text(ui(ctx, "生成新密钥")),
             ),
           ],
         ),
@@ -195,9 +204,8 @@ class SettingsScreen extends ConsumerWidget {
     pwdCtrl.dispose();
     if (action == null || !context.mounted) return;
     if (action == 'password' && enteredPwd.isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('请输入当前主密码')),
-      );
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(ui(context, "请输入当前主密码"))));
       return;
     }
 
@@ -212,14 +220,12 @@ class SettingsScreen extends ConsumerWidget {
         context: context,
         barrierDismissible: false,
         builder: (ctx) => AlertDialog(
-          title: const Text('新恢复密钥已生成'),
+          title: Text(ui(ctx, "新恢复密钥已生成")),
           content: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              const Text(
-                '旧恢复密钥已失效。请妥善离线保存以下新恢复密钥（仅用于忘记主密码时重置）：',
-              ),
+              Text(ui(ctx, "旧恢复密钥已失效。请妥善离线保存以下新恢复密钥（仅用于忘记主密码时重置）：")),
               const SizedBox(height: 12),
               Container(
                 width: double.infinity,
@@ -244,16 +250,16 @@ class SettingsScreen extends ConsumerWidget {
               onPressed: () async {
                 await ref.read(androidSecurityProvider).copySensitive(newCode);
                 if (ctx.mounted) {
-                  ScaffoldMessenger.of(ctx).showSnackBar(
-                    const SnackBar(content: Text('新恢复密钥已复制')),
-                  );
+                  ScaffoldMessenger.of(
+                    ctx,
+                  ).showSnackBar(SnackBar(content: Text(ui(ctx, "新恢复密钥已复制"))));
                 }
               },
-              child: const Text('复制'),
+              child: Text(ui(ctx, "复制")),
             ),
             FilledButton(
               onPressed: () => Navigator.of(ctx).pop(),
-              child: const Text('我已妥善保存'),
+              child: Text(ui(ctx, "我已妥善保存")),
             ),
           ],
         ),
@@ -261,7 +267,7 @@ class SettingsScreen extends ConsumerWidget {
     } catch (e) {
       if (context.mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('重新生成失败: $e')),
+          SnackBar(content: Text(ui(context, "重新生成失败: {0}", [e]))),
         );
       }
     }
@@ -271,56 +277,54 @@ class SettingsScreen extends ConsumerWidget {
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Text('抹除本机数据'),
-        content: const Text(
-          '这将永久删除本机保险库条目、附件、设备通行密钥和设置。云端同步文件仍可用于恢复保险库。',
-        ),
+        title: Text(ui(ctx, "抹除本机数据")),
+        content: Text(ui(ctx, "这将永久删除本机保险库条目、附件、设备通行密钥和设置。云端同步文件仍可用于恢复保险库。")),
         actions: [
           TextButton(
             onPressed: () => Navigator.of(ctx).pop(false),
-            child: const Text('取消'),
+            child: Text(ui(ctx, "取消")),
           ),
           FilledButton(
             style: FilledButton.styleFrom(
               backgroundColor: Theme.of(ctx).colorScheme.error,
             ),
             onPressed: () => Navigator.of(ctx).pop(true),
-            child: const Text('确认抹除'),
+            child: Text(ui(ctx, "确认抹除")),
           ),
         ],
       ),
     );
     if (confirmed != true || !context.mounted) return;
     try {
-      await ref.read(vaultSessionProvider.notifier).eraseAllLocalData(
-        includeDevicePasskeys: true,
-      );
+      await ref
+          .read(vaultSessionProvider.notifier)
+          .eraseAllLocalData(includeDevicePasskeys: true);
     } catch (_) {
       if (context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('抹除本机数据失败，请重试')),
-        );
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(ui(context, "抹除本机数据失败，请重试"))));
       }
     }
   }
 
   Future<void> _runAutoBackupNow(BuildContext context, WidgetRef ref) async {
     try {
-      final path =
-          await ref.read(vaultRepositoryProvider).createAutoEncryptedBackup();
+      final path = await ref
+          .read(vaultRepositoryProvider)
+          .createAutoEncryptedBackup();
       ref
           .read(appThemeProvider.notifier)
           .recordAutoBackupCompleted(DateTime.now().toUtc());
       if (context.mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('已加密备份至：$path')),
+          SnackBar(content: Text(ui(context, "已加密备份至：{0}", [path]))),
         );
       }
     } catch (e) {
       if (context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('备份失败: $e')),
-        );
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text(ui(context, "备份失败: {0}", [e]))));
       }
     }
   }
@@ -337,7 +341,7 @@ class SettingsScreen extends ConsumerWidget {
     final security = themeState.clientSecurity;
 
     return Scaffold(
-      appBar: AppBar(title: const Text('设置')),
+      appBar: AppBar(title: Text(ui(context, "设置"))),
       body: ListView(
         padding: const EdgeInsets.fromLTRB(14, 6, 14, 108),
         children: [
@@ -348,19 +352,21 @@ class SettingsScreen extends ConsumerWidget {
             children: [
               ListTile(
                 leading: const Icon(Icons.cloud_sync_outlined),
-                title: const Text('云端同步'),
+                title: Text(ui(context, "云端同步")),
                 subtitle: themeState.syncConfig.formattedLastSyncAt != null
                     ? Text(
-                        '最近同步：${themeState.syncConfig.formattedLastSyncAt}',
+                        ui(context, "最近同步：{0}", [
+                          themeState.syncConfig.formattedLastSyncAt,
+                        ]),
                       )
                     : (themeState.syncConfig.provider != CloudSyncProvider.none
-                        ? const Text('尚未同步')
-                        : null),
+                          ? Text(ui(context, "尚未同步"))
+                          : null),
                 trailing: Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     Text(
-                      themeState.syncConfig.providerLabel,
+                      ui(context, themeState.syncConfig.providerLabel),
                       style: Theme.of(context).textTheme.bodySmall,
                     ),
                     const SizedBox(width: 4),
@@ -376,18 +382,21 @@ class SettingsScreen extends ConsumerWidget {
               if (BrowserBridgeNotifier.isDesktopPlatform)
                 ListTile(
                   leading: const Icon(Icons.extension_rounded),
-                  title: const Text('浏览器扩展互联'),
+                  title: Text(ui(context, "浏览器扩展互联")),
                   subtitle: Text(
                     bridgeState.isRunning
-                        ? '已开启 (127.0.0.1:${bridgeState.port}) · 已配对 ${bridgeState.pairedClients.length} 个扩展'
-                        : '让 Chrome / Edge 扩展直接读写本机已解锁保险库',
+                        ? ui(context, "已开启 (127.0.0.1:{0}) · 已配对 {1} 个扩展", [
+                            bridgeState.port,
+                            bridgeState.pairedClients.length,
+                          ])
+                        : ui(context, "让 Chrome / Edge 扩展直接读写本机已解锁保险库"),
                   ),
                   trailing: const Icon(Icons.chevron_right_rounded),
                   onTap: () => _showBrowserBridgeDialog(context),
                 ),
               ListTile(
                 leading: const Icon(Icons.import_export_rounded),
-                title: const Text('导入、导出与备份'),
+                title: Text(ui(context, "导入、导出与备份")),
                 trailing: const Icon(Icons.chevron_right_rounded),
                 onTap: () => Navigator.of(context).push(
                   MaterialPageRoute<void>(
@@ -397,7 +406,7 @@ class SettingsScreen extends ConsumerWidget {
               ),
               ListTile(
                 leading: const Icon(Icons.backup_table_rounded),
-                title: const Text('自动备份'),
+                title: Text(ui(context, "自动备份")),
                 trailing: Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
@@ -405,15 +414,19 @@ class SettingsScreen extends ConsumerWidget {
                       value: themeState.autoBackupFrequency,
                       underline: const SizedBox.shrink(),
                       items: AutoBackupFrequency.values
-                          .map((f) =>
-                              DropdownMenuItem(value: f, child: Text(f.label)))
+                          .map(
+                            (f) => DropdownMenuItem(
+                              value: f,
+                              child: Text(ui(context, f.label)),
+                            ),
+                          )
                           .toList(),
                       onChanged: (v) {
                         if (v != null) themeNotifier.setAutoBackupFrequency(v);
                       },
                     ),
                     IconButton(
-                      tooltip: '立即备份',
+                      tooltip: ui(context, "立即备份"),
                       icon: const Icon(Icons.save_alt_rounded, size: 20),
                       onPressed: () => _runAutoBackupNow(context, ref),
                     ),
@@ -422,7 +435,7 @@ class SettingsScreen extends ConsumerWidget {
               ),
               ListTile(
                 leading: const Icon(Icons.folder_copy_outlined),
-                title: const Text('保险库与分类管理'),
+                title: Text(ui(context, "保险库与分类管理")),
                 trailing: const Icon(Icons.chevron_right_rounded),
                 onTap: () => Navigator.of(context).push(
                   MaterialPageRoute<void>(
@@ -439,52 +452,91 @@ class SettingsScreen extends ConsumerWidget {
             children: [
               ListTile(
                 leading: const Icon(Icons.bolt_outlined),
-                title: const Text('快捷解锁'),
-                subtitle: const Text('启用后可在本设备上使用密码前四位解锁'),
+                title: Text(ui(context, "快捷解锁")),
+                subtitle: Text(ui(context, "启用后可在本设备上使用密码前四位解锁")),
                 trailing: DropdownButton<bool>(
                   value: security.passwordPrefix,
-                  items: const [
-                    DropdownMenuItem(value: false, child: Text('关闭')),
-                    DropdownMenuItem(value: true, child: Text('密码前四位')),
+                  items: [
+                    DropdownMenuItem(
+                      value: false,
+                      child: Text(ui(context, "关闭")),
+                    ),
+                    DropdownMenuItem(
+                      value: true,
+                      child: Text(ui(context, "密码前四位")),
+                    ),
                   ],
                   onChanged: (v) {
-                    if (v != null) _saveUnlockOptions(context, ref, security.copyWith(passwordPrefix: v));
+                    if (v != null) {
+                      _saveUnlockOptions(
+                        context,
+                        ref,
+                        security.copyWith(passwordPrefix: v),
+                      );
+                    }
                   },
                 ),
               ),
               ListTile(
                 leading: const Icon(Icons.event_repeat_outlined),
-                title: const Text('主密码提醒间隔'),
-                subtitle: const Text('快捷解锁或指纹解锁后仅提醒'),
+                title: Text(ui(context, "主密码提醒间隔")),
+                subtitle: Text(ui(context, "快捷解锁或指纹解锁后仅提醒")),
                 trailing: DropdownButton<int>(
                   value: security.reverifyDays,
                   items: ClientSecuritySettings.intervals
-                      .map((days) => DropdownMenuItem(value: days, child: Text('$days 天')))
+                      .map(
+                        (days) => DropdownMenuItem(
+                          value: days,
+                          child: Text(ui(context, "{0} 天", [days])),
+                        ),
+                      )
                       .toList(),
-                  onChanged: !security.passwordPrefix && !session.biometricEnrolled ? null : (v) {
-                    if (v != null) themeNotifier.setClientSecurity(security.copyWith(reverifyDays: v));
-                  },
+                  onChanged:
+                      !security.passwordPrefix && !session.biometricEnrolled
+                      ? null
+                      : (v) {
+                          if (v != null) {
+                            themeNotifier.setClientSecurity(
+                              security.copyWith(reverifyDays: v),
+                            );
+                          }
+                        },
                 ),
               ),
               SwitchListTile(
                 secondary: const Icon(Icons.fingerprint_rounded),
-                title: Text(windows ? 'Windows Hello 解锁' : '强生物识别解锁'),
-                subtitle: Text(windows
-                    ? (session.biometricAvailable
-                        ? '启用时需完成 Windows Hello 注册和本机密钥验证'
-                        : '此设备当前无法使用 Windows Hello 解锁保险库')
-                    : '使用符合系统强认证要求的指纹或人脸'),
+                title: Text(
+                  windows
+                      ? ui(context, "Windows Hello 解锁")
+                      : ui(context, "强生物识别解锁"),
+                ),
+                subtitle: Text(
+                  windows
+                      ? (session.biometricAvailable
+                            ? ui(context, "启用时需完成 Windows Hello 注册和本机密钥验证")
+                            : ui(context, "此设备当前无法使用 Windows Hello 解锁保险库"))
+                      : ui(context, "使用符合系统强认证要求的指纹或人脸"),
+                ),
                 value: session.biometricEnrolled,
-                onChanged: !session.biometricAvailable && !session.biometricEnrolled
+                onChanged:
+                    !session.biometricAvailable && !session.biometricEnrolled
                     ? null
                     : (v) async {
                         if (v) {
-                          final ok = await sessionNotifier.enableBiometricUnlock();
+                          final ok = await sessionNotifier
+                              .enableBiometricUnlock();
                           if (!ok && context.mounted) {
                             ScaffoldMessenger.of(context).showSnackBar(
-                              SnackBar(content: Text(windows
-                                  ? 'Windows Hello 验证已取消或此设备不支持密钥解封'
-                                  : '生物识别启用取消或失败')),
+                              SnackBar(
+                                content: Text(
+                                  windows
+                                      ? ui(
+                                          context,
+                                          "Windows Hello 验证已取消或此设备不支持密钥解封",
+                                        )
+                                      : ui(context, "生物识别启用取消或失败"),
+                                ),
+                              ),
                             );
                           }
                         } else {
@@ -501,19 +553,25 @@ class SettingsScreen extends ConsumerWidget {
             children: [
               if (windows) ...[
                 SwitchListTile(
-                  title: const Text('锁定计算机时锁定'),
+                  title: Text(ui(context, "锁定计算机时锁定")),
                   value: security.lockWithWindows,
-                  onChanged: (v) => themeNotifier.setClientSecurity(security.copyWith(lockWithWindows: v)),
+                  onChanged: (v) => themeNotifier.setClientSecurity(
+                    security.copyWith(lockWithWindows: v),
+                  ),
                 ),
                 SwitchListTile(
-                  title: const Text('关闭窗口时锁定'),
+                  title: Text(ui(context, "关闭窗口时锁定")),
                   value: security.lockOnClose,
-                  onChanged: (v) => themeNotifier.setClientSecurity(security.copyWith(lockOnClose: v)),
+                  onChanged: (v) => themeNotifier.setClientSecurity(
+                    security.copyWith(lockOnClose: v),
+                  ),
                 ),
               ],
               SwitchListTile(
                 secondary: const Icon(Icons.exit_to_app_rounded),
-                title: Text(windows ? '切到后台时锁定' : '切后台立即锁定'),
+                title: Text(
+                  windows ? ui(context, "切到后台时锁定") : ui(context, "切后台立即锁定"),
+                ),
                 value: themeState.lockOnExit,
                 onChanged: (v) {
                   themeNotifier.setLockOnExit(v);
@@ -523,42 +581,54 @@ class SettingsScreen extends ConsumerWidget {
               if (windows)
                 ListTile(
                   leading: const Icon(Icons.timer_outlined),
-                  title: Text(themeState.idleLockMinutes == 0
-                      ? '无操作时自动锁定：从不'
-                      : '无操作时自动锁定：${themeState.idleLockMinutes} 分钟'),
+                  title: Text(
+                    themeState.idleLockMinutes == 0
+                        ? ui(context, "无操作时自动锁定：从不")
+                        : ui(context, "无操作时自动锁定：{0} 分钟", [
+                            themeState.idleLockMinutes,
+                          ]),
+                  ),
                   subtitle: Slider(
                     value: themeState.idleLockMinutes.clamp(0, 60).toDouble(),
                     max: 60,
                     divisions: 60,
                     label: themeState.idleLockMinutes == 0
-                        ? '从不'
-                        : '${themeState.idleLockMinutes} 分钟',
+                        ? ui(context, "从不")
+                        : ui(context, "{0} 分钟", [themeState.idleLockMinutes]),
                     onChanged: (minutes) {
                       themeNotifier.setIdleLockMinutes(minutes.round());
                       sessionNotifier.updateIdleLockMinutes(minutes.round());
                     },
                   ),
                 )
-              else ListTile(
-                leading: const Icon(Icons.timer_outlined),
-                title: const Text('自动锁定时间'),
-                trailing: DropdownButton<int>(
-                  value: themeState.idleLockMinutes,
-                  underline: const SizedBox.shrink(),
-                  items: const [1, 3, 5, 10, 15, 30]
-                      .map((m) => DropdownMenuItem(value: m, child: Text('$m 分钟')))
-                      .toList(),
-                  onChanged: (v) {
-                    if (v != null) {
-                      themeNotifier.setIdleLockMinutes(v);
-                      sessionNotifier.updateIdleLockMinutes(v);
-                    }
-                  },
+              else
+                ListTile(
+                  leading: const Icon(Icons.timer_outlined),
+                  title: Text(ui(context, "自动锁定时间")),
+                  trailing: DropdownButton<int>(
+                    value: themeState.idleLockMinutes,
+                    underline: const SizedBox.shrink(),
+                    items: const [1, 3, 5, 10, 15, 30]
+                        .map(
+                          (m) => DropdownMenuItem(
+                            value: m,
+                            child: Text(ui(context, "{0} 分钟", [m])),
+                          ),
+                        )
+                        .toList(),
+                    onChanged: (v) {
+                      if (v != null) {
+                        themeNotifier.setIdleLockMinutes(v);
+                        sessionNotifier.updateIdleLockMinutes(v);
+                      }
+                    },
+                  ),
                 ),
-              ),
               ListTile(
                 leading: const Icon(Icons.lock_rounded),
-                title: Text(windows ? '立即锁定保险库' : '立即锁定'),
+                title: Text(
+                  windows ? ui(context, "立即锁定保险库") : ui(context, "立即锁定"),
+                ),
                 onTap: () => WidgetsBinding.instance.addPostFrameCallback((_) {
                   sessionNotifier.lock();
                 }),
@@ -572,15 +642,18 @@ class SettingsScreen extends ConsumerWidget {
             children: [
               ListTile(
                 leading: const Icon(Icons.local_fire_department_outlined),
-                title: const Text('数据自毁（错误次数上限）'),
+                title: Text(ui(context, "数据自毁（错误次数上限）")),
                 trailing: DropdownButton<int>(
                   value: themeState.maxFailedAttemptsBeforeWipe,
                   underline: const SizedBox.shrink(),
-                  items: const [
-                    DropdownMenuItem(value: 0, child: Text('无限制')),
-                    DropdownMenuItem(value: 3, child: Text('3 次')),
-                    DropdownMenuItem(value: 5, child: Text('5 次')),
-                    DropdownMenuItem(value: 10, child: Text('10 次')),
+                  items: [
+                    DropdownMenuItem(value: 0, child: Text(ui(context, "无限制"))),
+                    DropdownMenuItem(value: 3, child: Text(ui(context, "3 次"))),
+                    DropdownMenuItem(value: 5, child: Text(ui(context, "5 次"))),
+                    DropdownMenuItem(
+                      value: 10,
+                      child: Text(ui(context, "10 次")),
+                    ),
                   ],
                   onChanged: (v) {
                     if (v != null) {
@@ -592,24 +665,36 @@ class SettingsScreen extends ConsumerWidget {
               ),
               SwitchListTile(
                 secondary: const Icon(Icons.screenshot_monitor_rounded),
-                title: const Text('防截屏保护'),
+                title: Text(ui(context, "防截屏保护")),
                 value: themeState.screenSecure,
                 onChanged: (v) => themeNotifier.setScreenSecure(v),
               ),
               ListTile(
                 leading: const Icon(Icons.content_paste_off_rounded),
-                title: const Text('自动清除剪贴板'),
+                title: Text(ui(context, "自动清除剪贴板")),
                 trailing: DropdownButton<int>(
                   value: themeState.autoClearClipboard
                       ? themeState.clipboardClearSeconds
                       : 0,
                   underline: const SizedBox.shrink(),
-                  items: const [
-                    DropdownMenuItem(value: 0, child: Text('关闭')),
-                    DropdownMenuItem(value: 15, child: Text('15 秒')),
-                    DropdownMenuItem(value: 30, child: Text('30 秒')),
-                    DropdownMenuItem(value: 60, child: Text('60 秒')),
-                    DropdownMenuItem(value: 120, child: Text('120 秒')),
+                  items: [
+                    DropdownMenuItem(value: 0, child: Text(ui(context, "关闭"))),
+                    DropdownMenuItem(
+                      value: 15,
+                      child: Text(ui(context, "15 秒")),
+                    ),
+                    DropdownMenuItem(
+                      value: 30,
+                      child: Text(ui(context, "30 秒")),
+                    ),
+                    DropdownMenuItem(
+                      value: 60,
+                      child: Text(ui(context, "60 秒")),
+                    ),
+                    DropdownMenuItem(
+                      value: 120,
+                      child: Text(ui(context, "120 秒")),
+                    ),
                   ],
                   onChanged: (v) {
                     if (v != null) themeNotifier.setClipboardClearSeconds(v);
@@ -618,14 +703,14 @@ class SettingsScreen extends ConsumerWidget {
               ),
               ListTile(
                 leading: const Icon(Icons.key_rounded),
-                title: const Text('修改主密码'),
+                title: Text(ui(context, "修改主密码")),
                 trailing: const Icon(Icons.chevron_right_rounded),
                 onTap: () => _showChangePasswordDialog(context, ref),
               ),
               ListTile(
                 leading: const Icon(Icons.vpn_key_outlined),
-                title: const Text('重新生成恢复密钥'),
-                subtitle: const Text('遗失或泄露时轮换新恢复密钥，旧密钥立即作废'),
+                title: Text(ui(context, "重新生成恢复密钥")),
+                subtitle: Text(ui(context, "遗失或泄露时轮换新恢复密钥，旧密钥立即作废")),
                 trailing: const Icon(Icons.chevron_right_rounded),
                 onTap: () => _showRegenerateRecoveryKeyDialog(context, ref),
               ),
@@ -635,7 +720,7 @@ class SettingsScreen extends ConsumerWidget {
                   color: Theme.of(context).colorScheme.error,
                 ),
                 title: Text(
-                  '抹除本机数据',
+                  ui(context, "抹除本机数据"),
                   style: TextStyle(color: Theme.of(context).colorScheme.error),
                 ),
                 onTap: () => _confirmEraseAllData(context, ref),
@@ -650,79 +735,91 @@ class SettingsScreen extends ConsumerWidget {
               if (Platform.isAndroid)
                 ListTile(
                   leading: const Icon(Icons.key_rounded),
-                  title: const Text('通行密钥'),
+                  title: Text(ui(context, "通行密钥")),
                   trailing: const Icon(Icons.chevron_right_rounded),
                   onTap: () {
                     final security = ref.read(androidSecurityProvider);
-                    Navigator.of(context).push(MaterialPageRoute<void>(
-                      builder: (_) => PasskeySettingsScreen(security: security),
-                    ));
+                    Navigator.of(context).push(
+                      MaterialPageRoute<void>(
+                        builder: (_) =>
+                            PasskeySettingsScreen(security: security),
+                      ),
+                    );
                   },
                 ),
               if (Platform.isAndroid)
                 ListTile(
                   leading: const Icon(Icons.auto_fix_high_rounded),
-                  title: const Text('系统自动填充'),
+                  title: Text(ui(context, "系统自动填充")),
                   trailing: const Icon(Icons.chevron_right_rounded),
                   onTap: () => _showAutofillStatus(context, ref),
                 ),
               if (Platform.isAndroid)
                 ListTile(
                   leading: const Icon(Icons.verified_user_outlined),
-                  title: const Text('授权默认浏览器填充网站账号'),
-                  onTap: () => ref.read(androidSecurityProvider).confirmAutofillBrowser(),
+                  title: Text(ui(context, "授权默认浏览器填充网站账号")),
+                  onTap: () => ref
+                      .read(androidSecurityProvider)
+                      .confirmAutofillBrowser(),
                 ),
               SwitchListTile(
                 secondary: const Icon(Icons.pin_outlined),
-                title: const Text('填充后自动复制动态口令'),
+                title: Text(ui(context, "填充后自动复制动态口令")),
                 value: themeState.autofillCopyTotp,
                 onChanged: (v) => themeNotifier.setAutofillCopyTotp(v),
               ),
               SwitchListTile(
                 secondary: const Icon(Icons.keyboard_alt_outlined),
-                title: const Text('在输入法中显示自动填充'),
-                subtitle: const Text('关闭后改用系统浮动候选，适合小布等键盘'),
+                title: Text(ui(context, "在输入法中显示自动填充")),
+                subtitle: Text(ui(context, "关闭后改用系统浮动候选，适合小布等键盘")),
                 value: themeState.autofillInlineSuggestions,
                 onChanged: (v) => themeNotifier.setAutofillInlineSuggestions(v),
               ),
               SwitchListTile(
                 secondary: const Icon(Icons.touch_app_outlined),
-                title: const Text('键盘弹出后保留填充入口'),
-                subtitle: const Text('首次开启会打开系统无障碍设置；候选消失后可点击悬浮入口重新唤起'),
+                title: Text(ui(context, "键盘弹出后保留填充入口")),
+                subtitle: Text(ui(context, "首次开启会打开系统无障碍设置；候选消失后可点击悬浮入口重新唤起")),
                 value: themeState.autofillAccessibilityFallback,
                 onChanged: (v) async {
                   themeNotifier.setAutofillAccessibilityFallback(v);
                   if (v) {
-                    await ref.read(androidSecurityProvider).openAutofillAccessibilitySettings();
+                    await ref
+                        .read(androidSecurityProvider)
+                        .openAutofillAccessibilitySettings();
                   }
                 },
               ),
               SwitchListTile(
                 secondary: const Icon(Icons.public_rounded),
-                title: const Text('使用内置浏览器'),
+                title: Text(ui(context, "使用内置浏览器")),
                 value: themeState.useBuiltInBrowser,
                 onChanged: (v) => themeNotifier.setUseBuiltInBrowser(v),
               ),
               SwitchListTile(
                 secondary: const Icon(Icons.star_outline_rounded),
-                title: const Text('收藏置顶'),
+                title: Text(ui(context, "收藏置顶")),
                 value: themeState.favoritesOnTop,
                 onChanged: (v) => themeNotifier.setFavoritesOnTop(v),
               ),
               SwitchListTile(
                 secondary: const Icon(Icons.search_rounded),
-                title: const Text('允许按密码搜索'),
+                title: Text(ui(context, "允许按密码搜索")),
                 value: themeState.searchByPassword,
                 onChanged: (v) => themeNotifier.setSearchByPassword(v),
               ),
               ListTile(
                 leading: const Icon(Icons.hourglass_bottom_rounded),
-                title: const Text('项目到期预警'),
+                title: Text(ui(context, "项目到期预警")),
                 trailing: DropdownButton<int>(
                   value: themeState.expiryWarningDays,
                   underline: const SizedBox.shrink(),
                   items: const [7, 15, 30, 60, 90]
-                      .map((d) => DropdownMenuItem(value: d, child: Text('$d 天')))
+                      .map(
+                        (d) => DropdownMenuItem(
+                          value: d,
+                          child: Text(ui(context, "{0} 天", [d])),
+                        ),
+                      )
                       .toList(),
                   onChanged: (v) {
                     if (v != null) themeNotifier.setExpiryWarningDays(v);
@@ -738,7 +835,7 @@ class SettingsScreen extends ConsumerWidget {
             children: [
               SwitchListTile(
                 secondary: const Icon(Icons.auto_awesome_rounded),
-                title: const Text('液态玻璃主题'),
+                title: Text(ui(context, "液态玻璃主题")),
                 value: themeState.liquidGlass,
                 onChanged: (v) => themeNotifier.setLiquidGlass(v),
               ),
@@ -749,10 +846,19 @@ class SettingsScreen extends ConsumerWidget {
                   children: [
                     SegmentedButton<ThemeMode>(
                       showSelectedIcon: false,
-                      segments: const [
-                        ButtonSegment(value: ThemeMode.system, label: Text('跟随系统')),
-                        ButtonSegment(value: ThemeMode.light, label: Text('浅色')),
-                        ButtonSegment(value: ThemeMode.dark, label: Text('深色')),
+                      segments: [
+                        ButtonSegment(
+                          value: ThemeMode.system,
+                          label: Text(ui(context, "跟随系统")),
+                        ),
+                        ButtonSegment(
+                          value: ThemeMode.light,
+                          label: Text(ui(context, "浅色")),
+                        ),
+                        ButtonSegment(
+                          value: ThemeMode.dark,
+                          label: Text(ui(context, "深色")),
+                        ),
                       ],
                       selected: {themeState.mode},
                       onSelectionChanged: (s) =>
@@ -763,19 +869,25 @@ class SettingsScreen extends ConsumerWidget {
                       children: [
                         Text(
                           themeState.liquidGlass
-                              ? '液态玻璃与界面强调色'
-                              : '界面强调色',
-                          style: Theme.of(context).textTheme.labelMedium?.copyWith(
-                            color: Theme.of(context).colorScheme.onSurfaceVariant,
-                          ),
+                              ? ui(context, "液态玻璃与界面强调色")
+                              : ui(context, "界面强调色"),
+                          style: Theme.of(context).textTheme.labelMedium
+                              ?.copyWith(
+                                color: Theme.of(context)
+                                    .colorScheme
+                                    .onSurfaceVariant,
+                              ),
                         ),
                         const Spacer(),
                         Text(
                           _colorToHex(themeState.seedColor),
-                          style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                            fontFamily: 'monospace',
-                            color: Theme.of(context).colorScheme.onSurfaceVariant,
-                          ),
+                          style: Theme.of(context).textTheme.labelSmall
+                              ?.copyWith(
+                                fontFamily: 'monospace',
+                                color: Theme.of(context)
+                                    .colorScheme
+                                    .onSurfaceVariant,
+                              ),
                         ),
                       ],
                     ),
@@ -811,7 +923,7 @@ class SettingsScreen extends ConsumerWidget {
                                   themeState.seedColor.toARGB32(),
                             );
                             return Tooltip(
-                              message: '自定义强调色',
+                              message: ui(ctx, "自定义强调色"),
                               child: GestureDetector(
                                 onTap: () => _showCustomAccentColorDialog(
                                   context,
@@ -838,10 +950,10 @@ class SettingsScreen extends ConsumerWidget {
                                     size: 18,
                                     color: isCustom
                                         ? (themeState.seedColor
-                                                    .computeLuminance() >
-                                                0.55
-                                            ? Colors.black87
-                                            : Colors.white)
+                                                      .computeLuminance() >
+                                                  0.55
+                                              ? Colors.black87
+                                              : Colors.white)
                                         : scheme.onSurfaceVariant,
                                   ),
                                 ),
@@ -856,7 +968,7 @@ class SettingsScreen extends ConsumerWidget {
               ),
               ListTile(
                 leading: const Icon(Icons.translate_rounded),
-                title: const Text('语言'),
+                title: Text(ui(context, "语言")),
                 trailing: DropdownButton<String>(
                   value:
                       '${themeState.locale.languageCode}_${themeState.locale.countryCode}',
@@ -886,8 +998,8 @@ class SettingsScreen extends ConsumerWidget {
             children: [
               SwitchListTile(
                 secondary: const Icon(Icons.update_rounded),
-                title: const Text('自动检查更新'),
-                subtitle: const Text('启动后首次解锁时检查，有新版本时提醒'),
+                title: Text(ui(context, "自动检查更新")),
+                subtitle: Text(ui(context, "启动后首次解锁时检查，有新版本时提醒")),
                 value: themeState.autoCheckUpdates,
                 onChanged: themeNotifier.setAutoCheckUpdates,
               ),
@@ -895,12 +1007,14 @@ class SettingsScreen extends ConsumerWidget {
                 leading: const Icon(Icons.system_update_alt_rounded),
                 title: Text(
                   updateDownload.isDownloading
-                      ? '正在下载更新'
+                      ? ui(context, "正在下载更新")
                       : updateDownload.isCompleted
-                          ? '更新安装包已就绪'
-                          : '检查更新',
+                      ? ui(context, "更新安装包已就绪")
+                      : ui(context, "检查更新"),
                 ),
-                subtitle: Text(_formatUpdateTileSubtitle(updateDownload)),
+                subtitle: Text(
+                  _formatUpdateTileSubtitle(context, updateDownload),
+                ),
                 trailing: updateDownload.isDownloading
                     ? SizedBox(
                         width: 20,
@@ -929,7 +1043,7 @@ class SettingsScreen extends ConsumerWidget {
               ),
               ListTile(
                 leading: const Icon(Icons.info_outline_rounded),
-                title: const Text('关于 SafeCode'),
+                title: Text(ui(context, "关于 SafeCode")),
                 trailing: Text(
                   'v${UpdateService.currentVersion}',
                   style: Theme.of(context).textTheme.bodySmall,
@@ -941,23 +1055,40 @@ class SettingsScreen extends ConsumerWidget {
                   children: [
                     ListTile(
                       contentPadding: EdgeInsets.zero,
-                      title: const Text('项目地址'),
+                      title: Text(ui(context, "项目地址")),
                       subtitle: const Text(UpdateService.projectUrl),
                       trailing: const Icon(Icons.open_in_new_rounded, size: 18),
                       onTap: () => _openExternalUrl(
-                        context, ref, UpdateService.projectUrl,
+                        context,
+                        ref,
+                        UpdateService.projectUrl,
                       ),
                     ),
-                    for (final (name, role, url) in const [
-                      ('KeePassDX', '参考登录字段识别和建议展示', 'https://github.com/Kunzisoft/KeePassDX'),
-                      ('Bitwarden Android', '参考表单分组和键盘内建议', 'https://github.com/bitwarden/android'),
-                      ('AndroidX Autofill', '用于构建安卓键盘内建议', 'https://developer.android.com/jetpack/androidx/releases/autofill'),
+                    for (final (name, role, url) in [
+                      (
+                        'KeePassDX',
+                        ui(context, "参考登录字段识别和建议展示"),
+                        'https://github.com/Kunzisoft/KeePassDX',
+                      ),
+                      (
+                        'Bitwarden Android',
+                        ui(context, "参考表单分组和键盘内建议"),
+                        'https://github.com/bitwarden/android',
+                      ),
+                      (
+                        'AndroidX Autofill',
+                        ui(context, "用于构建安卓键盘内建议"),
+                        'https://developer.android.com/jetpack/androidx/releases/autofill',
+                      ),
                     ])
                       ListTile(
                         contentPadding: EdgeInsets.zero,
                         title: Text(name),
                         subtitle: Text(role),
-                        trailing: const Icon(Icons.open_in_new_rounded, size: 18),
+                        trailing: const Icon(
+                          Icons.open_in_new_rounded,
+                          size: 18,
+                        ),
                         onTap: () => _openExternalUrl(context, ref, url),
                       ),
                   ],
@@ -978,22 +1109,35 @@ class SettingsScreen extends ConsumerWidget {
       await showDialog<void>(
         context: context,
         builder: (ctx) => AlertDialog(
-          title: const Text('系统自动填充'),
-          content: Text(status.supported
-              ? '${status.enabled ? '系统已启用 SafeCode。' : '请在系统设置里选择 SafeCode。'}\n'
-                '${status.browserTrusted ? '当前默认浏览器已授权。' : '当前默认浏览器尚未授权。'}\n\n'
-                'Chrome 需要在浏览器的「自动填充服务」中选用其他服务。'
-                '网页没有自动弹出建议时，可尝试长按登录框并选择「自动填充」。'
-              : '当前设备未提供 Android 系统自动填充。'),
+          title: Text(ui(ctx, "系统自动填充")),
+          content: Text(
+            status.supported
+                ? ui(
+                    ctx,
+                    "{0}\n{1}\n\nChrome 需要在浏览器的「自动填充服务」中选用其他服务。网页没有自动弹出建议时，可尝试长按登录框并选择「自动填充」。",
+                    [
+                      status.enabled
+                          ? ui(ctx, "系统已启用 SafeCode。")
+                          : ui(ctx, "请在系统设置里选择 SafeCode。"),
+                      status.browserTrusted
+                          ? ui(ctx, "当前默认浏览器已授权。")
+                          : ui(ctx, "当前默认浏览器尚未授权。"),
+                    ],
+                  )
+                : ui(ctx, "当前设备未提供 Android 系统自动填充。"),
+          ),
           actions: [
-            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('关闭')),
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: Text(ui(ctx, "关闭")),
+            ),
             if (status.supported && !status.browserTrusted)
               TextButton(
                 onPressed: () {
                   Navigator.pop(ctx);
                   security.confirmAutofillBrowser();
                 },
-                child: const Text('授权浏览器'),
+                child: Text(ui(ctx, "授权浏览器")),
               ),
             if (status.supported)
               FilledButton(
@@ -1004,12 +1148,14 @@ class SettingsScreen extends ConsumerWidget {
                   } on PlatformException catch (e) {
                     if (context.mounted) {
                       ScaffoldMessenger.of(context).showSnackBar(
-                        SnackBar(content: Text(e.message ?? '无法打开系统自动填充设置')),
+                        SnackBar(
+                          content: Text(e.message ?? ui(ctx, "无法打开系统自动填充设置")),
+                        ),
                       );
                     }
                   }
                 },
-                child: const Text('打开系统设置'),
+                child: Text(ui(ctx, "打开系统设置")),
               ),
           ],
         ),
@@ -1017,7 +1163,7 @@ class SettingsScreen extends ConsumerWidget {
     } on PlatformException catch (e) {
       if (context.mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(e.message ?? '无法读取自动填充状态')),
+          SnackBar(content: Text(e.message ?? ui(context, "无法读取自动填充状态"))),
         );
       }
     }
@@ -1062,7 +1208,7 @@ class SettingsScreen extends ConsumerWidget {
           }
 
           return AlertDialog(
-            title: const Text('自定义强调色'),
+            title: Text(ui(ctx, "自定义强调色")),
             content: SingleChildScrollView(
               child: Column(
                 mainAxisSize: MainAxisSize.min,
@@ -1075,15 +1221,13 @@ class SettingsScreen extends ConsumerWidget {
                       gradient: LinearGradient(
                         colors: [
                           current,
-                          hsl
-                              .withHue((hsl.hue + 34) % 360)
-                              .toColor(),
+                          hsl.withHue((hsl.hue + 34) % 360).toColor(),
                         ],
                       ),
                     ),
                     alignment: Alignment.center,
                     child: Text(
-                      '预览 ${_colorToHex(current)}',
+                      ui(ctx, "预览 {0}", [_colorToHex(current)]),
                       style: TextStyle(
                         color: onPreview,
                         fontWeight: FontWeight.w700,
@@ -1092,8 +1236,10 @@ class SettingsScreen extends ConsumerWidget {
                     ),
                   ),
                   const SizedBox(height: 14),
-                  Text('色相 (${hsl.hue.round()}°)',
-                      style: Theme.of(ctx).textTheme.labelMedium),
+                  Text(
+                    ui(ctx, "色相 ({0}°)", [hsl.hue.round()]),
+                    style: Theme.of(ctx).textTheme.labelMedium,
+                  ),
                   Slider(
                     value: hsl.hue,
                     min: 0,
@@ -1101,8 +1247,10 @@ class SettingsScreen extends ConsumerWidget {
                     activeColor: current,
                     onChanged: (v) => updateFromHsl(hsl.withHue(v)),
                   ),
-                  Text('饱和度 (${(hsl.saturation * 100).round()}%)',
-                      style: Theme.of(ctx).textTheme.labelMedium),
+                  Text(
+                    ui(ctx, "饱和度 ({0}%)", [(hsl.saturation * 100).round()]),
+                    style: Theme.of(ctx).textTheme.labelMedium,
+                  ),
                   Slider(
                     value: hsl.saturation,
                     min: 0.05,
@@ -1110,8 +1258,10 @@ class SettingsScreen extends ConsumerWidget {
                     activeColor: current,
                     onChanged: (v) => updateFromHsl(hsl.withSaturation(v)),
                   ),
-                  Text('亮度 (${(hsl.lightness * 100).round()}%)',
-                      style: Theme.of(ctx).textTheme.labelMedium),
+                  Text(
+                    ui(ctx, "亮度 ({0}%)", [(hsl.lightness * 100).round()]),
+                    style: Theme.of(ctx).textTheme.labelMedium,
+                  ),
                   Slider(
                     value: hsl.lightness.clamp(0.18, 0.82),
                     min: 0.18,
@@ -1123,7 +1273,7 @@ class SettingsScreen extends ConsumerWidget {
                   TextField(
                     controller: hexCtrl,
                     decoration: InputDecoration(
-                      labelText: '十六进制色值 (#RRGGBB)',
+                      labelText: ui(ctx, "十六进制色值 (#RRGGBB)"),
                       errorText: hexError,
                       border: const OutlineInputBorder(),
                       isDense: true,
@@ -1135,7 +1285,7 @@ class SettingsScreen extends ConsumerWidget {
                           hsl = HSLColor.fromColor(parsed);
                           hexError = null;
                         } else {
-                          hexError = '请输入 6 位十六进制色值，如 #3B82F6';
+                          hexError = ui(ctx, "请输入 6 位十六进制色值，如 #3B82F6");
                         }
                       });
                     },
@@ -1146,13 +1296,13 @@ class SettingsScreen extends ConsumerWidget {
             actions: [
               TextButton(
                 onPressed: () => Navigator.of(ctx).pop(),
-                child: const Text('取消'),
+                child: Text(ui(ctx, "取消")),
               ),
               FilledButton(
                 onPressed: hexError == null
                     ? () => Navigator.of(ctx).pop(current)
                     : null,
-                child: const Text('应用'),
+                child: Text(ui(ctx, "应用")),
               ),
             ],
           );
@@ -1172,8 +1322,9 @@ class SettingsScreen extends ConsumerWidget {
   ) async {
     try {
       if (Platform.isAndroid) {
-        final opened =
-            await ref.read(androidSecurityProvider).openExternalUrl(url);
+        final opened = await ref
+            .read(androidSecurityProvider)
+            .openExternalUrl(url);
         if (opened) return;
       } else if (Platform.isWindows) {
         await Process.start('explorer.exe', [url]);
@@ -1188,9 +1339,9 @@ class SettingsScreen extends ConsumerWidget {
     } catch (_) {}
     await Clipboard.setData(ClipboardData(text: url));
     if (context.mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('未能唤起系统浏览器，已复制链接')),
-      );
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text(ui(context, "未能唤起系统浏览器，已复制链接"))));
     }
   }
 
@@ -1212,48 +1363,47 @@ class SettingsScreen extends ConsumerWidget {
     File file,
   ) async {
     try {
-      final status =
-          await ref.read(androidSecurityProvider).installApk(file.path);
+      final status = await ref
+          .read(androidSecurityProvider)
+          .installApk(file.path);
       if (!context.mounted) return;
       if (status == 'permission_required') {
         await showDialog<void>(
           context: context,
           builder: (ctx) => AlertDialog(
-            title: const Text('需要授权“安装未知应用”'),
-            content: const Text(
-              '请在刚打开的系统设置中允许 SafeCode 安装应用，然后返回点击「继续安装」。',
-            ),
+            title: Text(ui(ctx, "需要授权“安装未知应用”")),
+            content: Text(ui(ctx, "请在刚打开的系统设置中允许 SafeCode 安装应用，然后返回点击「继续安装」。")),
             actions: [
               TextButton(
                 onPressed: () => Navigator.of(ctx).pop(),
-                child: const Text('稍后'),
+                child: Text(ui(ctx, "稍后")),
               ),
               FilledButton(
                 onPressed: () {
                   Navigator.of(ctx).pop();
                   _installAndroidApk(context, ref, file);
                 },
-                child: const Text('继续安装'),
+                child: Text(ui(ctx, "继续安装")),
               ),
             ],
           ),
         );
       } else if (status != 'started') {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('当前环境不支持直接拉起安装器')),
-        );
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text(ui(context, "当前环境不支持直接拉起安装器"))));
       }
     } on ApkInstallException catch (e) {
       if (context.mounted) {
         await showDialog<void>(
           context: context,
           builder: (ctx) => AlertDialog(
-            title: const Text('无法安装更新'),
+            title: Text(ui(ctx, "无法安装更新")),
             content: SingleChildScrollView(child: Text(e.message)),
             actions: [
               TextButton(
                 onPressed: () => Navigator.of(ctx).pop(),
-                child: const Text('关闭'),
+                child: Text(ui(ctx, "关闭")),
               ),
             ],
           ),
@@ -1261,9 +1411,9 @@ class SettingsScreen extends ConsumerWidget {
       }
     } catch (e) {
       if (context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('拉起安装失败：$e')),
-        );
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text(ui(context, "拉起安装失败：{0}", [e]))));
       }
     }
   }
@@ -1276,7 +1426,7 @@ class SettingsScreen extends ConsumerWidget {
           final bridge = dialogRef.watch(browserBridgeProvider);
           final notifier = dialogRef.read(browserBridgeProvider.notifier);
           return AlertDialog(
-            title: const Text('浏览器扩展互联'),
+            title: Text(ui(ctx, "浏览器扩展互联")),
             content: SizedBox(
               width: 380,
               child: Column(
@@ -1285,11 +1435,13 @@ class SettingsScreen extends ConsumerWidget {
                 children: [
                   SwitchListTile(
                     contentPadding: EdgeInsets.zero,
-                    title: const Text('开启本机加密桥接'),
+                    title: Text(ui(ctx, "开启本机加密桥接")),
                     subtitle: Text(
                       bridge.isRunning
-                          ? '监听 127.0.0.1:${bridge.port}（ECDH + AES-256-GCM）'
-                          : '仅监听本机回环地址，拒绝普通网页访问',
+                          ? ui(ctx, "监听 127.0.0.1:{0}（ECDH + AES-256-GCM）", [
+                              bridge.port,
+                            ])
+                          : ui(ctx, "仅监听本机回环地址，拒绝普通网页访问"),
                     ),
                     value: bridge.isRunning,
                     onChanged: (enabled) {
@@ -1322,8 +1474,8 @@ class SettingsScreen extends ConsumerWidget {
                       ),
                       child: Column(
                         children: [
-                          const Text(
-                            '一次性配对码（5 分钟内有效）',
+                          Text(
+                            ui(ctx, "一次性配对码（5 分钟内有效）"),
                             style: TextStyle(fontSize: 12),
                           ),
                           const SizedBox(height: 6),
@@ -1343,7 +1495,7 @@ class SettingsScreen extends ConsumerWidget {
                   const SizedBox(height: 12),
                   if (bridge.pairedClients.isNotEmpty) ...[
                     Text(
-                      '已配对的浏览器扩展 (${bridge.pairedClients.length})',
+                      ui(ctx, "已配对的浏览器扩展 ({0})", [bridge.pairedClients.length]),
                       style: Theme.of(ctx).textTheme.labelMedium,
                     ),
                     const SizedBox(height: 6),
@@ -1355,7 +1507,7 @@ class SettingsScreen extends ConsumerWidget {
                         title: Text(c.clientName),
                         trailing: TextButton(
                           onPressed: () => notifier.revokeClient(c.clientId),
-                          child: const Text('撤销'),
+                          child: Text(ui(ctx, "撤销")),
                         ),
                       ),
                   ],
@@ -1365,11 +1517,15 @@ class SettingsScreen extends ConsumerWidget {
             actions: [
               TextButton(
                 onPressed: () => Navigator.of(ctx).pop(),
-                child: const Text('关闭'),
+                child: Text(ui(ctx, "关闭")),
               ),
               FilledButton(
                 onPressed: () => notifier.generatePairingCode(),
-                child: Text(bridge.pairingCode == null ? '生成配对码' : '刷新配对码'),
+                child: Text(
+                  bridge.pairingCode == null
+                      ? ui(ctx, "生成配对码")
+                      : ui(ctx, "刷新配对码"),
+                ),
               ),
             ],
           );
@@ -1378,7 +1534,10 @@ class SettingsScreen extends ConsumerWidget {
     );
   }
 
-  String _formatUpdateTileSubtitle(UpdateDownloadState dl) {
+  String _formatUpdateTileSubtitle(
+    BuildContext context,
+    UpdateDownloadState dl,
+  ) {
     if (dl.isDownloading) {
       final recMb = (dl.receivedBytes / (1024 * 1024)).toStringAsFixed(2);
       final totMb = dl.totalBytes > 0
@@ -1387,15 +1546,15 @@ class SettingsScreen extends ConsumerWidget {
       final pct = dl.progress != null
           ? ' (${(dl.progress! * 100).toStringAsFixed(0)}%)'
           : '';
-      return '${dl.asset?.name ?? '安装包'} · $recMb$totMb$pct';
+      return '${dl.asset?.name ?? ui(context, '安装包')} · $recMb$totMb$pct';
     }
     if (dl.isCompleted && dl.asset != null) {
-      return '${dl.asset!.name} 已下载完成，点击立即安装';
+      return ui(context, '{0} 已下载完成，点击立即安装', [dl.asset!.name]);
     }
     if (dl.isFailed && dl.asset != null) {
-      return '下载中断（支持断点续传），点击继续下载';
+      return ui(context, '下载中断（支持断点续传），点击继续下载');
     }
-    return '检测 GitHub Releases 最新版本';
+    return ui(context, '检测 GitHub Releases 最新版本');
   }
 
   Future<void> _downloadAndPromptInstall(
@@ -1423,16 +1582,16 @@ class SettingsScreen extends ConsumerWidget {
             final file = dl.downloadedFile!;
             final asset = dl.asset!;
             return AlertDialog(
-              title: const Text('安装包已下载完成'),
+              title: Text(ui(ctx, "安装包已下载完成")),
               content: Text(
                 Platform.isAndroid
-                    ? '安装包「${asset.name}」已下载完成，可直接点击下方按钮安装更新。'
-                    : '保存路径：\n${file.path}',
+                    ? ui(ctx, "安装包「{0}」已下载完成，可直接点击下方按钮安装更新。", [asset.name])
+                    : ui(ctx, "保存路径：\n{0}", [file.path]),
               ),
               actions: [
                 TextButton(
                   onPressed: () => Navigator.of(ctx).pop(),
-                  child: const Text('稍后安装'),
+                  child: Text(ui(ctx, "稍后安装")),
                 ),
                 if (!Platform.isAndroid)
                   TextButton(
@@ -1440,7 +1599,7 @@ class SettingsScreen extends ConsumerWidget {
                       Navigator.of(ctx).pop();
                       _revealInFolder(file);
                     },
-                    child: const Text('打开所在文件夹'),
+                    child: Text(ui(ctx, "打开所在文件夹")),
                   ),
                 if (Platform.isAndroid)
                   FilledButton(
@@ -1448,7 +1607,7 @@ class SettingsScreen extends ConsumerWidget {
                       Navigator.of(ctx).pop();
                       _installAndroidApk(context, ref, file);
                     },
-                    child: const Text('立即安装'),
+                    child: Text(ui(ctx, "立即安装")),
                   ),
               ],
             );
@@ -1456,15 +1615,15 @@ class SettingsScreen extends ConsumerWidget {
 
           if (dl.status == UpdateDownloadStatus.cancelled) {
             return AlertDialog(
-              title: const Text('已取消下载'),
-              content: const Text('安装包下载已取消。'),
+              title: Text(ui(ctx, "已取消下载")),
+              content: Text(ui(ctx, "安装包下载已取消。")),
               actions: [
                 TextButton(
                   onPressed: () {
                     notifier.reset();
                     Navigator.of(ctx).pop();
                   },
-                  child: const Text('关闭'),
+                  child: Text(ui(ctx, "关闭")),
                 ),
               ],
             );
@@ -1472,34 +1631,37 @@ class SettingsScreen extends ConsumerWidget {
 
           if (dl.isFailed) {
             return AlertDialog(
-              title: const Text('下载中断'),
+              title: Text(ui(ctx, "下载中断")),
               content: Text(
-                '安装包下载中断：${dl.errorMessage ?? '网络异常'}\n\n已下载的分片已保留，点击「继续下载」可断点续传。',
+                ui(ctx, "安装包下载中断：{0}\n\n已下载的分片已保留，点击「继续下载」可断点续传。", [
+                  dl.errorMessage ?? ui(ctx, "网络异常"),
+                ]),
               ),
               actions: [
                 TextButton(
                   onPressed: () => Navigator.of(ctx).pop(),
-                  child: const Text('关闭'),
+                  child: Text(ui(ctx, "关闭")),
                 ),
                 if (dl.asset != null)
                   FilledButton(
                     onPressed: () => notifier.startDownload(dl.asset!),
-                    child: const Text('继续下载'),
+                    child: Text(ui(ctx, "继续下载")),
                   ),
               ],
             );
           }
 
           final ratio = dl.progress;
-          final pct =
-              ratio != null ? ' (${(ratio * 100).toStringAsFixed(0)}%)' : '';
+          final pct = ratio != null
+              ? ' (${(ratio * 100).toStringAsFixed(0)}%)'
+              : '';
           final recMb = (dl.receivedBytes / (1024 * 1024)).toStringAsFixed(2);
           final totMb = dl.totalBytes > 0
               ? ' / ${(dl.totalBytes / (1024 * 1024)).toStringAsFixed(2)} MB$pct'
               : ' MB';
 
           return AlertDialog(
-            title: const Text('正在下载安装包'),
+            title: Text(ui(ctx, "正在下载安装包")),
             content: Column(
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -1516,13 +1678,13 @@ class SettingsScreen extends ConsumerWidget {
                     dl.activeSourceLabel!.isNotEmpty) ...[
                   const SizedBox(height: 4),
                   Text(
-                    '当前线路：${dl.activeSourceLabel}',
+                    ui(ctx, "当前线路：{0}", [dl.activeSourceLabel]),
                     style: Theme.of(ctx).textTheme.bodySmall,
                   ),
                 ],
                 const SizedBox(height: 8),
                 Text(
-                  '下载期间不会触发空闲锁屏；即使切出或锁定软件，也可继续或断点续传。',
+                  ui(ctx, "下载期间不会触发空闲锁屏；即使切出或锁定软件，也可继续或断点续传。"),
                   style: Theme.of(ctx).textTheme.bodySmall,
                 ),
               ],
@@ -1530,11 +1692,11 @@ class SettingsScreen extends ConsumerWidget {
             actions: [
               TextButton(
                 onPressed: () => notifier.cancelDownload(),
-                child: const Text('取消下载'),
+                child: Text(ui(ctx, "取消下载")),
               ),
               FilledButton.tonal(
                 onPressed: () => Navigator.of(ctx).pop(),
-                child: const Text('后台下载'),
+                child: Text(ui(ctx, "后台下载")),
               ),
             ],
           );
@@ -1547,7 +1709,7 @@ class SettingsScreen extends ConsumerWidget {
     showDialog<void>(
       context: context,
       barrierDismissible: false,
-      builder: (_) => const AlertDialog(
+      builder: (_) => AlertDialog(
         content: Row(
           children: [
             SizedBox(
@@ -1556,7 +1718,7 @@ class SettingsScreen extends ConsumerWidget {
               child: CircularProgressIndicator(strokeWidth: 2.4),
             ),
             SizedBox(width: 16),
-            Text('正在检测最新版本...'),
+            Text(ui(context, "正在检测最新版本...")),
           ],
         ),
       ),
@@ -1577,19 +1739,19 @@ class SettingsScreen extends ConsumerWidget {
       await showDialog<void>(
         context: context,
         builder: (ctx) => AlertDialog(
-          title: const Text('检查更新失败'),
-          content: Text('无法连接到 GitHub Releases：\n$error'),
+          title: Text(ui(ctx, "检查更新失败")),
+          content: Text(ui(ctx, "无法连接到 GitHub Releases：\n{0}", [error])),
           actions: [
             TextButton(
               onPressed: () => Navigator.of(ctx).pop(),
-              child: const Text('关闭'),
+              child: Text(ui(ctx, "关闭")),
             ),
             FilledButton(
               onPressed: () {
                 Navigator.of(ctx).pop();
                 _checkForUpdates(context, ref);
               },
-              child: const Text('重试'),
+              child: Text(ui(ctx, "重试")),
             ),
           ],
         ),
@@ -1609,33 +1771,38 @@ class SettingsScreen extends ConsumerWidget {
     await showDialog<void>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: Text(r.hasUpdate ? '发现新版本 v${r.latestVersion}' : '已是最新版本'),
+        title: Text(
+          r.hasUpdate
+              ? ui(ctx, "发现新版本 v{0}", [r.latestVersion])
+              : ui(ctx, "已是最新版本"),
+        ),
         content: SingleChildScrollView(
           child: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text('当前版本：v${r.currentVersion}'),
-              Text('最新版本：v${r.latestVersion}'),
+              Text(ui(ctx, "当前版本：v{0}", [r.currentVersion])),
+              Text(ui(ctx, "最新版本：v{0}", [r.latestVersion])),
               if (r.hasUpdate && r.recommendedAsset != null) ...[
                 const SizedBox(height: 8),
                 Text(
-                  '适配安装包：${r.recommendedAsset!.name}'
-                  '${r.recommendedAsset!.formattedSize.isNotEmpty ? ' (${r.recommendedAsset!.formattedSize})' : ''}',
+                  ui(ctx, "适配安装包：{0}{1}", [
+                    r.recommendedAsset!.name,
+                    r.recommendedAsset!.formattedSize.isNotEmpty
+                        ? ' (${r.recommendedAsset!.formattedSize})'
+                        : '',
+                  ]),
                   style: Theme.of(ctx).textTheme.bodySmall,
                 ),
               ],
               if (r.releaseNotes.isNotEmpty) ...[
                 const SizedBox(height: 12),
                 Text(
-                  '更新说明',
+                  ui(ctx, "更新说明"),
                   style: Theme.of(ctx).textTheme.labelLarge,
                 ),
                 const SizedBox(height: 4),
-                Text(
-                  r.releaseNotes,
-                  style: Theme.of(ctx).textTheme.bodySmall,
-                ),
+                Text(r.releaseNotes, style: Theme.of(ctx).textTheme.bodySmall),
               ],
             ],
           ),
@@ -1644,7 +1811,7 @@ class SettingsScreen extends ConsumerWidget {
             ? [
                 TextButton(
                   onPressed: () => Navigator.of(ctx).pop(),
-                  child: const Text('暂不更新'),
+                  child: Text(ui(ctx, "暂不更新")),
                 ),
                 TextButton(
                   onPressed: () async {
@@ -1652,11 +1819,11 @@ class SettingsScreen extends ConsumerWidget {
                     if (ctx.mounted) {
                       Navigator.of(ctx).pop();
                       ScaffoldMessenger.of(context).showSnackBar(
-                        const SnackBar(content: Text('已复制下载链接')),
+                        SnackBar(content: Text(ui(ctx, "已复制下载链接"))),
                       );
                     }
                   },
-                  child: const Text('复制链接'),
+                  child: Text(ui(ctx, "复制链接")),
                 ),
                 FilledButton(
                   onPressed: () {
@@ -1671,13 +1838,13 @@ class SettingsScreen extends ConsumerWidget {
                       _openExternalUrl(context, ref, downloadUrl);
                     }
                   },
-                  child: const Text('下载安装包'),
+                  child: Text(ui(ctx, "下载安装包")),
                 ),
               ]
             : [
                 FilledButton(
                   onPressed: () => Navigator.of(ctx).pop(),
-                  child: const Text('知道了'),
+                  child: Text(ui(ctx, "知道了")),
                 ),
               ],
       ),
