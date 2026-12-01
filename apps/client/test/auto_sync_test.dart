@@ -80,7 +80,14 @@ void main() {
       final theme = _Theme(config);
       await tester.pumpWidget(
         ProviderScope(
-          overrides: [appThemeProvider.overrideWith((_) => theme)],
+          overrides: [
+            appThemeProvider.overrideWith((_) => theme),
+            autoSyncConnectivityProvider.overrideWith(
+              (_) => Stream<List<ConnectivityResult>>.value(
+                const [ConnectivityResult.wifi],
+              ),
+            ),
+          ],
           child: const MaterialApp(home: SyncDevicesScreen()),
         ),
       );

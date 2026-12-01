@@ -87,7 +87,7 @@ void main() {
       repository: repo,
       port: 0,
       onVaultMutated: () async => mutationCount++,
-      authorizePasskey: (origin, rpId, username, _, __) async {
+      authorizePasskey: (origin, rpId, username, _, _) async {
         expect(origin, 'https://login.github.com');
         expect(rpId, 'github.com');
         expect(username, 'octocat');

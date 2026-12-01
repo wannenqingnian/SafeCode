@@ -2,6 +2,16 @@
 
 > **重要提示：除 Android 端外，其余平台及组件（Windows / macOS / Linux / iOS / Web / 浏览器扩展 / 自托管同步服务端）均未经过实际测试。**
 
+## [v0.1.19] - 2026-12-01
+
+### 更新下载多线路加速、液态玻璃导航栏与卡片字段自定义
+- **国内镜像多线路更新下载**：`UpdateService` 新增 `UpdateDownloadSource` 与 `buildCandidateDownloadSources`，按 `ghfast.top`、`gh-proxy.com`、`ghproxy.net`、`mirror.ghproxy.com` 顺序尝试加速线路并自动回退 GitHub 官方直连；每条线路均强制校验官方 `sha256:` 摘要，校验失败自动删除临时文件并切换下一条线路。下载进度面板新增「当前线路」显示（`activeSourceLabel`）。
+- **液态玻璃底部导航栏**：新增 `LiquidGlassNavBar` 与 `LiquidGlassNavDestination`，选中指示器带位置与形变双动画、支持横向拖拽切换标签并带触感反馈，`home_shell.dart` 在液态玻璃主题下改用该导航栏。
+- **卡片字段自定义**：`VaultItemPayload` 新增 `fieldLayout`，支持自定义字段标签与显示顺序，详情页按自定义顺序渲染（新增 `Card layout keeps custom labels and order across storage` 测试）。
+- **设置页分组图标**：`AppGroupedSection` 新增 `leadingIcon`，「数据与同步」「认证」「锁定」「安全管理」「自动填充与偏好」「外观与语言」「关于与更新」各分组均带前置图标。
+- **启动更新检查可测试化**：新增 `updateCheckServiceProvider`，`HomeShell` 启动更新检查改为从该 provider 读取，测试可注入离线实现，避免真实网络请求导致测试挂起。
+- **保险库字母索引跳转**：新增字母索引快速定位条目，再次点击「保险库」标签可回到列表顶部（新增对应回归测试）。
+
 ## [v0.1.18] - 2026-11-30
 
 ### 详情页与编辑页主题切换

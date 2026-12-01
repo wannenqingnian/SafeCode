@@ -3,6 +3,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:cryptography/dart.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
@@ -51,10 +52,22 @@ class UpdateCheckResult {
   final List<UpdateAsset> assets;
 }
 
+class UpdateDownloadSource {
+  const UpdateDownloadSource({
+    required this.label,
+    required this.uri,
+    required this.isMirror,
+  });
+
+  final String label;
+  final Uri uri;
+  final bool isMirror;
+}
+
 class UpdateService {
   UpdateService({HttpClient? httpClient}) : _injectedClient = httpClient;
 
-  static const String currentVersion = '0.1.18';
+  static const String currentVersion = '0.1.19';
   static const projectUrl = 'https://github.com/wannenqingnian/SafeCode';
   static const String repoOwner = 'wannenqingnian';
   static const String repoName = 'SafeCode';
@@ -62,6 +75,50 @@ class UpdateService {
       'https://github.com/$repoOwner/$repoName/releases';
   static const String latestReleaseApiUrl =
       'https://api.github.com/repos/$repoOwner/$repoName/releases/latest';
+
+  /// 内置国内 GitHub Release 加速镜像前缀（按优先级依次尝试，最终自动回退 GitHub 官方直连）。
+  /// 所有线路下载完成后均强制执行 GitHub 官方 SHA-256 摘要校验，任何篡改都会被拦截并自动切源重试。
+  static const List<String> defaultMirrorPrefixes = [
+    'https://ghfast.top/',
+    'https://gh-proxy.com/',
+    'https://ghproxy.net/',
+    'https://mirror.ghproxy.com/',
+  ];
+
+  static List<UpdateDownloadSource> buildCandidateDownloadSources(
+    String officialUrl, {
+    bool useMirrors = true,
+    List<String>? mirrorPrefixesOverride,
+  }) {
+    final officialUri = Uri.parse(officialUrl);
+    final sources = <UpdateDownloadSource>[];
+    if (useMirrors) {
+      final prefixes = mirrorPrefixesOverride ?? defaultMirrorPrefixes;
+      for (final rawPrefix in prefixes) {
+        final normalized = rawPrefix.trim();
+        if (normalized.isEmpty) continue;
+        final withSlash =
+            normalized.endsWith('/') ? normalized : '$normalized/';
+        final candidateUri = Uri.tryParse('$withSlash$officialUrl');
+        if (candidateUri == null || !_secureUri(candidateUri)) continue;
+        sources.add(
+          UpdateDownloadSource(
+            label: '国内加速 (${candidateUri.host})',
+            uri: candidateUri,
+            isMirror: true,
+          ),
+        );
+      }
+    }
+    sources.add(
+      UpdateDownloadSource(
+        label: 'GitHub 官方直连',
+        uri: officialUri,
+        isMirror: false,
+      ),
+    );
+    return sources;
+  }
 
   final HttpClient? _injectedClient;
 
@@ -255,12 +312,15 @@ class UpdateService {
   }
 
   /// 将新版本安装包直接下载到本地目录，并通过 [onProgress] 汇报 (已下载字节, 总字节)。
-  /// 支持已校验安装包复用，以及网络中断后的 HTTP Range 断点续传。
+  /// 支持多线路国内镜像自动加速与故障切换、已校验安装包复用、以及网络中断后的 HTTP Range 断点续传。
   Future<File> downloadAsset(
     UpdateAsset asset, {
     void Function(int received, int total)? onProgress,
+    void Function(String sourceLabel)? onSourceChanged,
     bool Function()? isCancelled,
     Directory? targetDirOverride,
+    bool? useMirrors,
+    List<String>? mirrorPrefixesOverride,
   }) async {
     if (!_validAsset(asset)) {
       throw const FormatException('安装包没有可信的下载地址、大小或 SHA-256 摘要');
@@ -279,8 +339,10 @@ class UpdateService {
       await targetDir.create(recursive: true);
     }
     final expectedDigest = asset.digest.toLowerCase();
-    final digestKey = expectedDigest.substring('sha256:'.length, 'sha256:'.length + 16);
-    final downloadDir = Directory(p.join(targetDir.path, 'SafeCode-update-$digestKey'));
+    final digestKey =
+        expectedDigest.substring('sha256:'.length, 'sha256:'.length + 16);
+    final downloadDir =
+        Directory(p.join(targetDir.path, 'SafeCode-update-$digestKey'));
     if (!await downloadDir.exists()) {
       await downloadDir.create(recursive: true);
     }
@@ -301,115 +363,189 @@ class UpdateService {
       await destFile.delete();
     }
 
-    var resumeOffset = 0;
-    if (await tempFile.exists()) {
-      final partialLen = await tempFile.length();
-      if (partialLen > 0 && partialLen < total) {
-        resumeOffset = partialLen;
-      } else {
-        await tempFile.delete();
-      }
-    }
+    // 注入测试用 HttpClient 且未显式指定镜像时，默认直连以便单测 mock 拦截
+    final enableMirrors =
+        useMirrors ?? (_injectedClient == null || mirrorPrefixesOverride != null);
+    final candidates = buildCandidateDownloadSources(
+      asset.downloadUrl,
+      useMirrors: enableMirrors,
+      mirrorPrefixesOverride: mirrorPrefixesOverride,
+    );
 
     final client = _injectedClient ??
-        (HttpClient()..connectionTimeout = const Duration(seconds: 20));
+        (HttpClient()..connectionTimeout = const Duration(seconds: 12));
+    Object? lastError;
+    StackTrace? lastStack;
+
     try {
-      var url = Uri.parse(asset.downloadUrl);
-      final elapsed = Stopwatch()..start();
-      HttpClientResponse resp;
-      for (var redirects = 0;; redirects++) {
-        final req = await client.getUrl(url);
-        req.followRedirects = false;
-        req.headers.set('User-Agent', 'SafeCode/$currentVersion');
-        if (resumeOffset > 0) {
-          req.headers.set(HttpHeaders.rangeHeader, 'bytes=$resumeOffset-');
+      for (var i = 0; i < candidates.length; i++) {
+        if (isCancelled?.call() == true) {
+          throw const UpdateDownloadCancelledException();
         }
-        resp = await req.close().timeout(const Duration(seconds: 30));
-        if (!resp.isRedirect) break;
-        final location = resp.headers.value(HttpHeaders.locationHeader);
-        final next = location == null ? null : url.resolve(location);
-        final subscription = resp.listen(null);
-        await subscription.cancel();
-        if (redirects >= 3 || next == null || !_secureUri(next) ||
-            (next.host != 'release-assets.githubusercontent.com' &&
-             next.host != 'objects.githubusercontent.com')) {
-          throw const FormatException('安装包下载重定向来源无效');
-        }
-        url = next;
-      }
+        final source = candidates[i];
+        onSourceChanged?.call(source.label);
 
-      final isPartial = resumeOffset > 0 && resp.statusCode == 206;
-      if (isPartial) {
-        final expectedRemaining = total - resumeOffset;
-        final contentRange = resp.headers.value(HttpHeaders.contentRangeHeader);
-        final expectedPrefix = 'bytes $resumeOffset-${total - 1}/$total';
-        if ((contentRange != null && contentRange.trim() != expectedPrefix) ||
-            (resp.contentLength >= 0 && resp.contentLength != expectedRemaining)) {
-          final subscription = resp.listen(null);
-          await subscription.cancel();
-          throw const FormatException('安装包续传响应范围无效');
+        var resumeOffset = 0;
+        if (await tempFile.exists()) {
+          final partialLen = await tempFile.length();
+          if (partialLen > 0 && partialLen < total) {
+            resumeOffset = partialLen;
+          } else {
+            await tempFile.delete();
+          }
         }
-      } else if (resp.statusCode == 200) {
-        if (resp.contentLength >= 0 && resp.contentLength != total) {
-          final subscription = resp.listen(null);
-          await subscription.cancel();
-          throw const FormatException('安装包服务器响应或文件大小无效');
-        }
-        resumeOffset = 0;
-      } else {
-        final subscription = resp.listen(null);
-        await subscription.cancel();
-        throw const FormatException('安装包服务器响应或文件大小无效');
-      }
 
-      var received = resumeOffset;
-      if (received > 0) {
-        onProgress?.call(received, total);
+        try {
+          return await _downloadFromSingleSource(
+            client: client,
+            source: source,
+            tempFile: tempFile,
+            destFile: destFile,
+            total: total,
+            expectedDigest: expectedDigest,
+            initialResumeOffset: resumeOffset,
+            onProgress: onProgress,
+            isCancelled: isCancelled,
+          );
+        } on UpdateDownloadCancelledException {
+          if (await tempFile.exists()) await tempFile.delete();
+          if (await downloadDir.exists() && await downloadDir.list().isEmpty) {
+            await downloadDir.delete();
+          }
+          rethrow;
+        } catch (e, st) {
+          lastError = e;
+          lastStack = st;
+          // 校验失败或非法响应必须删除临时文件，防止污染下一条线路
+          if (e is FormatException) {
+            if (await tempFile.exists()) await tempFile.delete();
+          }
+          final hasNext = i < candidates.length - 1;
+          if (!hasNext) {
+            if (e is FormatException &&
+                await downloadDir.exists() &&
+                await downloadDir.list().isEmpty) {
+              await downloadDir.delete();
+            }
+            Error.throwWithStackTrace(e, st);
+          }
+        }
       }
-      final file = await tempFile.open(
-        mode: isPartial ? FileMode.append : FileMode.write,
+      Error.throwWithStackTrace(
+        lastError ?? const HttpException('所有下载线路均失败'),
+        lastStack ?? StackTrace.current,
       );
-      try {
-        await for (final chunk in resp.timeout(const Duration(seconds: 30))) {
-          if (isCancelled?.call() == true) {
-            throw const UpdateDownloadCancelledException();
-          }
-          if (chunk.length > total - received ||
-              elapsed.elapsed > const Duration(minutes: 20)) {
-            throw const FormatException('安装包超过下载限制');
-          }
-          await file.writeFrom(chunk);
-          received += chunk.length;
-          onProgress?.call(received, total);
-        }
-      } finally {
-        await file.close();
-      }
-      if (received != total) {
-        throw HttpException('安装包下载未完成 ($received/$total)');
-      }
-      final digest = await _hashFileSha256(tempFile);
-      if ('sha256:$digest' != expectedDigest) {
-        throw const FormatException('安装包 SHA-256 校验失败');
-      }
-      if (await destFile.exists()) {
-        await destFile.delete();
-      }
-      return await tempFile.rename(destFile.path);
-    } catch (e) {
-      // 安全校验失败或用户主动取消时清理临时文件；网络抖动/超时保留部分文件以便断点续传
-      if (e is FormatException || e is UpdateDownloadCancelledException) {
-        if (await tempFile.exists()) await tempFile.delete();
-        if (await downloadDir.exists() && await downloadDir.list().isEmpty) {
-          await downloadDir.delete();
-        }
-      }
-      rethrow;
     } finally {
       if (_injectedClient == null) {
         client.close(force: true);
       }
     }
+  }
+
+  Future<File> _downloadFromSingleSource({
+    required HttpClient client,
+    required UpdateDownloadSource source,
+    required File tempFile,
+    required File destFile,
+    required int total,
+    required String expectedDigest,
+    required int initialResumeOffset,
+    void Function(int received, int total)? onProgress,
+    bool Function()? isCancelled,
+  }) async {
+    var resumeOffset = initialResumeOffset;
+    var url = source.uri;
+    final elapsed = Stopwatch()..start();
+    final connectTimeout = source.isMirror
+        ? const Duration(seconds: 15)
+        : const Duration(seconds: 30);
+    HttpClientResponse resp;
+    for (var redirects = 0;; redirects++) {
+      final req = await client.getUrl(url).timeout(connectTimeout);
+      req.followRedirects = false;
+      req.headers.set('User-Agent', 'SafeCode/$currentVersion');
+      if (resumeOffset > 0) {
+        req.headers.set(HttpHeaders.rangeHeader, 'bytes=$resumeOffset-');
+      }
+      resp = await req.close().timeout(connectTimeout);
+      if (!resp.isRedirect) break;
+      final location = resp.headers.value(HttpHeaders.locationHeader);
+      final next = location == null ? null : url.resolve(location);
+      final subscription = resp.listen(null);
+      await subscription.cancel();
+      final allowedHost = source.isMirror
+          ? (next != null && _secureUri(next))
+          : (next != null &&
+              _secureUri(next) &&
+              (next.host == 'release-assets.githubusercontent.com' ||
+                  next.host == 'objects.githubusercontent.com'));
+      if (redirects >= 3 || !allowedHost) {
+        throw const FormatException('安装包下载重定向来源无效');
+      }
+      url = next;
+    }
+
+    final isPartial = resumeOffset > 0 && resp.statusCode == 206;
+    if (isPartial) {
+      final expectedRemaining = total - resumeOffset;
+      final contentRange = resp.headers.value(HttpHeaders.contentRangeHeader);
+      final expectedPrefix = 'bytes $resumeOffset-${total - 1}/$total';
+      if ((contentRange != null && contentRange.trim() != expectedPrefix) ||
+          (resp.contentLength >= 0 && resp.contentLength != expectedRemaining)) {
+        final subscription = resp.listen(null);
+        await subscription.cancel();
+        throw const FormatException('安装包续传响应范围无效');
+      }
+    } else if (resp.statusCode == 200) {
+      if (resp.contentLength >= 0 && resp.contentLength != total) {
+        final subscription = resp.listen(null);
+        await subscription.cancel();
+        throw const FormatException('安装包服务器响应或文件大小无效');
+      }
+      resumeOffset = 0;
+    } else {
+      final subscription = resp.listen(null);
+      await subscription.cancel();
+      throw HttpException(
+        '${source.label} 返回 HTTP ${resp.statusCode}',
+        uri: url,
+      );
+    }
+
+    var received = resumeOffset;
+    if (received > 0) {
+      onProgress?.call(received, total);
+    }
+    final file = await tempFile.open(
+      mode: isPartial ? FileMode.append : FileMode.write,
+    );
+    try {
+      await for (final chunk in resp.timeout(const Duration(seconds: 25))) {
+        if (isCancelled?.call() == true) {
+          throw const UpdateDownloadCancelledException();
+        }
+        if (chunk.length > total - received ||
+            elapsed.elapsed > const Duration(minutes: 20)) {
+          throw const FormatException('安装包超过下载限制');
+        }
+        await file.writeFrom(chunk);
+        received += chunk.length;
+        onProgress?.call(received, total);
+      }
+    } finally {
+      await file.close();
+    }
+    if (received != total) {
+      throw HttpException('安装包下载未完成 ($received/$total)');
+    }
+    final digest = await _hashFileSha256(tempFile);
+    if ('sha256:$digest' != expectedDigest) {
+      throw const FormatException('安装包 SHA-256 校验失败');
+    }
+    if (await destFile.exists()) {
+      await destFile.delete();
+    }
+    return await tempFile.rename(destFile.path);
   }
 }
 
@@ -419,3 +555,8 @@ class UpdateDownloadCancelledException implements Exception {
   @override
   String toString() => '已取消下载';
 }
+
+/// 启动时更新检查使用的服务实例，测试中可覆盖为不发起网络请求的实现。
+final updateCheckServiceProvider = Provider<UpdateService>(
+  (_) => UpdateService(),
+);

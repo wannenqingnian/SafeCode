@@ -19,6 +19,7 @@ class UpdateDownloadState {
     this.asset,
     this.receivedBytes = 0,
     this.totalBytes = 0,
+    this.activeSourceLabel,
     this.downloadedFile,
     this.errorMessage,
   });
@@ -27,6 +28,7 @@ class UpdateDownloadState {
   final UpdateAsset? asset;
   final int receivedBytes;
   final int totalBytes;
+  final String? activeSourceLabel;
   final File? downloadedFile;
   final String? errorMessage;
 
@@ -43,6 +45,7 @@ class UpdateDownloadState {
     UpdateAsset? asset,
     int? receivedBytes,
     int? totalBytes,
+    String? activeSourceLabel,
     File? downloadedFile,
     bool clearDownloadedFile = false,
     String? errorMessage,
@@ -53,6 +56,7 @@ class UpdateDownloadState {
       asset: asset ?? this.asset,
       receivedBytes: receivedBytes ?? this.receivedBytes,
       totalBytes: totalBytes ?? this.totalBytes,
+      activeSourceLabel: activeSourceLabel ?? this.activeSourceLabel,
       downloadedFile:
           clearDownloadedFile ? null : (downloadedFile ?? this.downloadedFile),
       errorMessage: clearError ? null : (errorMessage ?? this.errorMessage),
@@ -93,6 +97,10 @@ class UpdateDownloadNotifier extends StateNotifier<UpdateDownloadState> {
     try {
       final file = await _service.downloadAsset(
         asset,
+        onSourceChanged: (label) {
+          if (!mounted || token != _activeToken) return;
+          state = state.copyWith(activeSourceLabel: label);
+        },
         onProgress: (received, total) {
           if (!mounted || token != _activeToken) return;
           final now = DateTime.now();

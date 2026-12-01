@@ -1,5 +1,7 @@
 import 'dart:io';
+import 'dart:typed_data';
 
+import 'package:cryptography/dart.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 import 'package:safecode/core/crypto/crypto_engine.dart';
@@ -348,6 +350,95 @@ void main() {
     expect(notifier.state.status, VaultAuthStatus.locked);
   });
 
+  test('UpdateService auto-fails over across mirrors on HTTP error and SHA-256 mismatch', () async {
+    final prevOverrides = HttpOverrides.current;
+    HttpOverrides.global = null;
+    addTearDown(() => HttpOverrides.global = prevOverrides);
+    final validBytes = Uint8List.fromList(List<int>.generate(4096, (i) => (i * 19 + 5) & 0xff));
+    final tamperedBytes = Uint8List.fromList(List<int>.from(validBytes)..[0] ^= 0xff);
+    final digestHex = (await const DartSha256().hash(validBytes))
+        .bytes
+        .map((b) => b.toRadixString(16).padLeft(2, '0'))
+        .join();
+
+    // 验证候选线路构建：过滤非 HTTPS 前缀并始终保留官方直连兜底
+    final candidates = UpdateService.buildCandidateDownloadSources(
+      'https://github.com/wannenqingnian/SafeCode/releases/download/v0.2.0/SafeCode-v0.2.0-android-arm64.apk',
+      mirrorPrefixesOverride: [
+        'http://insecure.example.com/',
+        'https://mirror1.example.com/',
+        'https://mirror2.example.com',
+      ],
+    );
+    expect(candidates.map((c) => c.uri.host).toList(), [
+      'mirror1.example.com',
+      'mirror2.example.com',
+      'github.com',
+    ]);
+
+    final requestedHosts = <String>[];
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => server.close(force: true));
+    server.listen((req) async {
+      final host = req.uri.queryParameters['origHost'] ?? '';
+      requestedHosts.add(host);
+      if (host == 'mirror1.example.com') {
+        req.response.statusCode = HttpStatus.badGateway;
+        await req.response.close();
+        return;
+      }
+      if (host == 'mirror2.example.com') {
+        req.response.statusCode = HttpStatus.ok;
+        req.response.contentLength = tamperedBytes.length;
+        req.response.add(tamperedBytes);
+        await req.response.close();
+        return;
+      }
+      req.response.statusCode = HttpStatus.ok;
+      req.response.contentLength = validBytes.length;
+      req.response.add(validBytes);
+      await req.response.close();
+    });
+
+    final tempRoot = await Directory.systemTemp.createTemp('safecode_mirror_test_');
+    addTearDown(() => tempRoot.delete(recursive: true));
+
+    final asset = UpdateAsset(
+      name: 'SafeCode-v0.2.0-android-arm64.apk',
+      downloadUrl:
+          'https://github.com/wannenqingnian/SafeCode/releases/download/v0.2.0/SafeCode-v0.2.0-android-arm64.apk',
+      sizeBytes: validBytes.length,
+      digest: 'sha256:$digestHex',
+    );
+
+    final sourceLabels = <String>[];
+    final client = _LocalUpdateClient(server.port);
+    addTearDown(client.dispose);
+    final service = UpdateService(httpClient: client);
+
+    final file = await service.downloadAsset(
+      asset,
+      targetDirOverride: tempRoot,
+      mirrorPrefixesOverride: const [
+        'https://mirror1.example.com/',
+        'https://mirror2.example.com/',
+      ],
+      onSourceChanged: sourceLabels.add,
+    );
+
+    expect(requestedHosts, [
+      'mirror1.example.com',
+      'mirror2.example.com',
+      'github.com',
+    ]);
+    expect(sourceLabels, [
+      '国内加速 (mirror1.example.com)',
+      '国内加速 (mirror2.example.com)',
+      'GitHub 官方直连',
+    ]);
+    expect(await file.readAsBytes(), equals(validBytes));
+  });
+
 }
 
 class _LocalUpdateClient implements HttpClient {
@@ -357,8 +448,9 @@ class _LocalUpdateClient implements HttpClient {
   final HttpClient _client = HttpClient();
 
   @override
-  Future<HttpClientRequest> getUrl(Uri url) =>
-      _client.getUrl(Uri.http('127.0.0.1:$port', url.path));
+  Future<HttpClientRequest> getUrl(Uri url) => _client.getUrl(
+        Uri.http('127.0.0.1:$port', url.path, {'origHost': url.host}),
+      );
 
   void dispose() => _client.close(force: true);
 

@@ -1,3 +1,4 @@
+import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -9,6 +10,7 @@ import 'package:safecode/core/vault/vault_database.dart';
 import 'package:safecode/core/vault/vault_models.dart';
 import 'package:safecode/core/vault/vault_repository.dart';
 import 'package:safecode/core/theme/liquid_glass.dart';
+import 'package:safecode/core/update/update_service.dart';
 import 'package:safecode/features/auth/setup_unlock_screen.dart';
 import 'package:safecode/features/autofill/autofill_picker_screen.dart';
 import 'package:safecode/features/generator/generator_screen.dart';
@@ -19,6 +21,20 @@ import 'package:safecode/features/settings/settings_screen.dart';
 import 'package:safecode/features/sync/sync_devices_screen.dart';
 import 'package:safecode/features/vault/item_detail_screen.dart';
 import 'package:safecode/features/vault/vault_list_screen.dart';
+
+class _OfflineUpdateService extends UpdateService {
+  @override
+  Future<UpdateCheckResult> checkForUpdate({
+    String current = UpdateService.currentVersion,
+  }) async =>
+      UpdateCheckResult(
+        currentVersion: current,
+        latestVersion: current,
+        hasUpdate: false,
+        releaseUrl: '',
+        releaseNotes: '',
+      );
+}
 
 class _InMemoryGeneratorPreferencesStore extends GeneratorPreferencesStore {
   GeneratorPreferences stored = const GeneratorPreferences();
@@ -200,8 +216,9 @@ void main() {
     messenger.setMockMethodCallHandler(channel, (call) async {
       switch (call.method) {
         case 'getPasskeyProviderStatus':
-          if (status == 'unknown')
+          if (status == 'unknown') {
             throw PlatformException(code: 'status_error');
+          }
           return status;
         case 'listDevicePasskeys':
           throw PlatformException(code: 'fixture_error');
@@ -312,6 +329,12 @@ void main() {
           overrides: [
             vaultSessionProvider.overrideWith(
               (_) => _TestVaultSessionNotifier(items),
+            ),
+            updateCheckServiceProvider.overrideWithValue(_OfflineUpdateService()),
+            autoSyncConnectivityProvider.overrideWith(
+              (_) => Stream<List<ConnectivityResult>>.value(
+                const [ConnectivityResult.wifi],
+              ),
             ),
           ],
           child: const MaterialApp(home: HomeShell()),

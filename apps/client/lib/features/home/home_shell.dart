@@ -69,7 +69,7 @@ class _HomeShellState extends ConsumerState<HomeShell>
     ref.read(_startupUpdateChecked.notifier).state = true;
     UpdateCheckResult result;
     try {
-      result = await UpdateService().checkForUpdate();
+      result = await ref.read(updateCheckServiceProvider).checkForUpdate();
     } catch (_) {
       return;
     }
@@ -980,7 +980,32 @@ class _HomeShellState extends ConsumerState<HomeShell>
                 extendBody: themeState.liquidGlass,
                 body: IndexedStack(index: _selectedIndex, children: pages),
                 bottomNavigationBar: themeState.liquidGlass
-                    ? LiquidGlassDock(child: navBar)
+                    ? LiquidGlassNavBar(
+                        selectedIndex: _selectedIndex,
+                        onDestinationSelected: _selectDestination,
+                        destinations: [
+                          LiquidGlassNavDestination(
+                            icon: Icons.lock_outline_rounded,
+                            selectedIcon: Icons.lock_rounded,
+                            label: s.navVault,
+                          ),
+                          LiquidGlassNavDestination(
+                            icon: Icons.password_outlined,
+                            selectedIcon: Icons.password_rounded,
+                            label: s.navGenerator,
+                          ),
+                          LiquidGlassNavDestination(
+                            icon: Icons.shield_outlined,
+                            selectedIcon: Icons.shield_rounded,
+                            label: s.navSecurity,
+                          ),
+                          LiquidGlassNavDestination(
+                            icon: Icons.settings_outlined,
+                            selectedIcon: Icons.settings_rounded,
+                            label: s.navSettings,
+                          ),
+                        ],
+                      )
                     : navBar,
               );
             },

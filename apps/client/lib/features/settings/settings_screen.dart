@@ -338,10 +338,11 @@ class SettingsScreen extends ConsumerWidget {
     return Scaffold(
       appBar: AppBar(title: const Text('设置')),
       body: ListView(
-        padding: const EdgeInsets.fromLTRB(16, 4, 16, 112),
+        padding: const EdgeInsets.fromLTRB(14, 6, 14, 108),
         children: [
           AppGroupedSection(
             collapsible: true,
+            leadingIcon: Icons.cloud_sync_rounded,
             title: '数据与同步',
             children: [
               ListTile(
@@ -432,6 +433,7 @@ class SettingsScreen extends ConsumerWidget {
           ),
           AppGroupedSection(
             collapsible: true,
+            leadingIcon: Icons.fingerprint_rounded,
             title: '认证',
             children: [
               ListTile(
@@ -493,6 +495,7 @@ class SettingsScreen extends ConsumerWidget {
           ),
           AppGroupedSection(
             collapsible: true,
+            leadingIcon: Icons.lock_clock_rounded,
             title: '锁定',
             children: [
               if (windows) ...[
@@ -563,6 +566,7 @@ class SettingsScreen extends ConsumerWidget {
           ),
           AppGroupedSection(
             collapsible: true,
+            leadingIcon: Icons.verified_user_rounded,
             title: '安全管理',
             children: [
               ListTile(
@@ -639,6 +643,7 @@ class SettingsScreen extends ConsumerWidget {
           ),
           AppGroupedSection(
             collapsible: true,
+            leadingIcon: Icons.auto_fix_high_rounded,
             title: '自动填充与偏好',
             children: [
               if (Platform.isAndroid)
@@ -727,6 +732,7 @@ class SettingsScreen extends ConsumerWidget {
           ),
           AppGroupedSection(
             collapsible: true,
+            leadingIcon: Icons.palette_rounded,
             title: '外观与语言',
             children: [
               SwitchListTile(
@@ -874,6 +880,7 @@ class SettingsScreen extends ConsumerWidget {
           ),
           AppGroupedSection(
             collapsible: true,
+            leadingIcon: Icons.info_outline_rounded,
             title: '关于与更新',
             children: [
               SwitchListTile(
@@ -1488,6 +1495,14 @@ class SettingsScreen extends ConsumerWidget {
                 LinearProgressIndicator(value: ratio),
                 const SizedBox(height: 8),
                 Text('$recMb$totMb', style: const TextStyle(fontSize: 12)),
+                if (dl.activeSourceLabel != null &&
+                    dl.activeSourceLabel!.isNotEmpty) ...[
+                  const SizedBox(height: 4),
+                  Text(
+                    '当前线路：${dl.activeSourceLabel}',
+                    style: Theme.of(ctx).textTheme.bodySmall,
+                  ),
+                ],
                 const SizedBox(height: 8),
                 Text(
                   '下载期间不会触发空闲锁屏；即使切出或锁定软件，也可继续或断点续传。',
