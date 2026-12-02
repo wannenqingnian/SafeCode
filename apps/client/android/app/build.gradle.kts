@@ -11,6 +11,7 @@ val releaseStore = providers.environmentVariable("SAFECODE_ANDROID_KEYSTORE")
 val releaseStorePassword = providers.environmentVariable("SAFECODE_ANDROID_STORE_PASSWORD")
 val releaseKeyAlias = providers.environmentVariable("SAFECODE_ANDROID_KEY_ALIAS")
 val releaseKeyPassword = providers.environmentVariable("SAFECODE_ANDROID_KEY_PASSWORD")
+val rustBetaJni = providers.environmentVariable("SAFECODE_RUST_BETA_JNI_DIR")
 val hasReleaseSigning = listOf(
     releaseStore, releaseStorePassword, releaseKeyAlias, releaseKeyPassword
 ).all { !it.orNull.isNullOrBlank() }
@@ -38,6 +39,15 @@ android {
         // flag during build.
         versionCode = flutter.versionCode
         versionName = flutter.versionName
+        manifestPlaceholders["safecodeAppName"] = "SafeCode"
+    }
+
+    if (rustBetaJni.isPresent) {
+        val betaJniDirectory = file(rustBetaJni.get())
+        check(betaJniDirectory.resolve("arm64-v8a/libsafecode_core.so").isFile) {
+            "SAFECODE_RUST_BETA_JNI_DIR must contain arm64-v8a/libsafecode_core.so."
+        }
+        sourceSets.getByName("main").jniLibs.setSrcDirs(listOf(betaJniDirectory))
     }
 
     signingConfigs {
@@ -52,6 +62,12 @@ android {
     }
 
     buildTypes {
+        debug {
+            if (rustBetaJni.isPresent) {
+                applicationIdSuffix = ".rustbeta"
+                manifestPlaceholders["safecodeAppName"] = "SafeCode Rust Beta"
+            }
+        }
         release {
             if (hasReleaseSigning) signingConfig = signingConfigs.getByName("release")
         }
@@ -60,6 +76,7 @@ android {
 
 val checkReleaseSigning = tasks.register("checkReleaseSigning") {
     doLast {
+        check(!rustBetaJni.isPresent) { "Rust beta libraries are for debug builds only." }
         check(hasReleaseSigning) {
             "Set SAFECODE_ANDROID_KEYSTORE, SAFECODE_ANDROID_STORE_PASSWORD, " +
                 "SAFECODE_ANDROID_KEY_ALIAS and SAFECODE_ANDROID_KEY_PASSWORD to build a release."

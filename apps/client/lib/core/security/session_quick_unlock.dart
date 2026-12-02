@@ -1,6 +1,5 @@
 import 'dart:convert';
 
-import 'package:cryptography/cryptography.dart' as cryptography;
 import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
@@ -135,8 +134,9 @@ class QuickUnlockStore {
         password.runes.length >= 8) {
       final seed = _crypto.generateRandomBytes(32);
       final prefix = String.fromCharCodes(password.runes.take(4));
-      final wrappingKey = await _prefixKey(prefix, seed);
+      Uint8List? wrappingKey;
       try {
+        wrappingKey = await _prefixKey(prefix, seed);
         final box = await _crypto.wrapKey(
           targetKey: userKey,
           wrappingKey: wrappingKey,
@@ -148,7 +148,7 @@ class QuickUnlockStore {
         });
       } finally {
         _crypto.zeroize(seed);
-        _crypto.zeroize(wrappingKey);
+        if (wrappingKey != null) _crypto.zeroize(wrappingKey);
       }
     }
     await _write(record);
@@ -162,9 +162,10 @@ class QuickUnlockStore {
       return null;
     }
     final seed = base64Decode(record['seed'] as String);
-    final wrappingKey = await _prefixKey(prefix, seed);
+    Uint8List? wrappingKey;
     Uint8List? key;
     try {
+      wrappingKey = await _prefixKey(prefix, seed);
       try {
         key = await _crypto.unwrapKey(
           wrappedKey: EncryptedBox.fromEncodedString(
@@ -191,7 +192,7 @@ class QuickUnlockStore {
       rethrow;
     } finally {
       _crypto.zeroize(seed);
-      _crypto.zeroize(wrappingKey);
+      if (wrappingKey != null) _crypto.zeroize(wrappingKey);
     }
   }
 
@@ -200,11 +201,7 @@ class QuickUnlockStore {
   Future<Uint8List> _prefixKey(String prefix, Uint8List seed) async {
     final input = utf8.encode(prefix);
     try {
-      final mac = await cryptography.Hmac.sha256().calculateMac(
-        input,
-        secretKey: cryptography.SecretKey(seed),
-      );
-      return Uint8List.fromList(mac.bytes);
+      return await _crypto.hmacSha256(seed, input);
     } finally {
       _crypto.zeroize(input);
     }

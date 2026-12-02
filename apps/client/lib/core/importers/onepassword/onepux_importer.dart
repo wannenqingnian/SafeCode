@@ -5,6 +5,7 @@ import 'package:archive/archive.dart';
 import 'package:path/path.dart' as p;
 import 'package:uuid/uuid.dart';
 
+import '../../crypto/rust_argon2_ffi.dart';
 import '../../vault/vault_models.dart';
 import '../../vault/vault_repository.dart';
 
@@ -43,10 +44,7 @@ class OnePuxParsedItem {
 }
 
 class OnePuxParsedArchive {
-  const OnePuxParsedArchive({
-    required this.vaultNames,
-    required this.items,
-  });
+  const OnePuxParsedArchive({required this.vaultNames, required this.items});
 
   final List<String> vaultNames;
   final List<OnePuxParsedItem> items;
@@ -75,11 +73,18 @@ class OnePuxImporter {
 
   final VaultRepository _repo;
   static const _uuid = Uuid();
+  static final _rust = const bool.fromEnvironment('SAFECODE_RUST_BETA')
+      ? RustVaultCrypto.open()
+      : null;
 
   static const int maxArchiveBytes = 128 * 1024 * 1024;
   static const int maxAttachmentBytes = 25 * 1024 * 1024;
 
   static OnePuxParsedArchive parseBytes(Uint8List zipBytes) {
+    final rust = _rust;
+    if (rust != null) {
+      return _parseRustArchive(rust.parseOnePuxArchive(zipBytes));
+    }
     if (zipBytes.length > maxArchiveBytes) {
       throw const FormatException('.1pux 文件超过 128 MB 大小限制');
     }
@@ -156,6 +161,109 @@ class OnePuxImporter {
     return OnePuxParsedArchive(vaultNames: vaultNames, items: items);
   }
 
+  static OnePuxParsedArchive _parseRustArchive(Map<String, dynamic> data) {
+    final vaultNames = (data['vaultNames'] as List<dynamic>? ?? const [])
+        .whereType<String>()
+        .toList();
+    final items = <OnePuxParsedItem>[];
+    for (final raw
+        in (data['items'] as List<dynamic>? ?? const [])
+            .whereType<Map<String, dynamic>>()) {
+      final payloadData =
+          raw['payload'] as Map<String, dynamic>? ?? const <String, dynamic>{};
+      final rawSourceUuid = (raw['sourceUuid'] as String? ?? '').trim();
+      final sourceUuid = rawSourceUuid.isEmpty ? _uuid.v4() : rawSourceUuid;
+      final createdAt =
+          _rustDate(raw['createdAtSeconds']) ?? DateTime.now().toUtc();
+      final updatedAt = _rustDate(raw['updatedAtSeconds']) ?? createdAt;
+      final importSourceId = (payloadData['importSourceId'] as String? ?? '')
+          .trim();
+      final customFields = <CustomField>[];
+      for (final field
+          in (payloadData['customFields'] as List<dynamic>? ?? const [])
+              .whereType<Map<String, dynamic>>()) {
+        customFields.add(
+          CustomField(
+            id: _uuid.v4(),
+            label: field['label'] as String? ?? '',
+            value: field['value'] as String? ?? '',
+            isProtected: field['isProtected'] as bool? ?? false,
+            fieldType: field['fieldType'] as String? ?? 'text',
+          ),
+        );
+      }
+      final history = <PasswordHistoryEntry>[];
+      for (final entry
+          in (payloadData['passwordHistory'] as List<dynamic>? ?? const [])
+              .whereType<Map<String, dynamic>>()) {
+        history.add(
+          PasswordHistoryEntry(
+            password: entry['password'] as String? ?? '',
+            changedAt: _rustDate(entry['changedAtSeconds']) ?? updatedAt,
+          ),
+        );
+      }
+      final attachments = <OnePuxAttachment>[];
+      for (final attachment
+          in (raw['attachments'] as List<dynamic>? ?? const [])
+              .whereType<Map<String, dynamic>>()) {
+        final encoded = attachment['bytes'] as String? ?? '';
+        if (encoded.isEmpty) continue;
+        attachments.add(
+          OnePuxAttachment(
+            fileName: attachment['fileName'] as String? ?? 'attachment.bin',
+            mimeType:
+                attachment['mimeType'] as String? ?? 'application/octet-stream',
+            bytes: Uint8List.fromList(base64Decode(encoded)),
+          ),
+        );
+      }
+      items.add(
+        OnePuxParsedItem(
+          sourceUuid: sourceUuid,
+          vaultName: raw['vaultName'] as String? ?? '1Password',
+          itemType: VaultItemType.fromCode(
+            (raw['itemType'] as num? ?? 0).toInt(),
+          ),
+          isFavorite: raw['isFavorite'] as bool? ?? false,
+          createdAt: createdAt,
+          updatedAt: updatedAt,
+          attachments: attachments,
+          payload: VaultItemPayload(
+            title: payloadData['title'] as String? ?? '1Password 条目',
+            username: payloadData['username'] as String? ?? '',
+            password: payloadData['password'] as String? ?? '',
+            urls: (payloadData['urls'] as List<dynamic>? ?? const [])
+                .whereType<String>()
+                .toList(),
+            email: payloadData['email'] as String? ?? '',
+            phone: payloadData['phone'] as String? ?? '',
+            notes: payloadData['notes'] as String? ?? '',
+            totpUri: payloadData['totpUri'] as String? ?? '',
+            tags: (payloadData['tags'] as List<dynamic>? ?? const [])
+                .whereType<String>()
+                .toList(),
+            customFields: customFields,
+            passwordHistory: history,
+            extraFields:
+                (payloadData['extraFields'] as Map<String, dynamic>? ??
+                        const <String, dynamic>{})
+                    .map((key, value) => MapEntry(key, value as String? ?? '')),
+            importSourceId: importSourceId.isEmpty
+                ? '1pux:$sourceUuid'
+                : importSourceId,
+          ),
+        ),
+      );
+    }
+    return OnePuxParsedArchive(vaultNames: vaultNames, items: items);
+  }
+
+  static DateTime? _rustDate(Object? raw) {
+    if (raw is! num || raw <= 0) return null;
+    return DateTime.fromMillisecondsSinceEpoch(raw.toInt() * 1000, isUtc: true);
+  }
+
   static OnePuxParsedItem? _parseItem(
     Map<String, dynamic> raw, {
     required String vaultName,
@@ -218,14 +326,17 @@ class OnePuxImporter {
       } else if (fieldType == 'E' && email.isEmpty) {
         email = value;
       } else {
-        final label = (f['name'] as String? ?? f['id'] as String? ?? '字段').trim();
-        customFields.add(CustomField(
-          id: _uuid.v4(),
-          label: label.isNotEmpty ? label : '字段',
-          value: value,
-          isProtected: fieldType == 'P',
-          fieldType: fieldType == 'P' ? 'password' : 'text',
-        ));
+        final label = (f['name'] as String? ?? f['id'] as String? ?? '字段')
+            .trim();
+        customFields.add(
+          CustomField(
+            id: _uuid.v4(),
+            label: label.isNotEmpty ? label : '字段',
+            value: value,
+            isProtected: fieldType == 'P',
+            fieldType: fieldType == 'P' ? 'password' : 'text',
+          ),
+        );
       }
     }
 
@@ -237,12 +348,14 @@ class OnePuxImporter {
       final val = (h['value'] as String? ?? '');
       if (val.isEmpty) continue;
       final t = (h['time'] as num?)?.toInt();
-      history.add(PasswordHistoryEntry(
-        password: val,
-        changedAt: t != null && t > 0
-            ? DateTime.fromMillisecondsSinceEpoch(t * 1000, isUtc: true)
-            : updatedAt,
-      ));
+      history.add(
+        PasswordHistoryEntry(
+          password: val,
+          changedAt: t != null && t > 0
+              ? DateTime.fromMillisecondsSinceEpoch(t * 1000, isUtc: true)
+              : updatedAt,
+        ),
+      );
     }
 
     // 3. documentAttributes (Document items)
@@ -263,12 +376,16 @@ class OnePuxImporter {
         final fId = (field['id'] as String? ?? '').toLowerCase();
         final valObj = field['value'] as Map<String, dynamic>? ?? const {};
 
-        if (valObj['totp'] is String && (valObj['totp'] as String).trim().isNotEmpty) {
+        if (valObj['totp'] is String &&
+            (valObj['totp'] as String).trim().isNotEmpty) {
           totpUri = (valObj['totp'] as String).trim();
           continue;
         }
         if (valObj['file'] is Map<String, dynamic>) {
-          final att = _resolveAttachment(valObj['file'] as Map<String, dynamic>, fileMap);
+          final att = _resolveAttachment(
+            valObj['file'] as Map<String, dynamic>,
+            fileMap,
+          );
           if (att != null) attachments.add(att);
           continue;
         }
@@ -284,25 +401,30 @@ class OnePuxImporter {
             extraFields['cardNumber'] = strVal;
           } else if (fId == 'expiry' || valObj.containsKey('monthYear')) {
             extraFields['expiry'] = _formatMonthYear(strVal);
-          } else if (fId == 'cvv' || lowerTitle.contains('verification') || lowerTitle.contains('cvv')) {
+          } else if (fId == 'cvv' ||
+              lowerTitle.contains('verification') ||
+              lowerTitle.contains('cvv')) {
             extraFields['cvv'] = strVal;
           } else if (fId == 'pin') {
             extraFields['pin'] = strVal;
           } else if (fId == 'bank' || lowerTitle.contains('bank')) {
             extraFields['bankName'] = strVal;
           } else {
-            customFields.add(CustomField(
-              id: _uuid.v4(),
-              label: fTitle.isNotEmpty ? fTitle : fId,
-              value: strVal,
-              isProtected: valObj.containsKey('concealed'),
-            ));
+            customFields.add(
+              CustomField(
+                id: _uuid.v4(),
+                label: fTitle.isNotEmpty ? fTitle : fId,
+                value: strVal,
+                isProtected: valObj.containsKey('concealed'),
+              ),
+            );
           }
         } else if (categoryUuid == '004') {
           if (fId == 'firstname' || fId == 'lastname' || lowerTitle == 'name') {
-            extraFields['fullName'] = [extraFields['fullName'], strVal]
-                .where((s) => s != null && s.isNotEmpty)
-                .join(' ');
+            extraFields['fullName'] = [
+              extraFields['fullName'],
+              strVal,
+            ].where((s) => s != null && s.isNotEmpty).join(' ');
           } else if (fId == 'email' || valObj.containsKey('email')) {
             email = email.isEmpty ? strVal : email;
           } else if (fId == 'defphone' || valObj.containsKey('phone')) {
@@ -312,25 +434,33 @@ class OnePuxImporter {
           } else if (fId == 'birthdate') {
             extraFields['birthDate'] = strVal;
           } else {
-            customFields.add(CustomField(
-              id: _uuid.v4(),
-              label: fTitle.isNotEmpty ? fTitle : fId,
-              value: strVal,
-              isProtected: valObj.containsKey('concealed'),
-            ));
+            customFields.add(
+              CustomField(
+                id: _uuid.v4(),
+                label: fTitle.isNotEmpty ? fTitle : fId,
+                value: strVal,
+                isProtected: valObj.containsKey('concealed'),
+              ),
+            );
           }
         } else {
           final isProtected = valObj.containsKey('concealed');
-          if (isProtected && password.isEmpty && lowerTitle.contains('password')) {
+          if (isProtected &&
+              password.isEmpty &&
+              lowerTitle.contains('password')) {
             password = strVal;
           } else {
-            customFields.add(CustomField(
-              id: _uuid.v4(),
-              label: fTitle.isNotEmpty ? fTitle : (fId.isNotEmpty ? fId : '自定义字段'),
-              value: strVal,
-              isProtected: isProtected,
-              fieldType: isProtected ? 'password' : 'text',
-            ));
+            customFields.add(
+              CustomField(
+                id: _uuid.v4(),
+                label: fTitle.isNotEmpty
+                    ? fTitle
+                    : (fId.isNotEmpty ? fId : '自定义字段'),
+                value: strVal,
+                isProtected: isProtected,
+                fieldType: isProtected ? 'password' : 'text',
+              ),
+            );
           }
         }
       }
@@ -369,9 +499,10 @@ class OnePuxImporter {
       '002' => VaultItemType.bankCard,
       '003' => VaultItemType.secureNote,
       '004' => VaultItemType.identity,
-      '006' => hasAttachments
-          ? VaultItemType.encryptedAttachment
-          : VaultItemType.secureNote,
+      '006' =>
+        hasAttachments
+            ? VaultItemType.encryptedAttachment
+            : VaultItemType.secureNote,
       '100' => VaultItemType.softwareLicense,
       '102' => VaultItemType.databaseCredential,
       '109' => VaultItemType.wifi,
@@ -386,7 +517,9 @@ class OnePuxImporter {
     Map<String, Uint8List> fileMap,
   ) {
     final docId = (meta['documentId'] as String? ?? '').trim();
-    final fileName = p.basename((meta['fileName'] as String? ?? 'attachment.bin').trim());
+    final fileName = p.basename(
+      (meta['fileName'] as String? ?? 'attachment.bin').trim(),
+    );
     if (docId.isEmpty) return null;
     final bytes = fileMap['${docId}__$fileName'] ?? fileMap[docId];
     if (bytes == null || bytes.isEmpty) return null;
@@ -411,17 +544,20 @@ class OnePuxImporter {
       if (v is String && v.trim().isNotEmpty) return v.trim();
     }
     if (valObj['email'] is Map<String, dynamic>) {
-      return ((valObj['email'] as Map<String, dynamic>)['email_address'] as String? ?? '').trim();
+      return ((valObj['email'] as Map<String, dynamic>)['email_address']
+                  as String? ??
+              '')
+          .trim();
     }
     if (valObj['monthYear'] is num) {
       return '${valObj['monthYear']}';
     }
     if (valObj['date'] is num) {
       final sec = (valObj['date'] as num).toInt();
-      return DateTime.fromMillisecondsSinceEpoch(sec * 1000, isUtc: true)
-          .toIso8601String()
-          .split('T')
-          .first;
+      return DateTime.fromMillisecondsSinceEpoch(
+        sec * 1000,
+        isUtc: true,
+      ).toIso8601String().split('T').first;
     }
     if (valObj['address'] is Map<String, dynamic>) {
       final a = valObj['address'] as Map<String, dynamic>;
@@ -485,10 +621,17 @@ class OnePuxImporter {
         .map((i) => i.payload.importSourceId!)
         .toSet();
 
-    final grouped = <String, List<({
-      VaultItem item,
-      List<({String fileName, String mimeType, Uint8List bytes})> rawAttachments,
-    })>>{};
+    final grouped =
+        <
+          String,
+          List<
+            ({
+              VaultItem item,
+              List<({String fileName, String mimeType, Uint8List bytes})>
+              rawAttachments,
+            })
+          >
+        >{};
 
     var skipped = 0;
     var attachmentsCount = 0;
@@ -504,7 +647,9 @@ class OnePuxImporter {
           ? (vaultIdByName[parsed.vaultName.toLowerCase()] ?? fallbackVaultId)
           : fallbackVaultId;
       final rawAtts = parsed.attachments
-          .map((a) => (fileName: a.fileName, mimeType: a.mimeType, bytes: a.bytes))
+          .map(
+            (a) => (fileName: a.fileName, mimeType: a.mimeType, bytes: a.bytes),
+          )
           .toList();
       attachmentsCount += rawAtts.length;
 
@@ -517,9 +662,10 @@ class OnePuxImporter {
         createdAt: parsed.createdAt,
         updatedAt: parsed.updatedAt,
       );
-      grouped.putIfAbsent(targetVaultId, () => []).add(
-            (item: item, rawAttachments: rawAtts),
-          );
+      grouped.putIfAbsent(targetVaultId, () => []).add((
+        item: item,
+        rawAttachments: rawAtts,
+      ));
     }
 
     var imported = 0;

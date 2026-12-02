@@ -1,5 +1,7 @@
 import 'dart:math';
 
+import 'rust_argon2_ffi.dart';
+
 enum PasswordStrengthLevel { veryWeak, weak, fair, strong, veryStrong }
 
 class PasswordStrengthResult {
@@ -53,12 +55,18 @@ class PasswordGeneratorOptions {
   }
 }
 
-/// 密码学安全随机密码生成器（使用 Random.secure() CSPRNG + 无偏采样）
+/// 密码学安全随机密码生成器。
 class PasswordGenerator {
   PasswordGenerator({Random? secureRandom})
-      : _random = secureRandom ?? Random.secure();
+      : _randomOverride = secureRandom;
 
-  final Random _random;
+  final Random? _randomOverride;
+  late final Random _random = _randomOverride ?? Random.secure();
+  late final _rust = _randomOverride == null &&
+          const bool.fromEnvironment('SAFECODE_RUST_BETA') &&
+          RustArgon2Ffi.isAvailable
+      ? RustVaultCrypto.open()
+      : null;
 
   static const _upper = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
   static const _lower = 'abcdefghijklmnopqrstuvwxyz';
@@ -108,6 +116,9 @@ class PasswordGenerator {
       pools.add(filter(_digits));
     }
 
+    final rust = _rust;
+    if (rust != null) return rust.generateSecret([len, pools], 0);
+
     final combined = pools.join();
     final chars = <String>[];
 
@@ -139,6 +150,16 @@ class PasswordGenerator {
     bool includeNumber = true,
   }) {
     final count = wordCount.clamp(3, 12);
+    final rust = _rust;
+    if (rust != null) {
+      return rust.generateSecret({
+        'count': count,
+        'wordlist': _wordlist,
+        'separator': separator,
+        'capitalize': capitalize,
+        'include_number': includeNumber,
+      }, 1);
+    }
     final words = <String>[];
     for (var i = 0; i < count; i++) {
       var word = _wordlist[_nextSecureInt(_wordlist.length)];
@@ -156,6 +177,8 @@ class PasswordGenerator {
 
   String generatePin({int length = 6}) {
     final len = length.clamp(4, 16);
+    final rust = _rust;
+    if (rust != null) return rust.generateSecret([len, [_digits]], 0);
     final sb = StringBuffer();
     for (var i = 0; i < len; i++) {
       sb.write(_nextSecureInt(10));
@@ -163,13 +186,35 @@ class PasswordGenerator {
     return sb.toString();
   }
 
+  static const _feedback = [
+    '请输入密码',
+    '建议长度不少于 12 位',
+    '建议混合大小写字母',
+    '建议加入数字',
+    '建议加入特殊字符或增加长度',
+    '避免连续重复字符',
+  ];
+
   PasswordStrengthResult evaluateStrength(String password) {
+    final rust = _rust;
+    if (rust != null) {
+      final value = rust.evaluatePasswordStrength(password);
+      return PasswordStrengthResult(
+        score: value.score,
+        entropyBits: value.entropyBits,
+        level: _levelForScore(value.score),
+        feedback: [
+          for (var i = 0; i < _feedback.length; i++)
+            if ((value.feedback & (1 << i)) != 0) _feedback[i],
+        ],
+      );
+    }
     if (password.isEmpty) {
-      return const PasswordStrengthResult(
+      return PasswordStrengthResult(
         score: 0,
         entropyBits: 0,
         level: PasswordStrengthLevel.veryWeak,
-        feedback: ['请输入密码'],
+        feedback: [_feedback[0]],
       );
     }
 
@@ -194,43 +239,38 @@ class PasswordGenerator {
     final feedback = <String>[];
     if (password.length < 12) {
       adjustedEntropy *= 0.75;
-      feedback.add('建议长度不少于 12 位');
+      feedback.add(_feedback[1]);
     }
     if (!hasUpper || !hasLower) {
-      feedback.add('建议混合大小写字母');
+      feedback.add(_feedback[2]);
     }
     if (!hasDigit) {
-      feedback.add('建议加入数字');
+      feedback.add(_feedback[3]);
     }
     if (!hasSymbol && password.length < 16) {
-      feedback.add('建议加入特殊字符或增加长度');
+      feedback.add(_feedback[4]);
     }
     if (RegExp(r'(.)\1{2,}').hasMatch(password)) {
       adjustedEntropy *= 0.8;
-      feedback.add('避免连续重复字符');
+      feedback.add(_feedback[5]);
     }
 
     final score = ((adjustedEntropy / 100.0) * 100).round().clamp(0, 100);
-    final PasswordStrengthLevel level;
-    if (score < 25) {
-      level = PasswordStrengthLevel.veryWeak;
-    } else if (score < 45) {
-      level = PasswordStrengthLevel.weak;
-    } else if (score < 65) {
-      level = PasswordStrengthLevel.fair;
-    } else if (score < 85) {
-      level = PasswordStrengthLevel.strong;
-    } else {
-      level = PasswordStrengthLevel.veryStrong;
-    }
-
     return PasswordStrengthResult(
       score: score,
       entropyBits: double.parse(adjustedEntropy.toStringAsFixed(1)),
-      level: level,
+      level: _levelForScore(score),
       feedback: feedback,
     );
   }
+
+  static PasswordStrengthLevel _levelForScore(int score) => switch (score) {
+    < 25 => PasswordStrengthLevel.veryWeak,
+    < 45 => PasswordStrengthLevel.weak,
+    < 65 => PasswordStrengthLevel.fair,
+    < 85 => PasswordStrengthLevel.strong,
+    _ => PasswordStrengthLevel.veryStrong,
+  };
 
   /// 拒绝采样，消除取模偏差
   int _nextSecureInt(int max) {

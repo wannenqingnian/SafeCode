@@ -45,7 +45,7 @@ SafeCode 用于在本地加密保管个人敏感数字资产（网站/应用账�
 
 #### 1. 核心加密与本地安全存储
 - **零知识密钥体系**：`Argon2id` 主密码派生 + `HKDF-SHA256` 分级派生 + `XChaCha20-Poly1305` / `AES-256-GCM` 认证加密，支持 AAD 上下文绑定防密文替换。
-- **原生 Rust 加速**：`crates/safecode-core` 提供 `Argon2id` C-ABI（通过 `dart:ffi` 调用，内置 Android arm64 `.so` 与 Windows `.dll`，无原生库时自动回退纯 Dart）。
+- **原生 Rust 核心**：`crates/safecode-core` 已承载主密钥派生、认证加密、v4 SQLite 保险库、备份、导入、同步冲突、TOTP、密码生成、安全审计、KDBX、SafeInCloud、1Password 与 WebAuthn 协议逻辑，通过 `dart:ffi` 调用；Android arm64 `.so`、Windows `.dll` 和 `safecode-wasm` 共用同一核心，无原生库时保留兼容回退。
 - **恢复与密钥管理**：支持 256-bit 恢复码（Recovery Key）生成、恢复解锁及**应用内重新生成轮换（旧密钥立即作废）**；初始化时生成 X25519 / Ed25519 身份密钥对；加密引擎已预留 2SKD（Secret Key）接口。
 - **本地加密数据库**：SQLite 元数据最小化存储（条目类型、文件夹、标签、收藏、密码历史等全部密文落库）。
 
@@ -99,7 +99,6 @@ Android 正式包需要发布密钥。将 `SAFECODE_ANDROID_KEYSTORE_BASE64`、`
   - **家庭/团队共享保险库**：共享库独立 `sharedVaultKey` 成员公钥封装分发、只读/可编辑权限控制与成员移除密钥轮换。
   - **单条限时零知识分享链接（Send）**：随机对称密钥仅存于 URL `#fragment`（服务端零知识），支持过期时间、最大查看次数、访问口令与随时撤销。
   - **可信联系人应急访问（Emergency Access）**：邀请应急联系人 → 申请访问 → 等待期（如 24 小时 / 7 天）→ 原主人一键拒绝或超时自动下发公钥封装恢复包。
-- **全量 Rust 核心下沉与 WASM 编译**：目前 `crates/safecode-core` 仅包含 `Argon2id` FFI；加解密流水线、SQLite 保险库引擎、SafeInCloud 解析器及 `safecode-wasm` 尚未从 Dart 迁入 Rust。
 - **其他平台实机验证与签名发布**：iOS / macOS 原生桥接代码已就位，需 macOS + Xcode 环境实机编译签名；Windows / Linux / 浏览器扩展新功能仍需完整真机联调。
 - **服务端生产化与安全审计**：
   - 服务端生产化（Rust Axum + PostgreSQL、Token 鉴权中间件、TOTP 2FA、附件分块存储与限速）尚未落地，当前为 Node.js JSON 原型。
@@ -116,7 +115,8 @@ Android 正式包需要发布密钥。将 `SAFECODE_ANDROID_KEYSTORE_BASE64`、`
 │   ├── server/              # 零知识同步服务端原型（Node.js + Docker）
 │   └── browser-extension/   # 浏览器扩展原型（Manifest V3）
 ├── crates/
-│   └── safecode-core/       # Rust 原生加密核心（Argon2id FFI）
+│   ├── safecode-core/       # Rust 加密、SQLite、导入、同步与安全核心
+│   └── safecode-wasm/       # 浏览器与 Web 共用的 WASM 接口
 └── docs/                    # 架构设计、安全模型与跨平台规划文档
 ```
 

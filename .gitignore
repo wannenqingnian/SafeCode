@@ -23,6 +23,7 @@ build/
 
 # Rust (future cross-platform core)
 target/
+/apps/browser-extension/wasm/
 **/*.rs.bk
 
 # Environment & Secrets

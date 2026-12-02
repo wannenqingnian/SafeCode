@@ -30,7 +30,7 @@ class IdentityKeyPair {
 }
 
 /// 核心密码学引擎抽象接口。
-/// 当前由 [DartCryptoEngine] 实现；以后引入 Rust / libsodium 后只需新增实现类，业务层不变。
+/// [DartCryptoEngine] 在 Rust 测试版中调用原生核心。
 abstract class CryptoEngine {
   Uint8List generateRandomBytes(int length);
 
@@ -45,6 +45,10 @@ abstract class CryptoEngine {
   });
 
   Future<Uint8List> deriveRecoveryEncryptionKey(Uint8List recoveryKeyBytes);
+
+  Future<Uint8List> deriveAutoBackupKey(Uint8List key, {bool legacy = false});
+
+  Future<Uint8List> deriveLegacyCloudSyncKey(Uint8List userKey);
 
   Future<EncryptedBox> encrypt({
     required Uint8List plaintext,
@@ -86,6 +90,8 @@ abstract class CryptoEngine {
 
   Future<Uint8List> sha256(Uint8List data);
 
+  Future<Uint8List> hmacSha256(Uint8List key, Uint8List message);
+
   String formatRecoveryKey(Uint8List raw32Bytes);
   Uint8List parseRecoveryKey(String formatted);
 
@@ -93,10 +99,21 @@ abstract class CryptoEngine {
 }
 
 class DartCryptoEngine implements CryptoEngine {
-  DartCryptoEngine({Random? secureRandom})
-      : _random = secureRandom ?? Random.secure();
+  DartCryptoEngine({Random? secureRandom, this._rustVault})
+    : _randomOverride = secureRandom;
 
-  final Random _random;
+  factory DartCryptoEngine.appDefault() => DartCryptoEngine(
+    rustVault: const bool.fromEnvironment('SAFECODE_RUST_BETA')
+        ? RustVaultCrypto.open()
+        : null,
+  );
+
+  final RustVaultCrypto? _rustVault;
+
+  RustVaultCrypto? get nativeCore => _rustVault;
+
+  final Random? _randomOverride;
+  late final Random _random = _randomOverride ?? Random.secure();
 
   static const secretKeyLength = 16;
   static const _skInfo = 'safecode-v2-sk';
@@ -115,6 +132,10 @@ class DartCryptoEngine implements CryptoEngine {
 
   @override
   Uint8List generateRandomBytes(int length) {
+    RangeError.checkNotNegative(length, 'length');
+    if (_randomOverride == null && _rustVault != null && length != 0) {
+      return _rustVault.randomBytes(length);
+    }
     final out = Uint8List(length);
     for (var i = 0; i < length; i++) {
       out[i] = _random.nextInt(256);
@@ -131,10 +152,13 @@ class DartCryptoEngine implements CryptoEngine {
     bool enforceMinParams = true,
   }) async {
     if (params.memoryKiB > 256 * 1024 ||
-        params.iterations < 1 || params.iterations > 10 ||
-        params.parallelism < 1 || params.parallelism > 8 ||
+        params.iterations < 1 ||
+        params.iterations > 10 ||
+        params.parallelism < 1 ||
+        params.parallelism > 8 ||
         params.memoryKiB < 8 * params.parallelism ||
-        params.salt.length < 8 || params.salt.length > 64) {
+        params.salt.length < 8 ||
+        params.salt.length > 64) {
       throw const FormatException('Argon2id 参数超出支持范围');
     }
     if (enforceMinParams &&
@@ -159,6 +183,57 @@ class DartCryptoEngine implements CryptoEngine {
     Uint8List? combined;
     Uint8List? kMaster;
     try {
+      if (_rustVault != null) {
+        final nativePassword = Uint8List.fromList(passwordBytes);
+        final nativeSalt = Uint8List.fromList(params.salt);
+        final nativeSecret = secretKey == null
+            ? Uint8List(0)
+            : Uint8List.fromList(secretKey);
+        final nativeAccount = Uint8List.fromList(utf8.encode(accountId));
+        final native = await Isolate.run(() {
+          try {
+            return RustMasterKeyFfi.tryDerive(
+              password: nativePassword,
+              salt: nativeSalt,
+              secretKey: nativeSecret,
+              accountId: nativeAccount,
+              memoryKiB: params.memoryKiB,
+              iterations: params.iterations,
+              parallelism: params.parallelism,
+              enforceMinimum: enforceMinParams,
+            );
+          } finally {
+            nativePassword.fillRange(0, nativePassword.length, 0);
+            nativeSalt.fillRange(0, nativeSalt.length, 0);
+            nativeSecret.fillRange(0, nativeSecret.length, 0);
+            nativeAccount.fillRange(0, nativeAccount.length, 0);
+          }
+        });
+        if (native != null) {
+          if (native.status == 2) {
+            throw const SafeCodeCryptoException(
+              CryptoErrorCode.weakKdfParams,
+              'Argon2id 参数低于安全下限',
+            );
+          }
+          if (native.status != 0 || native.keys == null) {
+            throw const SafeCodeCryptoException(
+              CryptoErrorCode.invalidFormat,
+              'Rust 主密钥派生参数无效',
+            );
+          }
+          final keys = native.keys!;
+          try {
+            return MasterKeyMaterial(
+              authKey: Uint8List.fromList(keys.sublist(0, 32)),
+              masterEncryptionKey: Uint8List.fromList(keys.sublist(32, 64)),
+            );
+          } finally {
+            zeroize(keys);
+          }
+        }
+      }
+
       // Argon2id 在后台 Isolate 中执行，避免阻塞 UI 线程
       kPw = await _argon2idInBackground(passwordBytes, params);
       kSk = secretKey == null
@@ -230,6 +305,14 @@ class DartCryptoEngine implements CryptoEngine {
     List<int> salt = const [],
     required String info,
   }) async {
+    final rust = _rustVault;
+    if (rust != null) {
+      return rust.hkdf(
+        ikm,
+        Uint8List.fromList(salt),
+        Uint8List.fromList(utf8.encode(info)),
+      );
+    }
     final derived = await _hkdf.deriveKey(
       secretKey: crypto.SecretKey(ikm),
       nonce: salt,
@@ -237,6 +320,34 @@ class DartCryptoEngine implements CryptoEngine {
     );
     return Uint8List.fromList(await derived.extractBytes());
   }
+
+  @override
+  Future<Uint8List> deriveAutoBackupKey(Uint8List key, {bool legacy = false}) =>
+      _hkdfBytes(
+        key,
+        salt: utf8.encode('safecode:autobackup-salt:v1'),
+        info: legacy
+            ? 'safecode:autobackup-key:v1'
+            : 'safecode:autobackup-key:v2',
+      );
+
+  @override
+  Future<Uint8List> hmacSha256(Uint8List key, Uint8List message) async {
+    final rust = _rustVault;
+    if (rust != null) return rust.hmacSha256(key, message);
+    final mac = await crypto.Hmac.sha256().calculateMac(
+      message,
+      secretKey: crypto.SecretKey(key),
+    );
+    return Uint8List.fromList(mac.bytes);
+  }
+
+  @override
+  Future<Uint8List> deriveLegacyCloudSyncKey(Uint8List userKey) => _hkdfBytes(
+    userKey,
+    salt: utf8.encode('safecode:cloud-sync-salt:v1'),
+    info: 'safecode:cloud-sync-key:v1',
+  );
 
   @override
   Future<Uint8List> deriveRecoveryEncryptionKey(
@@ -259,10 +370,26 @@ class DartCryptoEngine implements CryptoEngine {
     AeadAlgorithm algorithm = AeadAlgorithm.xchacha20Poly1305,
   }) async {
     _assertKeyLength(key);
-    final cipher = _cipherFor(algorithm);
     final nonceLength = algorithm == AeadAlgorithm.xchacha20Poly1305 ? 24 : 12;
     final nonce = generateRandomBytes(nonceLength);
+    final rust = _rustVault;
+    if (rust != null) {
+      final result = rust.aead(
+        algorithm: algorithm,
+        key: key,
+        nonce: nonce,
+        aad: aad ?? Uint8List(0),
+        data: plaintext,
+      );
+      return EncryptedBox(
+        algorithm: algorithm,
+        nonce: nonce,
+        ciphertext: result.data,
+        mac: result.tag!,
+      );
+    }
 
+    final cipher = _cipherFor(algorithm);
     final secretBox = await cipher.encrypt(
       plaintext,
       secretKey: crypto.SecretKey(key),
@@ -285,6 +412,19 @@ class DartCryptoEngine implements CryptoEngine {
     Uint8List? aad,
   }) async {
     _assertKeyLength(key);
+    final rust = _rustVault;
+    if (rust != null) {
+      return rust
+          .aead(
+            algorithm: box.algorithm,
+            key: key,
+            nonce: box.nonce,
+            aad: aad ?? Uint8List(0),
+            data: box.ciphertext,
+            tag: box.mac,
+          )
+          .data;
+    }
     final cipher = _cipherFor(box.algorithm);
     final secretBox = crypto.SecretBox(
       box.ciphertext,
@@ -322,23 +462,50 @@ class DartCryptoEngine implements CryptoEngine {
     required Uint8List wrappingKey,
     Uint8List? aad,
   }) async {
-    final unwrapped = await decrypt(box: wrappedKey, key: wrappingKey, aad: aad);
+    final unwrapped = await decrypt(
+      box: wrappedKey,
+      key: wrappingKey,
+      aad: aad,
+    );
     _assertKeyLength(unwrapped);
     return unwrapped;
   }
 
   @override
   Future<IdentityKeyPair> generateIdentityKeyPair() async {
+    final rust = _rustVault;
+    if (rust != null) {
+      final xSeed = generateRandomBytes(32);
+      final edSeed = generateRandomBytes(32);
+      try {
+        final edPublic = rust.ed25519Public(edSeed);
+        final xPair = rust.x25519Keypair(xSeed);
+        return IdentityKeyPair(
+          x25519PrivateKey: xPair.privateKey,
+          x25519PublicKey: xPair.publicKey,
+          ed25519Seed: edSeed,
+          ed25519PublicKey: edPublic,
+        );
+      } catch (_) {
+        zeroize(edSeed);
+        rethrow;
+      } finally {
+        zeroize(xSeed);
+      }
+    }
     final xKeyPair = await crypto.X25519().newKeyPair();
     final edKeyPair = await _ed25519.newKeyPair();
     return IdentityKeyPair(
-      x25519PrivateKey:
-          Uint8List.fromList(await xKeyPair.extractPrivateKeyBytes()),
-      x25519PublicKey:
-          Uint8List.fromList((await xKeyPair.extractPublicKey()).bytes),
+      x25519PrivateKey: Uint8List.fromList(
+        await xKeyPair.extractPrivateKeyBytes(),
+      ),
+      x25519PublicKey: Uint8List.fromList(
+        (await xKeyPair.extractPublicKey()).bytes,
+      ),
       ed25519Seed: Uint8List.fromList(await edKeyPair.extractPrivateKeyBytes()),
-      ed25519PublicKey:
-          Uint8List.fromList((await edKeyPair.extractPublicKey()).bytes),
+      ed25519PublicKey: Uint8List.fromList(
+        (await edKeyPair.extractPublicKey()).bytes,
+      ),
     );
   }
 
@@ -347,6 +514,11 @@ class DartCryptoEngine implements CryptoEngine {
     required Uint8List seed,
     required Uint8List message,
   }) async {
+    final rust = _rustVault;
+    if (rust != null) {
+      crypto.KeyPairType.ed25519.checkPrivateKeyBytesFormat(seed);
+      return rust.ed25519Sign(seed, message);
+    }
     final keyPair = await _ed25519.newKeyPairFromSeed(seed);
     final signature = await _ed25519.sign(message, keyPair: keyPair);
     return Uint8List.fromList(signature.bytes);
@@ -357,7 +529,9 @@ class DartCryptoEngine implements CryptoEngine {
     required Uint8List publicKey,
     required Uint8List message,
     required Uint8List signature,
-  }) {
+  }) async {
+    final rust = _rustVault;
+    if (rust != null) return rust.ed25519Verify(publicKey, message, signature);
     return _ed25519.verify(
       message,
       signature: crypto.Signature(
@@ -372,6 +546,8 @@ class DartCryptoEngine implements CryptoEngine {
 
   @override
   Future<Uint8List> sha256(Uint8List data) async {
+    final rust = _rustVault;
+    if (rust != null) return rust.sha256(data);
     final digest = await crypto.Sha256().hash(data);
     return Uint8List.fromList(digest.bytes);
   }
@@ -381,6 +557,22 @@ class DartCryptoEngine implements CryptoEngine {
   @override
   String formatRecoveryKey(Uint8List raw32Bytes) {
     _assertKeyLength(raw32Bytes);
+    final rust = _rustVault;
+    if (rust != null) {
+      final result = rust.recoveryKey(input: raw32Bytes, format: true);
+      if (result.status != 0 || result.bytes == null) {
+        throw const SafeCodeCryptoException(
+          CryptoErrorCode.invalidKeyLength,
+          '恢复码长度无效',
+        );
+      }
+      final bytes = result.bytes!;
+      try {
+        return utf8.decode(bytes);
+      } finally {
+        bytes.fillRange(0, bytes.length, 0);
+      }
+    }
     final sb = StringBuffer();
     var buffer = 0;
     var bitsLeft = 0;
@@ -405,6 +597,34 @@ class DartCryptoEngine implements CryptoEngine {
 
   @override
   Uint8List parseRecoveryKey(String formatted) {
+    final rust = _rustVault;
+    if (rust != null) {
+      final input = Uint8List.fromList(utf8.encode(formatted));
+      try {
+        final result = rust.recoveryKey(input: input, format: false);
+        if (result.status == 1) {
+          throw const SafeCodeCryptoException(
+            CryptoErrorCode.invalidFormat,
+            '恢复码包含非法字符',
+          );
+        }
+        if (result.status == 2) {
+          throw const SafeCodeCryptoException(
+            CryptoErrorCode.invalidKeyLength,
+            '恢复码长度无效',
+          );
+        }
+        if (result.status != 0 || result.bytes == null) {
+          throw const SafeCodeCryptoException(
+            CryptoErrorCode.invalidFormat,
+            '恢复码格式无效',
+          );
+        }
+        return result.bytes!;
+      } finally {
+        input.fillRange(0, input.length, 0);
+      }
+    }
     final cleaned = formatted.toUpperCase().replaceAll(RegExp(r'[\s\-]'), '');
     final out = <int>[];
     var buffer = 0;

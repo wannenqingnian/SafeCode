@@ -316,19 +316,15 @@ class _SafeCodeAppState extends ConsumerState<SafeCodeApp> {
       ),
       builder: (context, child) {
         final autofillReq = ref.watch(_pendingAutofillProvider).valueOrNull;
-        final isAutofillDrawer = autofillReq != null;
-        final content = isAutofillDrawer
-            ? (child ?? const SizedBox.shrink())
-            : LiquidGlassBackdrop(
-                enabled: liquidGlass,
-                seedColor: seedColor,
-                child: child ?? const SizedBox.shrink(),
-              );
         return Listener(
           behavior: HitTestBehavior.translucent,
           onPointerDown: (_) => _recordActivity(),
           onPointerSignal: (_) => _recordActivity(),
-          child: content,
+          child: LiquidGlassBackdrop(
+            enabled: liquidGlass && autofillReq == null,
+            seedColor: seedColor,
+            child: child ?? const SizedBox.shrink(),
+          ),
         );
       },
       home: const _RootGate(),

@@ -7,8 +7,10 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:pointycastle/asn1.dart';
 import 'package:pointycastle/export.dart' as pc;
 import 'package:safecode/core/bridge/browser_bridge_server.dart';
+import 'package:safecode/core/bridge/desktop_passkey.dart';
 import 'package:safecode/core/crypto/crypto_engine.dart';
 import 'package:safecode/core/crypto/crypto_models.dart';
+import 'package:safecode/core/crypto/rust_argon2_ffi.dart';
 import 'package:safecode/core/vault/vault_database.dart';
 import 'package:safecode/core/vault/vault_models.dart';
 import 'package:safecode/core/vault/vault_repository.dart';
@@ -16,11 +18,75 @@ import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 class _LoopbackHttpOverrides extends HttpOverrides {}
 
+Future<bool> verifyEs256Assertion({
+  required Uint8List spkiDer,
+  required Uint8List authData,
+  required Uint8List clientData,
+  required Uint8List signatureDer,
+}) async {
+  final spki = (ASN1Parser(spkiDer).nextObject() as ASN1Sequence).elements!;
+  final signature = (ASN1Parser(signatureDer).nextObject() as ASN1Sequence)
+      .elements!
+      .cast<ASN1Integer>();
+  final curve = pc.ECCurve_secp256r1();
+  final point = Uint8List.fromList((spki[1] as ASN1BitString).stringValues!);
+  final verifier = pc.ECDSASigner(pc.SHA256Digest())
+    ..init(
+      false,
+      pc.PublicKeyParameter(
+        pc.ECPublicKey(curve.curve.decodePoint(point), curve),
+      ),
+    );
+  return verifier.verifySignature(
+    Uint8List.fromList([
+      ...authData,
+      ...(await Sha256().hash(clientData)).bytes,
+    ]),
+    pc.ECSignature(signature[0].integer!, signature[1].integer!),
+  );
+}
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   setUpAll(() {
     sqfliteFfiInit();
+    if (const bool.fromEnvironment('SAFECODE_RUST_BETA')) {
+      expect(RustArgon2Ffi.isAvailable, isTrue);
+    }
   });
+
+  test('Desktop passkeys can sign across Dart and Rust key formats', () async {
+    final rust = RustVaultCrypto.open();
+    Uint8List decode(String value) =>
+        base64Url.decode(base64Url.normalize(value));
+    String challenge(List<int> bytes) =>
+        base64Url.encode(bytes).replaceAll('=', '');
+    for (final creator in [null, rust]) {
+      final created = DesktopPasskey.create(
+        rpId: 'login.example',
+        origin: 'https://login.example',
+        challenge: challenge(Uint8List(16)..fillRange(0, 16, 1)),
+        userHandle: 'dXNlcg',
+        username: 'test',
+        rust: creator,
+      );
+      final signed = DesktopPasskey.sign(
+        passkey: created.passkey,
+        origin: 'https://login.example',
+        challenge: challenge(Uint8List(16)..fillRange(0, 16, 2)),
+        rust: creator == null ? rust : null,
+      );
+      expect(
+        await verifyEs256Assertion(
+          spkiDer: decode(created.response['publicKeySpki'] as String),
+          authData: decode(signed['authenticatorData'] as String),
+          clientData: decode(signed['clientDataJSON'] as String),
+          signatureDer: decode(signed['signature'] as String),
+        ),
+        isTrue,
+      );
+    }
+  }, skip: !const bool.fromEnvironment('SAFECODE_RUST_BETA'));
 
   test('BrowserBridgeServer enforces origin security, ECDH pairing, replay protection, match, save & update', () async {
     final db = VaultDatabase(
@@ -73,10 +139,7 @@ void main() {
         title: '个人身份',
         email: 'zhangsan@example.com',
         phone: '13800138000',
-        extraFields: {
-          'fullName': '张三',
-          'address': '上海市浦东新区世纪大道 100 号',
-        },
+        extraFields: {'fullName': '张三', 'address': '上海市浦东新区世纪大道 100 号'},
       ),
     );
 
@@ -99,7 +162,8 @@ void main() {
     addTearDown(bridge.stop);
 
     final client = HttpOverrides.runWithHttpOverrides(
-      HttpClient.new, _LoopbackHttpOverrides(),
+      HttpClient.new,
+      _LoopbackHttpOverrides(),
     );
     addTearDown(() => client.close(force: true));
 
@@ -114,19 +178,21 @@ void main() {
       req.write(jsonEncode(data));
       final resp = await req.close();
       final text = await utf8.decodeStream(resp);
-      return (status: resp.statusCode, body: jsonDecode(text) as Map<String, dynamic>);
+      return (
+        status: resp.statusCode,
+        body: jsonDecode(text) as Map<String, dynamic>,
+      );
     }
 
     // 1. 拒绝普通网页 Origin（防 CSRF / DNS Rebinding）
-    final evilResp = await postJson(
-      '/v1/pair',
-      {'pairingCode': '000000'},
-      origin: 'https://evil.example.com',
-    );
+    final evilResp = await postJson('/v1/pair', {
+      'pairingCode': '000000',
+    }, origin: 'https://evil.example.com');
     expect(evilResp.status, HttpStatus.forbidden);
 
     // 2. 正常 X25519 配对流程
     final pairingCode = bridge.generatePairingCode();
+    expect(pairingCode, matches(RegExp(r'^[0-9]{6}$')));
     final x25519 = X25519();
     final clientKp = await x25519.newKeyPair();
     final clientPub = await clientKp.extractPublicKey();
@@ -143,7 +209,10 @@ void main() {
 
     final serverRaw = base64Decode(pairResp.body['serverPublicKey'] as String);
     final serverPub = SimplePublicKey(serverRaw, type: KeyPairType.x25519);
-    final shared = await x25519.sharedSecretKey(keyPair: clientKp, remotePublicKey: serverPub);
+    final shared = await x25519.sharedSecretKey(
+      keyPair: clientKp,
+      remotePublicKey: serverPub,
+    );
     final hkdf = Hkdf(hmac: Hmac.sha256(), outputLength: 32);
     final bridgeKey = await hkdf.deriveKey(
       secretKey: shared,
@@ -161,7 +230,9 @@ void main() {
       final useSeq = seqOverride ?? ++seq;
       final iv = crypto.generateRandomBytes(12);
       final box = await aes.encrypt(
-        utf8.encode(jsonEncode({'seq': useSeq, 'method': method, 'params': params})),
+        utf8.encode(
+          jsonEncode({'seq': useSeq, 'method': method, 'params': params}),
+        ),
         secretKey: bridgeKey,
         nonce: iv,
       );
@@ -175,29 +246,51 @@ void main() {
       final rIv = base64Decode(res.body['iv'] as String);
       final rCt = base64Decode(res.body['ct'] as String);
       final pt = await aes.decrypt(
-        SecretBox(rCt.sublist(0, rCt.length - 16), nonce: rIv, mac: Mac(rCt.sublist(rCt.length - 16))),
+        SecretBox(
+          rCt.sublist(0, rCt.length - 16),
+          nonce: rIv,
+          mac: Mac(rCt.sublist(rCt.length - 16)),
+        ),
         secretKey: bridgeKey,
       );
-      return (status: res.status, body: jsonDecode(utf8.decode(pt)) as Map<String, dynamic>);
+      return (
+        status: res.status,
+        body: jsonDecode(utf8.decode(pt)) as Map<String, dynamic>,
+      );
     }
 
     // 3. 严格域名匹配 + 返回银行卡与身份条目
-    final matchResp = await callRpc('match', {'url': 'https://github.com/settings'});
+    final matchResp = await callRpc('match', {
+      'url': 'https://github.com/settings',
+    });
     expect(matchResp.status, HttpStatus.ok);
     expect((matchResp.body['logins'] as List).length, 1);
     expect((matchResp.body['logins'] as List).first['username'], 'octocat');
     expect((matchResp.body['cards'] as List).length, 1);
-    expect((matchResp.body['cards'] as List).first['cardNumber'], '4242424242424242');
+    expect(
+      (matchResp.body['cards'] as List).first['cardNumber'],
+      '4242424242424242',
+    );
     expect((matchResp.body['identities'] as List).length, 1);
     expect((matchResp.body['identities'] as List).first['fullName'], '张三');
 
     // 钓鱼域名不匹配
-    final phishResp = await callRpc('match', {'url': 'https://evil-github.com/login'});
+    final phishResp = await callRpc('match', {
+      'url': 'https://evil-github.com/login',
+    });
     expect((phishResp.body['logins'] as List), isEmpty);
 
     // 4. 重放攻击被拒绝
     final replayResp = await callRpc('status', {}, seqOverride: seq);
     expect(replayResp.status, HttpStatus.conflict);
+
+    final generated = await callRpc('generate_password', {'length': 24});
+    expect(generated.body['ok'], isTrue);
+    final generatedPassword = generated.body['password'] as String;
+    const bridgeAlphabet =
+        'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789!@#\$%^&*()-_=+';
+    expect(generatedPassword.length, 24);
+    expect(generatedPassword.split('').every(bridgeAlphabet.contains), isTrue);
 
     // 5. 浏览器扩展保存新凭据 + 更新旧密码 -> 写回桌面主库并触发同步回调
     final saveResp = await callRpc('save_credential', {
@@ -221,13 +314,13 @@ void main() {
     expect(updated.payload.password, 'RotatedPassword#2027');
 
     // 6. The desktop verifies the user, then creates and signs without exporting keys.
-    final userHandle = base64UrlEncode(utf8.encode('user-octocat')).replaceAll('=', '');
-    final createChallenge = base64UrlEncode(List<int>.filled(32, 1)).replaceAll('=', '');
-    final getChallenge = base64UrlEncode(List<int>.filled(32, 2)).replaceAll('=', '');
-    final site = {
-      'rpId': 'github.com',
-      'origin': 'https://login.github.com',
-    };
+    final userHandle = base64UrlEncode(utf8.encode('user-octocat'))
+        .replaceAll('=', '');
+    final createChallenge = base64UrlEncode(List<int>.filled(32, 1))
+        .replaceAll('=', '');
+    final getChallenge = base64UrlEncode(List<int>.filled(32, 2))
+        .replaceAll('=', '');
+    final site = {'rpId': 'github.com', 'origin': 'https://login.github.com'};
     final createParams = {
       ...site,
       'deadline': DateTime.now().millisecondsSinceEpoch + 25000,
@@ -241,10 +334,13 @@ void main() {
     expect(mutationCount, 2);
 
     final unrelated = await callRpc('passkey_create', {
-      ...createParams, 'origin': 'https://evil-github.com',
+      ...createParams,
+      'origin': 'https://evil-github.com',
     });
     final publicSuffix = await callRpc('passkey_create', {
-      ...createParams, 'rpId': 'github.io', 'origin': 'https://sample.github.io',
+      ...createParams,
+      'rpId': 'github.io',
+      'origin': 'https://sample.github.io',
     });
     expect(unrelated.body['error'], 'invalid_passkey_params');
     expect(publicSuffix.body['error'], 'invalid_passkey_params');
@@ -255,15 +351,26 @@ void main() {
     expect(created.body['ok'], isTrue);
     final registration = created.body['credential'] as Map<String, dynamic>;
     final credId = registration['credentialId'] as String;
-    Uint8List decode(dynamic value) => base64Url.decode(base64Url.normalize(value as String));
-    expect(registration.keys, unorderedEquals([
-      'credentialId', 'clientDataJSON', 'authenticatorData',
-      'attestationObject', 'publicKeySpki', 'publicKeyAlgorithm',
-    ]));
+    Uint8List decode(dynamic value) =>
+        base64Url.decode(base64Url.normalize(value as String));
+    expect(
+      registration.keys,
+      unorderedEquals([
+        'credentialId',
+        'clientDataJSON',
+        'authenticatorData',
+        'attestationObject',
+        'publicKeySpki',
+        'publicKeyAlgorithm',
+      ]),
+    );
     expect(decode(registration['authenticatorData'])[32], 0x5d);
     expect(mutationCount, 3);
 
-    final githubItems = repo.listAllItems().where((e) => e.payload.title == 'GitHub').toList();
+    final githubItems = repo
+        .listAllItems()
+        .where((e) => e.payload.title == 'GitHub')
+        .toList();
     expect(githubItems.length, 1);
     expect(githubItems.first.payload.passkeys.length, 1);
     expect(githubItems.first.payload.passkeys.first.credentialId, credId);
@@ -286,7 +393,8 @@ void main() {
       expect(removed.body['error'], 'unknown_method');
     }
     final excluded = await callRpc('passkey_create', {
-      ...createParams, 'excludeCredentialIds': [credId],
+      ...createParams,
+      'excludeCredentialIds': [credId],
     });
     expect(excluded.body['error'], 'invalid_state');
     expect(mutationCount, 3);
@@ -300,9 +408,16 @@ void main() {
     final signed = await callRpc('passkey_sign', signParams);
     expect(signed.body['ok'], isTrue);
     final assertion = signed.body['credential'] as Map<String, dynamic>;
-    expect(assertion.keys, unorderedEquals([
-      'credentialId', 'clientDataJSON', 'authenticatorData', 'signature', 'userHandle',
-    ]));
+    expect(
+      assertion.keys,
+      unorderedEquals([
+        'credentialId',
+        'clientDataJSON',
+        'authenticatorData',
+        'signature',
+        'userHandle',
+      ]),
+    );
     expect(assertion['userHandle'], userHandle);
     final clientData = decode(assertion['clientDataJSON']);
     expect(jsonDecode(utf8.decode(clientData)), {
@@ -312,20 +427,20 @@ void main() {
       'crossOrigin': false,
     });
     final authData = decode(assertion['authenticatorData']);
-    expect(authData.sublist(0, 32), (await Sha256().hash(utf8.encode('github.com'))).bytes);
+    expect(
+      authData.sublist(0, 32),
+      (await Sha256().hash(utf8.encode('github.com'))).bytes,
+    );
     expect(authData[32], 0x1d);
-    final spki = (ASN1Parser(decode(registration['publicKeySpki'])).nextObject()
-        as ASN1Sequence).elements!;
-    final signature = (ASN1Parser(decode(assertion['signature'])).nextObject()
-        as ASN1Sequence).elements!.cast<ASN1Integer>();
-    final curve = pc.ECCurve_secp256r1();
-    final publicPoint = Uint8List.fromList((spki[1] as ASN1BitString).stringValues!);
-    final verifier = pc.ECDSASigner(pc.SHA256Digest())
-      ..init(false, pc.PublicKeyParameter(pc.ECPublicKey(curve.curve.decodePoint(publicPoint), curve)));
-    expect(verifier.verifySignature(
-      Uint8List.fromList([...authData, ...(await Sha256().hash(clientData)).bytes]),
-      pc.ECSignature(signature[0].integer!, signature[1].integer!),
-    ), isTrue);
+    expect(
+      await verifyEs256Assertion(
+        spkiDer: decode(registration['publicKeySpki']),
+        authData: authData,
+        clientData: clientData,
+        signatureDer: decode(assertion['signature']),
+      ),
+      isTrue,
+    );
     expect(promptCount, 5);
 
     repo.lock();

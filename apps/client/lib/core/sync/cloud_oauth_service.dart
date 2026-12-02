@@ -2,9 +2,11 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
+import 'dart:typed_data';
 
 import 'package:cryptography/cryptography.dart' as crypto;
 
+import '../crypto/rust_argon2_ffi.dart';
 import 'sync_client.dart';
 
 class CloudOAuthTokenResult {
@@ -97,6 +99,17 @@ class CloudOAuthService {
   /// 生成 PKCE code_verifier 与 S256 code_challenge
   static Future<({String verifier, String challenge, String state})>
       generatePkce() async {
+    if (const bool.fromEnvironment('SAFECODE_RUST_BETA') &&
+        RustArgon2Ffi.isAvailable) {
+      final rust = RustVaultCrypto.open();
+      final verifier = base64UrlEncode(rust.randomBytes(32))
+          .replaceAll('=', '');
+      final challenge = base64UrlEncode(
+        rust.hash(2, Uint8List.fromList(utf8.encode(verifier))),
+      ).replaceAll('=', '');
+      final state = base64UrlEncode(rust.randomBytes(16)).replaceAll('=', '');
+      return (verifier: verifier, challenge: challenge, state: state);
+    }
     final rng = Random.secure();
     String randomB64Url(int bytes) {
       final data = List<int>.generate(bytes, (_) => rng.nextInt(256));

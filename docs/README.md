@@ -11,6 +11,7 @@ SafeCode 是一款零知识（Zero-Knowledge）、端到端加密（E2EE）的�
 - [架构与安全设计（含加密体系、数据库与威胁模型）](./architecture-and-security.md)
 - [全平台与服务端实现规划](./other-platforms-plan.md)
 - [SafeInCloud 原生加密备份文件导入方案](./safeincloud-import-plan.md)
+- [Rust 测试版与本地验证](./rust-beta.md)
 
 ## 安全声明
 

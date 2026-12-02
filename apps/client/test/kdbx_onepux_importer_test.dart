@@ -168,6 +168,25 @@ void main() {
     expect(second.itemsSkipped, 2);
   });
 
+  test('KeePass 3.1 decrypts consecutive Salsa20 fields across a block boundary', () async {
+    const password = 'synthetic KDBX3 fixture';
+    final parsed = await KdbxImporter.parseBytes(
+      fileBytes: await _buildKdbx3Fixture(password),
+      masterPassword: password,
+    );
+    expect(parsed.majorVersion, 3);
+    expect(parsed.entries.single.payload.password,
+      'first protected field crosses a block boundary deliberately: 123456789');
+    expect(parsed.entries.single.payload.notes, 'second protected field 中文');
+    await expectLater(
+      KdbxImporter.parseBytes(
+        fileBytes: await _buildKdbx3Fixture(password, corruptHash: true),
+        masterPassword: password,
+      ),
+      throwsA(isA<FormatException>().having((error) => error.message, 'message', contains('SHA-256'))),
+    );
+  });
+
   test('KeePass .kdbx 4.x (Argon2id + ChaCha20 + Inner Header binary + nested folders + keyfile) lossless import', () async {
     final repo = await createUnlockedRepo();
     const password = 'Kdbx4MasterPassword!';
@@ -226,6 +245,62 @@ void main() {
     final restoredAtt = await repo.readAttachmentBytes(imported.payload.attachments.first.id);
     expect(restoredAtt, attachmentBytes);
   });
+}
+
+Future<Uint8List> _buildKdbx3Fixture(String password, {bool corruptHash = false}) async {
+  Uint8List le(int value, int size) {
+    final bytes = ByteData(size);
+    switch (size) {
+      case 2:
+        bytes.setUint16(0, value, Endian.little);
+      case 4:
+        bytes.setUint32(0, value, Endian.little);
+      case 8:
+        bytes.setUint64(0, value, Endian.little);
+    }
+    return bytes.buffer.asUint8List();
+  }
+  List<int> field(int id, List<int> value) => [id, ...le(value.length, 2), ...value];
+  final masterSeed = List<int>.filled(32, 11);
+  final transformSeed = List<int>.filled(32, 12);
+  final iv = Uint8List(16)..fillRange(0, 16, 13);
+  final start = List<int>.filled(32, 14);
+  final sha = crypto.Sha256();
+  final aes = crypto.AesCbc.with256bits(macAlgorithm: crypto.MacAlgorithm.empty);
+  final pw = (await sha.hash(utf8.encode(password))).bytes;
+  final composite = (await sha.hash(pw)).bytes;
+  // A single AES-KDF round, using the first block of zero-IV CBC as ECB.
+  final blocks = <int>[];
+  for (final offset in [0, 16]) {
+    final box = await aes.encrypt(
+      composite.sublist(offset, offset + 16),
+      secretKey: crypto.SecretKey(transformSeed), nonce: Uint8List(16),
+    );
+    blocks.addAll(box.cipherText.take(16));
+  }
+  final transformed = (await sha.hash(blocks)).bytes;
+  final key = (await sha.hash([...masterSeed, ...transformed])).bytes;
+  // Fixed ciphertext from a separate Salsa20 implementation checked against
+  // the RustCrypto Salsa20 example. The Notes field begins at byte 70.
+  final xml = utf8.encode('''
+<KeePassFile><Root><Group><Name>Root</Name><Entry>
+<String><Key>Title</Key><Value>Fixture</Value></String>
+<String><Key>Password</Key><Value Protected="True">n9fHWhaj+l5T9kKtmfX2U0EY8pPLxg6WNuw5s16G/T1/SR4VhKTdXzYTa2ZfZJFWomaY3eYerXx8dNsMOX2UnYpc9N7eWA==</Value></String>
+<String><Key>Notes</Key><Value Protected="True">g/Q8dqR6I+FOGy524qsuvqOmJzmR53tWNS0e454=</Value></String>
+</Entry></Group></Root></KeePassFile>''');
+  final digest = Uint8List.fromList((await sha.hash(xml)).bytes);
+  if (corruptHash) digest[0] ^= 1;
+  final body = await aes.encrypt([
+    ...start, ...le(0, 4), ...digest, ...le(xml.length, 4), ...xml,
+    ...le(1, 4), ...Uint8List(32), ...le(0, 4),
+  ], secretKey: crypto.SecretKey(key), nonce: iv);
+  return Uint8List.fromList([
+    ...le(0x9aa2d903, 4), ...le(0xb54bfb67, 4), ...le(1, 2), ...le(3, 2),
+    ...field(3, le(0, 4)), ...field(4, masterSeed), ...field(5, transformSeed),
+    ...field(6, le(1, 8)), ...field(7, iv), ...field(8, List.generate(32, (i) => i)),
+    ...field(9, start), ...field(10, le(2, 4)), ...field(0, [13, 10, 13, 10]),
+    ...body.cipherText,
+  ]);
 }
 
 Future<Uint8List> _buildKdbx4Fixture({

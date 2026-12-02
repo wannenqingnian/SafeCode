@@ -102,6 +102,9 @@ void isolatedWidgetTest(String name, WidgetTesterCallback body) {
     } finally {
       // Dispose mounted routes/providers while test mocks are still installed.
       await tester.pumpWidget(const SizedBox.shrink());
+      // Let package timers started by a screen observe teardown before the next
+      // widget test shares the same process.
+      await tester.pump(const Duration(seconds: 1));
     }
   });
 }

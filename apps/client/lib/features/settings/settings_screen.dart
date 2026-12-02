@@ -37,7 +37,7 @@ class SettingsScreen extends ConsumerWidget {
     } on StateError catch (error) {
       if (context.mounted) {
         ScaffoldMessenger.of(context)
-            .showSnackBar(SnackBar(content: Text(error.message)));
+            .showSnackBar(SnackBar(content: Text(ui(context, error.message))));
       }
     } catch (_) {
       if (context.mounted) {
@@ -453,34 +453,41 @@ class SettingsScreen extends ConsumerWidget {
               ListTile(
                 leading: const Icon(Icons.bolt_outlined),
                 title: Text(ui(context, "快捷解锁")),
-                subtitle: Text(ui(context, "启用后可在本设备上使用密码前四位解锁")),
-                trailing: DropdownButton<bool>(
-                  value: security.passwordPrefix,
-                  items: [
-                    DropdownMenuItem(
-                      value: false,
-                      child: Text(ui(context, "关闭")),
-                    ),
-                    DropdownMenuItem(
-                      value: true,
-                      child: Text(ui(context, "密码前四位")),
+                subtitle: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(ui(context, "启用后可在本设备上使用密码前四位解锁")),
+                    DropdownButton<bool>(
+                      isExpanded: true,
+                      value: security.passwordPrefix,
+                      items: [
+                        DropdownMenuItem(
+                          value: false,
+                          child: Text(ui(context, "关闭")),
+                        ),
+                        DropdownMenuItem(
+                          value: true,
+                          child: Text(ui(context, "密码前四位")),
+                        ),
+                      ],
+                      onChanged: (v) {
+                        if (v != null) {
+                          _saveUnlockOptions(
+                            context,
+                            ref,
+                            security.copyWith(passwordPrefix: v),
+                          );
+                        }
+                      },
                     ),
                   ],
-                  onChanged: (v) {
-                    if (v != null) {
-                      _saveUnlockOptions(
-                        context,
-                        ref,
-                        security.copyWith(passwordPrefix: v),
-                      );
-                    }
-                  },
                 ),
               ),
               ListTile(
                 leading: const Icon(Icons.event_repeat_outlined),
                 title: Text(ui(context, "主密码提醒间隔")),
-                subtitle: Text(ui(context, "快捷解锁或指纹解锁后仅提醒")),
+                subtitle: Text(ui(context, "快捷解锁或生物识别解锁后提醒，不会强制重新验证")),
                 trailing: DropdownButton<int>(
                   value: security.reverifyDays,
                   items: ClientSecuritySettings.intervals

@@ -1,7 +1,6 @@
 import 'dart:convert';
 
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
-import 'package:sqflite/sqflite.dart';
 
 import '../vault/vault_database.dart';
 import 'sync_client.dart';
@@ -19,14 +18,8 @@ class SyncConfigStore {
 
   Future<SyncConfig?> load() async {
     final db = await _database.open();
-    final rows = await db.query(
-      'local_meta',
-      where: 'key = ?',
-      whereArgs: [_key],
-      limit: 1,
-    );
-    if (rows.isEmpty) return null;
-    final raw = rows.single['value'] as String;
+    final raw = (await _database.readMetadata(db, key: _key))[_key];
+    if (raw == null) return null;
     if (raw == _migrated) {
       final secured = await _storage.read(key: _key);
       if (secured == null) throw StateError('无法读取系统安全存储中的同步配置');
@@ -43,11 +36,7 @@ class SyncConfigStore {
   Future<void> save(SyncConfig config) async {
     final db = await _database.open();
     await _storage.write(key: _key, value: jsonEncode(config.toJson()));
-    await db.insert(
-      'local_meta',
-      {'key': _key, 'value': _migrated},
-      conflictAlgorithm: ConflictAlgorithm.replace,
-    );
+    await _database.writeMetadata(db, _key, _migrated);
   }
 
   Future<void> clear() => _storage.delete(key: _key);

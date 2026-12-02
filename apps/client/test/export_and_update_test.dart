@@ -187,17 +187,21 @@ void main() {
   });
 
   test('Streaming updates keep only packages that match the expected SHA-256', () async {
-    final bytes = 'SafeCode package fixture'.codeUnits;
+    final bytes = Uint8List.fromList(List.generate(192 * 1024 + 3, (i) => (i * 31) & 255));
+    final digest = (await const DartSha256().hash(bytes)).bytes
+        .map((byte) => byte.toRadixString(16).padLeft(2, '0')).join();
+    var downloads = 0;
     final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
     addTearDown(() => server.close(force: true));
     server.listen((request) async {
+      downloads++;
       request.response.contentLength = bytes.length;
       request.response.add(bytes);
       await request.response.close();
     });
     final client = _LocalUpdateClient(server.port);
     addTearDown(client.dispose);
-    final dir = await Directory.systemTemp.createTemp('safecode_update_check_');
+    final dir = await Directory.systemTemp.createTemp('safecode_update_校验_');
     addTearDown(() async {
       for (final entry in await dir.list().toList()) {
         if (entry is Directory) {
@@ -222,10 +226,18 @@ void main() {
     );
     expect(await dir.list().isEmpty, isTrue);
     final verified = await service.downloadAsset(
-      asset('444186f659e6845fcd11f22fd69d5cbd01837bdfba29588359035b15dabe215b'),
+      asset(digest),
       targetDirOverride: dir,
     );
     expect(await verified.readAsBytes(), bytes);
+    final beforeReusing = downloads;
+    await service.downloadAsset(asset(digest), targetDirOverride: dir);
+    expect(downloads, beforeReusing);
+    final corrupt = Uint8List.fromList(bytes)..[0] ^= 1;
+    await verified.writeAsBytes(corrupt);
+    final replaced = await service.downloadAsset(asset(digest), targetDirOverride: dir);
+    expect(downloads, beforeReusing + 1);
+    expect(await replaced.readAsBytes(), bytes);
   });
 
   test('UpdateService resumes interrupted downloads via HTTP Range and reuses verified cache', () async {

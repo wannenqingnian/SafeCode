@@ -1,8 +1,10 @@
 import 'dart:convert';
+import 'dart:isolate';
 import 'dart:typed_data';
 
 import 'package:uuid/uuid.dart';
 
+import '../../crypto/rust_argon2_ffi.dart';
 import '../../vault/vault_models.dart';
 import '../../vault/vault_repository.dart';
 import 'sic_db_codec.dart';
@@ -11,9 +13,13 @@ import 'sic_xml_csv_parser.dart';
 
 /// SafeInCloud 完整本地导入编排器（格式识别 -> 本地解密 -> 去重冲突处理 -> 原子事务写入 -> 迁移报告）
 class SicImporterService {
-  SicImporterService(this._repo);
+  SicImporterService(
+    this._repo, {
+    this._useRust = const bool.fromEnvironment('SAFECODE_RUST_BETA'),
+  });
 
   final VaultRepository _repo;
+  final bool _useRust;
   static const _uuid = Uuid();
 
   SicDetectedHeader inspectFile(Uint8List bytes, {String? fileName}) {
@@ -40,18 +46,22 @@ class SicImporterService {
           masterPassword: masterPassword,
           maxDecompressedBytes: maxDecompressedBytes,
         );
-        return SicXmlCsvParser.parseXml(
-          decrypted.xmlContent,
-          sourceFormat: SicFileFormat.nativeDb,
-          schemaVersion: decrypted.schemaVersion,
+        return _parseExport(
+          () => SicXmlCsvParser.parseXml(
+            decrypted.xmlContent,
+            sourceFormat: SicFileFormat.nativeDb,
+            schemaVersion: decrypted.schemaVersion,
+          ),
         );
       case SicFileFormat.xml:
-        return SicXmlCsvParser.parseXml(
-          utf8.decode(bytes),
-          sourceFormat: SicFileFormat.xml,
+        return _parseExport(
+          () => SicXmlCsvParser.parseXml(
+            utf8.decode(bytes),
+            sourceFormat: SicFileFormat.xml,
+          ),
         );
       case SicFileFormat.csv:
-        return SicXmlCsvParser.parseCsv(utf8.decode(bytes));
+        return _parseExport(() => SicXmlCsvParser.parseCsv(utf8.decode(bytes)));
       case SicFileFormat.unknown:
         throw const SicImportException(
           SicImportErrorCode.invalidFormat,
@@ -59,6 +69,12 @@ class SicImporterService {
         );
     }
   }
+
+  static Future<SicParsedDatabase> _parseExport(
+    SicParsedDatabase Function() parse,
+  ) => const bool.fromEnvironment('SAFECODE_RUST_BETA')
+      ? Isolate.run(parse)
+      : Future.sync(parse);
 
   /// 检测候选卡片与目标保险库中的重复项，返回 `Map<sourceUuid, existingVaultItem>`
   Map<String, VaultItem> detectDuplicates({
@@ -68,6 +84,24 @@ class SicImporterService {
     final existingItems = _repo.listAllItems(vaultId: targetVaultId)
         .where((i) => !i.isDeleted)
         .toList();
+
+    if (_useRust) {
+      Map<String, Object?> key(VaultItemPayload payload) => {
+        'sourceId': payload.importSourceId,
+        'title': payload.title,
+        'username': payload.username,
+        'host': _host(payload),
+      };
+      final indices = (RustVaultCrypto.open().matchSafeInCloudCards({
+        'existing': [for (final item in existingItems) key(item.payload)],
+        'incoming': [for (final card in cards) key(card.payload)],
+      }) as List).cast<int?>();
+      return {
+        for (var i = 0; i < cards.length; i++)
+          if (indices[i] case final int match)
+            cards[i].sourceUuid: existingItems[match],
+      };
+    }
 
     final bySourceId = <String, VaultItem>{};
     final byFingerprint = <String, VaultItem>{};
@@ -156,7 +190,9 @@ class SicImporterService {
             attachmentCount += rawAtts.length;
             if (card.payload.totpUri.isNotEmpty) totpCount++;
             historyCount += card.payload.passwordHistory.length;
-            final mergedPayload = _mergePayloads(existing.payload, card.payload);
+            final mergedPayload = _useRust
+                ? _mergePayloadsNative(existing.payload, card.payload)
+                : _mergePayloads(existing.payload, card.payload);
             batch.add((
               item: existing.copyWith(
                 payload: mergedPayload,
@@ -227,6 +263,53 @@ class SicImporterService {
     );
   }
 
+  static VaultItemPayload _mergePayloadsNative(
+    VaultItemPayload existing,
+    VaultItemPayload incoming,
+  ) {
+    Map<String, Object?> fields(VaultItemPayload payload) => {
+      'username': payload.username,
+      'password': payload.password,
+      'email': payload.email,
+      'phone': payload.phone,
+      'totpUri': payload.totpUri,
+      'notes': payload.notes,
+      'urls': payload.urls,
+      'tags': payload.tags,
+      'customFields': [for (final field in payload.customFields) field.toJson()],
+      'extraFields': [
+        for (final entry in payload.extraFields.entries) [entry.key, entry.value],
+      ],
+      'passwordHistory': [
+        for (final entry in payload.passwordHistory) entry.toJson(),
+      ],
+    };
+    final result = RustVaultCrypto.open().mergeSafeInCloudFields([
+      fields(existing),
+      fields(incoming),
+    ]) as Map<String, dynamic>;
+    final merged = VaultItemPayload.fromJson({
+      ...result,
+      'extraFields': {
+        for (final pair in (result['extraFields'] as List).cast<List>())
+          pair[0] as String: pair[1] as String,
+      },
+    });
+    return existing.copyWith(
+      username: merged.username,
+      password: merged.password,
+      email: merged.email,
+      phone: merged.phone,
+      totpUri: merged.totpUri,
+      notes: merged.notes,
+      urls: merged.urls,
+      tags: merged.tags,
+      customFields: merged.customFields,
+      extraFields: merged.extraFields,
+      passwordHistory: merged.passwordHistory,
+    );
+  }
+
   static VaultItemPayload _mergePayloads(
     VaultItemPayload existing,
     VaultItemPayload incoming,
@@ -250,11 +333,12 @@ class SicImporterService {
     );
   }
 
-  static String _fingerprint(VaultItemPayload p) {
-    final host = p.urls.isEmpty
+  static String _host(VaultItemPayload payload) => payload.urls.isEmpty
         ? ''
-        : (Uri.tryParse(p.urls.first)?.host.toLowerCase() ??
-            p.urls.first.toLowerCase());
+        : (Uri.tryParse(payload.urls.first)?.host ?? payload.urls.first);
+
+  static String _fingerprint(VaultItemPayload p) {
+    final host = _host(p).toLowerCase();
     return '${p.title.trim().toLowerCase()}|${p.username.trim().toLowerCase()}|$host';
   }
 }

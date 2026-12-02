@@ -210,6 +210,9 @@ void main() {
       );
       expect(pwd.length, 32);
       expect(RegExp(r'[0Ool1I|]').hasMatch(pwd), isFalse);
+      for (final category in [r'[A-Z]', r'[a-z]', r'\d', r'[^a-zA-Z0-9]']) {
+        expect(pwd, matches(category));
+      }
       final strength = generator.evaluateStrength(pwd);
       expect(strength.score, greaterThanOrEqualTo(80));
     });
@@ -219,6 +222,12 @@ void main() {
       expect(phrase.split('-').length, 5);
       final pin = generator.generatePin(length: 6);
       expect(RegExp(r'^\d{6}$').hasMatch(pin), isTrue);
+      expect(
+        generator.generatePassphrase(
+          wordCount: 2, separator: '🍀', capitalize: false, includeNumber: false,
+        ),
+        matches(r'^[a-z]+🍀[a-z]+🍀[a-z]+$'),
+      );
     });
   });
 

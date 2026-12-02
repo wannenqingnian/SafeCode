@@ -377,7 +377,7 @@ const uiTranslations = <String, (String, String)>{
     "啟動後首次解鎖時檢查，有新版本時提醒",
   ),
   "启用后可在本设备上使用密码前四位解锁": (
-    "When enabled, the first four digits of the password can be used to unlock the device.",
+    "Use the first four characters of your master password to unlock the vault on this device.",
     "啟用後可在本裝置上使用密碼前四位解鎖",
   ),
   "启用时需完成 Windows Hello 注册和本机密钥验证": (
@@ -700,9 +700,9 @@ const uiTranslations = <String, (String, String)>{
     "Too many quick unlock attempts, please use the full master password",
     "快捷解鎖嘗試次數過多，請使用完整主密碼",
   ),
-  "快捷解锁或指纹解锁后仅提醒": (
-    "Only reminds after quick unlock or fingerprint unlock",
-    "快捷解鎖或指紋解鎖後僅提醒",
+  "快捷解锁或生物识别解锁后提醒，不会强制重新验证": (
+    "Reminds you to remember your master password after quick or biometric unlock. No verification required.",
+    "快捷解鎖或生物辨識解鎖後提醒，不會強制重新驗證",
   ),
   "快速笔记": ("Quick Notes", "快速筆記"),
   "总解析卡片：{0}": ("Total analysis card: {0}", "總解析卡片：{0}"),

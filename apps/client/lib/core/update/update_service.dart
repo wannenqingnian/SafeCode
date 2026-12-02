@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 import 'dart:typed_data';
 
 import 'package:cryptography/dart.dart';
@@ -7,6 +8,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
+
+import '../crypto/rust_argon2_ffi.dart';
 
 class UpdateAsset {
   const UpdateAsset({
@@ -67,7 +70,7 @@ class UpdateDownloadSource {
 class UpdateService {
   UpdateService({HttpClient? httpClient}) : _injectedClient = httpClient;
 
-  static const String currentVersion = '0.1.22';
+  static const String currentVersion = '0.1.24';
   static const projectUrl = 'https://github.com/wannenqingnian/SafeCode';
   static const String repoOwner = 'wannenqingnian';
   static const String repoName = 'SafeCode';
@@ -299,17 +302,24 @@ class UpdateService {
     }
   }
 
-  static Future<String> _hashFileSha256(File file) async {
+  static Future<String> _hashFileSha256(File file, int expectedBytes) async {
+    if (const bool.fromEnvironment('SAFECODE_RUST_BETA')) {
+      final path = file.path;
+      final bytes = await Isolate.run(
+        () => RustVaultCrypto.open().sha256UpdateFile(path, expectedBytes),
+      );
+      return _hex(bytes);
+    }
     final hash = const DartSha256().newHashSink();
     await for (final chunk in file.openRead()) {
       hash.add(chunk);
     }
     hash.close();
-    return (await hash.hash())
-        .bytes
-        .map((b) => b.toRadixString(16).padLeft(2, '0'))
-        .join();
+    return _hex((await hash.hash()).bytes);
   }
+
+  static String _hex(List<int> bytes) =>
+      bytes.map((b) => b.toRadixString(16).padLeft(2, '0')).join();
 
   /// 将新版本安装包直接下载到本地目录，并通过 [onProgress] 汇报 (已下载字节, 总字节)。
   /// 支持多线路国内镜像自动加速与故障切换、已校验安装包复用、以及网络中断后的 HTTP Range 断点续传。
@@ -354,7 +364,7 @@ class UpdateService {
     if (await destFile.exists()) {
       final existingLen = await destFile.length();
       if (existingLen == total) {
-        final existingDigest = await _hashFileSha256(destFile);
+        final existingDigest = await _hashFileSha256(destFile, total);
         if ('sha256:$existingDigest' == expectedDigest) {
           onProgress?.call(total, total);
           return destFile;
@@ -538,7 +548,7 @@ class UpdateService {
     if (received != total) {
       throw HttpException('安装包下载未完成 ($received/$total)');
     }
-    final digest = await _hashFileSha256(tempFile);
+    final digest = await _hashFileSha256(tempFile, total);
     if ('sha256:$digest' != expectedDigest) {
       throw const FormatException('安装包 SHA-256 校验失败');
     }

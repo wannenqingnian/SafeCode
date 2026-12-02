@@ -4,6 +4,7 @@ import 'dart:typed_data';
 import 'package:uuid/uuid.dart';
 import 'package:xml/xml.dart';
 
+import '../../crypto/rust_argon2_ffi.dart';
 import '../../vault/vault_models.dart';
 import '../../vault/vault_repository.dart';
 import 'sic_models.dart';
@@ -17,7 +18,13 @@ class SicXmlCsvParser {
     String xmlContent, {
     SicFileFormat sourceFormat = SicFileFormat.xml,
     int? schemaVersion,
+    bool useRust = const bool.fromEnvironment('SAFECODE_RUST_BETA'),
   }) {
+    if (useRust) return _readNativeXml(xmlContent, sourceFormat, schemaVersion);
+    return _mapXml(_parseDartXml(xmlContent), sourceFormat, schemaVersion);
+  }
+
+  static XmlDocument _parseDartXml(String xmlContent) {
     // 严格防 XXE 与 XML 实体放大攻击（Billion Laughs）
     final upper = xmlContent.toUpperCase();
     if (upper.contains('<!DOCTYPE') || upper.contains('<!ENTITY')) {
@@ -38,7 +45,14 @@ class SicXmlCsvParser {
     }
 
     _assertMaxDepth(doc.rootElement, 0);
+    return doc;
+  }
 
+  static SicParsedDatabase _mapXml(
+    XmlDocument doc,
+    SicFileFormat sourceFormat,
+    int? schemaVersion,
+  ) {
     // 1. 解析标签映射 <label id="..." name="..."/>
     final labels = <String, String>{};
     for (final labelEl in doc.findAllElements('label')) {
@@ -306,7 +320,11 @@ class SicXmlCsvParser {
     );
   }
 
-  static SicParsedDatabase parseCsv(String csvContent) {
+  static SicParsedDatabase parseCsv(
+    String csvContent, {
+    bool useRust = const bool.fromEnvironment('SAFECODE_RUST_BETA'),
+  }) {
+    if (useRust) return _readNativeCsv(csvContent);
     final rows = parseCsvRows(csvContent);
     if (rows.length < 2) {
       throw const SicImportException(
@@ -400,6 +418,113 @@ class SicXmlCsvParser {
 
     return SicParsedDatabase(format: SicFileFormat.csv, cards: cards);
   }
+
+  static SicParsedDatabase _readNativeCsv(String input) {
+    final rows = (_parseNative(input, csv: true) as List).cast<Map<String, dynamic>>();
+    final now = DateTime.now().toUtc();
+    return SicParsedDatabase(
+      format: SicFileFormat.csv,
+      cards: rows.map((row) {
+        final uuid = _uuid.v4();
+        final extraFields = {
+          for (final pair in (row['extraFields'] as List).cast<List>())
+            pair[0] as String: pair[1] as String,
+        };
+        return SicParsedCard(
+          sourceUuid: uuid,
+          title: row['title'] as String,
+          itemType: VaultItemType.fromCode(row['itemType'] as int),
+          createdAt: now,
+          updatedAt: now,
+          unmappedFieldNames: (row['unmappedFieldNames'] as List).cast<String>(),
+          payload: VaultItemPayload.fromJson({
+            ...row,
+            'extraFields': extraFields,
+            'importSourceId': 'sic-csv:$uuid',
+          }),
+        );
+      }).toList(),
+    );
+  }
+
+  static Object? _parseNative(String source, {required bool csv}) {
+    final result = RustVaultCrypto.open().parseSafeInCloud(source, csv: csv);
+    return switch (result.status) {
+      0 => result.data,
+      2 => throw const SicImportException(
+        SicImportErrorCode.xxeBlocked, '检测到潜在危险的 XML DOCTYPE/ENTITY 声明',
+      ),
+      3 => throw const SicImportException(
+        SicImportErrorCode.invalidFormat, '导入文件超过解析大小或结构上限',
+      ),
+      4 => throw const SicImportException(
+        SicImportErrorCode.attachmentTooLarge, 'SafeInCloud 附件超过 50 MiB 限制',
+      ),
+      _ => throw SicImportException(
+        SicImportErrorCode.invalidFormat, csv ? 'CSV 解析失败' : 'XML 解析失败',
+      ),
+    };
+  }
+
+  static SicParsedDatabase _readNativeXml(
+    String input,
+    SicFileFormat sourceFormat,
+    int? schemaVersion,
+  ) {
+    final result = _parseNative(input, csv: false) as Map<String, dynamic>;
+    return SicParsedDatabase(
+      format: sourceFormat,
+      schemaVersion: schemaVersion,
+      labels: _nativePairs(result['labels']),
+      warnings: (result['warnings'] as List).cast<String>(),
+      cards: (result['cards'] as List).cast<Map<String, dynamic>>().map((row) {
+        final uuid = row['sourceUuid'] as String? ?? _uuid.v4();
+        final updatedAt = _parseTimestamp(row['updated'] as String?) ?? DateTime.now().toUtc();
+        final createdAt = _parseTimestamp(row['created'] as String?) ?? updatedAt;
+        return SicParsedCard(
+          sourceUuid: uuid,
+          title: row['title'] as String,
+          itemType: VaultItemType.fromCode(row['itemType'] as int),
+          isFavorite: row['isFavorite'] as bool,
+          isDeleted: row['isDeleted'] as bool,
+          isTemplate: row['isTemplate'] as bool,
+          createdAt: createdAt,
+          updatedAt: updatedAt,
+          unmappedFieldNames: (row['unmappedFieldNames'] as List).cast<String>(),
+          attachments: [
+            for (final att in (row['attachments'] as List).cast<Map<String, dynamic>>())
+              SicRawAttachment(
+                fileName: att['fileName'] as String,
+                mimeType: att['mimeType'] as String,
+                bytes: base64Decode(att['base64'] as String),
+              ),
+          ],
+          payload: VaultItemPayload.fromJson({
+            ...row,
+            'attachments': const [],
+            'extraFields': _nativePairs(row['extraFields']),
+            'importSourceId': 'sic:$uuid',
+            'customFields': [
+              for (final field in (row['customFields'] as List).cast<Map<String, dynamic>>())
+                {...field, 'id': _uuid.v4()},
+            ],
+            'passwordHistory': [
+              for (final entry in (row['passwordHistory'] as List).cast<Map<String, dynamic>>())
+                PasswordHistoryEntry(
+                  password: entry['password'] as String,
+                  changedAt: _parseTimestamp(entry['date'] as String?) ?? updatedAt,
+                ).toJson(),
+            ],
+          }),
+        );
+      }).toList(),
+    );
+  }
+
+  static Map<String, String> _nativePairs(Object? encoded) => {
+    for (final pair in (encoded as List).cast<List>())
+      pair[0] as String: pair[1] as String,
+  };
 
   /// RFC 4180 CSV 解析器（支持双引号内换行与转义双引号）
   static List<List<String>> parseCsvRows(String input) {

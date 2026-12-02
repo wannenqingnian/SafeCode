@@ -3,6 +3,8 @@ import 'dart:typed_data';
 
 import 'package:cryptography/cryptography.dart' as crypto;
 
+import 'rust_argon2_ffi.dart';
+
 enum TotpAlgorithm { sha1, sha256, sha512 }
 
 class TotpConfig {
@@ -27,6 +29,29 @@ class TotpConfig {
     final trimmed = input.trim();
     if (trimmed.isEmpty) return null;
 
+    if (TotpEngine._rustAvailable) {
+      try {
+        final parsed = RustVaultCrypto.open().totpParseUri(trimmed);
+        if (parsed == null) return null;
+        return TotpConfig(
+          secretBase32: parsed['secretBase32'] as String,
+          issuer: parsed['issuer'] as String?,
+          accountName: parsed['accountName'] as String?,
+          digits: parsed['digits'] as int,
+          period: parsed['period'] as int,
+          algorithm: switch (parsed['algorithm']) {
+            'SHA256' => TotpAlgorithm.sha256,
+            'SHA512' => TotpAlgorithm.sha512,
+            _ => TotpAlgorithm.sha1,
+          },
+        );
+      } on FormatException {
+        return null;
+      } catch (_) {
+        // An unavailable or older native library falls back to the Dart parser.
+      }
+    }
+
     if (trimmed.toLowerCase().startsWith('otpauth://')) {
       final uri = Uri.tryParse(trimmed);
       if (uri == null || uri.host.toLowerCase() != 'totp') return null;
@@ -44,7 +69,8 @@ class TotpConfig {
 
       final digits = int.tryParse(uri.queryParameters['digits'] ?? '') ?? 6;
       final period = int.tryParse(uri.queryParameters['period'] ?? '') ?? 30;
-      final algoRaw = (uri.queryParameters['algorithm'] ?? 'SHA1').toUpperCase();
+      final algoRaw = (uri.queryParameters['algorithm'] ?? 'SHA1')
+          .toUpperCase();
       final algorithm = switch (algoRaw) {
         'SHA256' => TotpAlgorithm.sha256,
         'SHA512' => TotpAlgorithm.sha512,
@@ -72,9 +98,16 @@ class TotpConfig {
 class TotpEngine {
   static const _base32Alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
 
+  /// Rust 原生库可用时优先使用原生实现，无原生库时回退到纯 Dart。
+  static bool get _rustAvailable =>
+      const bool.fromEnvironment('SAFECODE_RUST_BETA') &&
+      RustArgon2Ffi.isAvailable;
+
   static Uint8List decodeBase32(String input) {
-    final cleaned =
-        input.toUpperCase().replaceAll(RegExp(r'[\s\-=]'), '');
+    if (_rustAvailable) {
+      return RustVaultCrypto.open().totpDecodeBase32(input);
+    }
+    final cleaned = input.toUpperCase().replaceAll(RegExp(r'[\s\-=]'), '');
     final out = <int>[];
     var buffer = 0;
     var bitsLeft = 0;
@@ -94,13 +127,24 @@ class TotpEngine {
     return Uint8List.fromList(out);
   }
 
-  static Future<String> generateCode(
-    TotpConfig config, {
-    DateTime? now,
-  }) async {
+  static Future<String> generateCode(TotpConfig config, {DateTime? now}) async {
     final timestampSec =
         (now ?? DateTime.now().toUtc()).millisecondsSinceEpoch ~/ 1000;
     final counter = timestampSec ~/ config.period;
+
+    if (_rustAvailable) {
+      final algorithmId = switch (config.algorithm) {
+        TotpAlgorithm.sha1 => 1,
+        TotpAlgorithm.sha256 => 2,
+        TotpAlgorithm.sha512 => 3,
+      };
+      return RustVaultCrypto.open().totpCode(
+        algorithmId: algorithmId,
+        secret: decodeBase32(config.secretBase32),
+        counter: counter,
+        digits: config.digits,
+      );
+    }
 
     final counterBytes = Uint8List(8);
     var value = counter;
@@ -122,7 +166,8 @@ class TotpEngine {
     );
     final hash = mac.bytes;
     final offset = hash.last & 0x0F;
-    final binary = ((hash[offset] & 0x7F) << 24) |
+    final binary =
+        ((hash[offset] & 0x7F) << 24) |
         ((hash[offset + 1] & 0xFF) << 16) |
         ((hash[offset + 2] & 0xFF) << 8) |
         (hash[offset + 3] & 0xFF);

@@ -121,10 +121,12 @@ void main() {
           child: const MaterialApp(home: HomeShell()),
         ),
       );
-      await tester.pumpAndSettle();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
       expect(find.text('Account 0').hitTestable(), findsOneWidget);
       await tester.tap(find.text('Z').hitTestable());
-      await tester.pumpAndSettle();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 600));
       expect(find.text('Zebra entry').hitTestable(), findsOneWidget);
       final nav = tester.widget<NavigationBar>(find.byType(NavigationBar));
       expect(nav.selectedIndex, 0);
@@ -133,7 +135,8 @@ void main() {
             .text((nav.destinations.first as NavigationDestination).label)
             .hitTestable(),
       );
-      await tester.pumpAndSettle();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 600));
       expect(find.text('Account 0').hitTestable(), findsOneWidget);
     },
   );
@@ -241,6 +244,23 @@ void main() {
             ),
             home: Builder(
               builder: (context) => Scaffold(
+                extendBody: true,
+                bottomNavigationBar: LiquidGlassNavBar(
+                  selectedIndex: 0,
+                  onDestinationSelected: (_) {},
+                  destinations: const [
+                    LiquidGlassNavDestination(
+                      icon: Icons.lock_outline,
+                      selectedIcon: Icons.lock,
+                      label: 'Vault',
+                    ),
+                    LiquidGlassNavDestination(
+                      icon: Icons.settings_outlined,
+                      selectedIcon: Icons.settings,
+                      label: 'Settings',
+                    ),
+                  ],
+                ),
                 body: TextButton(
                   onPressed: () =>
                       Navigator.of(context)
@@ -253,15 +273,23 @@ void main() {
         ),
       );
       final backdrop = tester.element(find.byType(LiquidGlassBackdrop));
+      void expectGlassScaffold() {
+        final theme = Theme.of(tester.element(find.byType(Scaffold)));
+        expect(theme.scaffoldBackgroundColor, Colors.transparent);
+        expect(theme.cardTheme.color!.a, lessThan(1));
+      }
+
       await tester.tap(find.text('Open vault item'));
       await tester.pump();
       expect(find.byType(ItemDetailScreen), findsOneWidget);
+      expectGlassScaffold();
       expect(find.text('Open vault item'), findsNothing);
       expect(tester.element(find.byType(LiquidGlassBackdrop)), same(backdrop));
 
       await tester.tap(find.byTooltip('编辑'));
       await tester.pump();
       expect(find.text('编辑卡片'), findsOneWidget);
+      expectGlassScaffold();
       expect(appScans, 0);
       expect(find.byType(ItemDetailScreen), findsNothing);
       expect(tester.element(find.byType(LiquidGlassBackdrop)), same(backdrop));
@@ -269,10 +297,20 @@ void main() {
       nav.currentState!.pop();
       await tester.pump();
       expect(find.byType(ItemDetailScreen), findsOneWidget);
+      expectGlassScaffold();
       expect(find.text('编辑卡片'), findsNothing);
       nav.currentState!.pop();
       await tester.pump();
       expect(find.text('Open vault item'), findsOneWidget);
+      expect(find.byType(LiquidGlassNavBar), findsOneWidget);
+      expect(
+        find.descendant(
+          of: find.byType(LiquidGlassNavBar),
+          matching: find.byType(BackdropFilter),
+        ),
+        findsOneWidget,
+      );
+      expectGlassScaffold();
       expect(find.byType(ItemDetailScreen), findsNothing);
       expect(tester.element(find.byType(LiquidGlassBackdrop)), same(backdrop));
     },

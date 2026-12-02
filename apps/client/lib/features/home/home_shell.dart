@@ -29,6 +29,7 @@ class _HomeShellState extends ConsumerState<HomeShell>
     with WidgetsBindingObserver {
   int _selectedIndex = 0;
   final _vaultTopRequest = ValueNotifier(0);
+  late final _vaultPage = VaultListScreen(topRequest: _vaultTopRequest);
 
   bool _autofillDialogOpen = false;
 
@@ -506,11 +507,19 @@ class _HomeShellState extends ConsumerState<HomeShell>
 
   @override
   Widget build(BuildContext context) {
-    final themeState = ref.watch(appThemeProvider);
-    final s = AppStrings(themeState.locale);
+    final (locale, liquidGlass, navigationCollapsed) = ref.watch(
+      appThemeProvider.select(
+        (state) => (
+          state.locale,
+          state.liquidGlass,
+          state.collapsedVaultPanels.contains('navigation'),
+        ),
+      ),
+    );
+    final s = AppStrings(locale);
 
     final pages = [
-      VaultListScreen(topRequest: _vaultTopRequest),
+      _vaultPage,
       const GeneratorScreen(),
       const SecurityCenterScreen(),
       const SettingsScreen(),
@@ -573,14 +582,12 @@ class _HomeShellState extends ConsumerState<HomeShell>
             builder: (context, constraints) {
               final isDesktopOrTablet = constraints.maxWidth >= 760;
               final canExpandSidebar = constraints.maxWidth >= 1080;
-              final isWideDesktop =
-                  canExpandSidebar &&
-                  !themeState.collapsedVaultPanels.contains('navigation');
+              final isWideDesktop = canExpandSidebar && !navigationCollapsed;
 
               if (isDesktopOrTablet) {
                 final theme = Theme.of(context);
                 final isDark = theme.brightness == Brightness.dark;
-                final railBg = themeState.liquidGlass
+                final railBg = liquidGlass
                     ? (isDark
                           ? const Color(0x99111827)
                           : const Color(0xB8FFFFFF))
@@ -614,7 +621,7 @@ class _HomeShellState extends ConsumerState<HomeShell>
                 ];
 
                 final desktopPages = [
-                  VaultListScreen(topRequest: _vaultTopRequest),
+                  _vaultPage,
                   Center(
                     child: ConstrainedBox(
                       constraints: const BoxConstraints(maxWidth: 880),
@@ -837,7 +844,7 @@ class _HomeShellState extends ConsumerState<HomeShell>
                                           .withValues(alpha: 0.45),
                                     ),
                                     Tooltip(
-                                      message: themeState.liquidGlass
+                                      message: liquidGlass
                                           ? ui(context, "关闭液态玻璃主题")
                                           : ui(context, "开启液态玻璃主题"),
                                       child: Material(
@@ -850,7 +857,7 @@ class _HomeShellState extends ConsumerState<HomeShell>
                                           onTap: () => ref
                                               .read(appThemeProvider.notifier)
                                               .setLiquidGlass(
-                                                !themeState.liquidGlass,
+                                                !liquidGlass,
                                               ),
                                           child: Padding(
                                             padding: EdgeInsets.symmetric(
@@ -865,13 +872,13 @@ class _HomeShellState extends ConsumerState<HomeShell>
                                                   : MainAxisAlignment.center,
                                               children: [
                                                 Icon(
-                                                  themeState.liquidGlass
+                                                    liquidGlass
                                                       ? Icons
                                                             .auto_awesome_rounded
                                                       : Icons
                                                             .auto_awesome_outlined,
                                                   size: 19,
-                                                  color: themeState.liquidGlass
+                                                  color: liquidGlass
                                                       ? theme
                                                             .colorScheme
                                                             .primary
@@ -979,9 +986,9 @@ class _HomeShellState extends ConsumerState<HomeShell>
               }
 
               return Scaffold(
-                extendBody: themeState.liquidGlass,
+                extendBody: liquidGlass,
                 body: IndexedStack(index: _selectedIndex, children: pages),
-                bottomNavigationBar: themeState.liquidGlass
+                bottomNavigationBar: liquidGlass
                     ? LiquidGlassNavBar(
                         selectedIndex: _selectedIndex,
                         onDestinationSelected: _selectDestination,

@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { generateKeyPairSync, verify } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import http from 'node:http';
 import test from 'node:test';
 import { classifyField, decideCredentialAction, parseCardExpiry } from '../autofill_core.js';
@@ -6,6 +8,134 @@ import { callBridgeRpc, pairWithDesktop } from '../bridge_client.js';
 import { decryptJson, encryptJson, generateSecurePassword } from '../crypto.js';
 import { matchCredentialUrl } from '../domain.js';
 import { isValidRpIdForOrigin } from '../webauthn_core.js';
+import {
+  argon2id,
+  evaluate_password_strength,
+  hkdf_sha256,
+  initSync,
+  open_auto_backup_v2,
+  open_encrypted_backup,
+  parse_kdbx_header,
+  seal_auto_backup_v2,
+  seal_encrypted_backup,
+  sign_es256,
+} from '../wasm/safecode_wasm.js';
+
+initSync({ module: readFileSync(new URL('../wasm/safecode_wasm_bg.wasm', import.meta.url)) });
+
+test('WA[已脱敏] encrypted backup round-trips and authenticates the password', () => {
+  const snapshot = new TextEncoder().encode(
+    '{"version":3,"vaults":[],"folders":[],"items":[]}',
+  );
+  const password = new TextEncoder().encode('Synthetic backup password');
+  const salt = crypto.getRandomValues(new Uint8Array(32));
+  const envelope = seal_encrypted_backup(
+    snapshot,
+    password,
+    1024,
+    1,
+    1,
+    salt,
+    false,
+  );
+  const parsed = JSON.parse(new TextDecoder().decode(envelope));
+  assert.equal(parsed.magic, 'SAFECODE_BAK');
+  assert.equal(parsed.version, 3);
+  assert.deepEqual(open_encrypted_backup(envelope, password, false), snapshot);
+  assert.throws(
+    () => open_encrypted_backup(
+      envelope,
+      new TextEncoder().encode('Incorrect backup password'),
+      false,
+    ),
+    /authentication_failed/,
+  );
+});
+
+test('WA[已脱敏] v2 automatic backup derives and opens the same key envelope', () => {
+  const encoder = new TextEncoder();
+  const snapshot = encoder.encode(
+    '{"version":3,"vaults":[],"folders":[],"items":[]}',
+  );
+  const password = encoder.encode('Synthetic automatic password');
+  const salt = crypto.getRandomValues(new Uint8Array(16));
+  const argon = argon2id(password, salt, 1024, 1, 1);
+  const empty = new Uint8Array();
+  const master = hkdf_sha256(
+    argon,
+    empty,
+    encoder.encode('safecode-v2-master'),
+  );
+  const mek = hkdf_sha256(
+    master,
+    empty,
+    encoder.encode('safecode-v2-mek'),
+  );
+  const backupKey = hkdf_sha256(
+    mek,
+    encoder.encode('safecode:autobackup-salt:v1'),
+    encoder.encode('safecode:autobackup-key:v2'),
+  );
+  const kdf = JSON.stringify({
+    algo: 'argon2id',
+    memoryKiB: 1024,
+    iterations: 1,
+    parallelism: 1,
+    salt: Buffer.from(salt).toString('base64'),
+  });
+  const envelope = seal_auto_backup_v2(
+    snapshot,
+    backupKey,
+    encoder.encode(kdf),
+  );
+  argon.fill(0);
+  master.fill(0);
+  mek.fill(0);
+  backupKey.fill(0);
+  const parsed = JSON.parse(new TextDecoder().decode(envelope));
+  assert.equal(parsed.magic, 'SAFECODE_AUTOBACKUP_V2');
+  assert.deepEqual(open_auto_backup_v2(envelope, password, false), snapshot);
+  assert.throws(
+    () => open_auto_backup_v2(
+      envelope,
+      encoder.encode('Incorrect automatic password'),
+      false,
+    ),
+    /authentication_failed/,
+  );
+});
+
+test('WASM parses KeePass header ranges without reading payload bytes', () => {
+  const file = Uint8Array.of(3, 217, 162, 154, 103, 251, 75, 181, 1, 0, 3, 0,
+    4, 2, 0, 10, 20, 0, 0, 0, 255);
+  const header = JSON.parse(new TextDecoder().decode(parse_kdbx_header(file)));
+  assert.deepEqual(header, { major: 3, minor: 1, end: 20, fields: { 4: [15, 2] }, kdf: null });
+  assert.throws(() => parse_kdbx_header(file.subarray(0, 19)), /invalid_kdbx_header/);
+});
+
+test('WASM ES256 accepts a standard PKCS#8 key and emits a verifiable DER signature', () => {
+  const { privateKey, publicKey } = generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
+  const pkcs8 = privateKey.export({ type: 'pkcs8', format: 'der' });
+  const message = Buffer.from('synthetic assertion');
+  try {
+    const signature = sign_es256(pkcs8, message);
+    assert.equal(verify('sha256', message, publicKey, signature), true);
+    assert.equal(verify('sha256', Buffer.from('different challenge'), publicKey, signature), false);
+  } finally {
+    pkcs8.fill(0);
+  }
+});
+
+test('WASM exposes password strength scores and feedback flags', () => {
+  const result = evaluate_password_strength(Uint16Array.of(0x5bc6));
+  try {
+    assert.equal(result.score, 4);
+    assert.equal(result.entropy_bits, 3.8);
+    assert.equal(result.feedback, 14);
+  } finally {
+    result.free();
+  }
+});
 
 test('Anti-phishing URL matcher requires the exact HTTPS origin', () => {
   assert.equal(
@@ -29,14 +159,47 @@ test('Anti-phishing URL matcher requires the exact HTTPS origin', () => {
   assert.equal(matchCredentialUrl('https://github.com:443', 'github.com').matched, true);
 });
 
-test('Web Crypto AES-256-GCM encrypt/decrypt round-trip and wrong-password rejection', async () => {
-  const pwd = generateSecurePassword(20);
-  assert.equal(pwd.length, 20);
+test('Rust vault reads legacy Web Crypto boxes and writes compatible ciphertext', async () => {
+  const password = 'Synthetic master 密码';
+  const items = [{ title: 'Synthetic fixture', password: 'example' }];
+  const enc = new TextEncoder();
+  const salt = crypto.getRandomValues(new Uint8Array(16));
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const saltKey = await crypto.subtle.importKey('raw', enc.encode(password), 'PBKDF2', false, ['deriveKey']);
+  const key = await crypto.subtle.deriveKey(
+    { name: 'PBKDF2', salt, iterations: 200000, hash: 'SHA-256' },
+    saltKey, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt'],
+  );
+  const legacy = await crypto.subtle.encrypt(
+    { name: 'AES-GCM', iv }, key, enc.encode(JSON.stringify(items)),
+  );
+  assert.deepEqual(await decryptJson({
+    v: 1, salt: Buffer.from(salt).toString('base64'), iv: Buffer.from(iv).toString('base64'),
+    ct: Buffer.from(legacy).toString('base64'),
+  }, password), items);
+
+  const { deriveAesKey, encryptJsonWithKey } = await import('../crypto.js');
+  const written = await encryptJsonWithKey(items, await deriveAesKey(password, salt), salt);
+  const decoded = await crypto.subtle.decrypt(
+    { name: 'AES-GCM', iv: Buffer.from(written.iv, 'base64') },
+    key, Buffer.from(written.ct, 'base64'),
+  );
+  assert.deepEqual(JSON.parse(new TextDecoder().decode(decoded)), items);
+});
+
+test('Rust AES-256-GCM round-trip and wrong-password rejection', async () => {
   const box = await encryptJson([{ title: 'Bank', password: 'Secret#123' }], 'Master#2026');
   assert.equal(JSON.stringify(box).includes('Secret#123'), false);
   const plain = await decryptJson(box, 'Master#2026');
   assert.equal(plain[0].password, 'Secret#123');
   await assert.rejects(() => decryptJson(box, 'WrongPassword'));
+});
+
+test('WASM password generator uses the extension alphabet and bounds length', async () => {
+  const password = await generateSecurePassword(128);
+  assert.match(password, /^[A-Za-z2-9!@#$%^&*()_=+\-]{128}$/);
+  assert.doesNotMatch(password, /[IOl]/);
+  await assert.rejects(generateSecurePassword(129), RangeError);
 });
 
 test('Filling rechecks current document and lock, while quick unlock stays in session memory', async (t) => {
@@ -261,7 +424,17 @@ test('Credential action detector distinguishes save, update, and unchanged passw
   assert.equal(save.action, 'save');
 });
 
-test('Bridge client completes ECDH P-256 + HKDF-SHA256 + AES-256-GCM pairing and encrypted RPC', async () => {
+test('Bridge client rejects a low-order X25519 peer key', async () => {
+  await assert.rejects(pairWithDesktop({
+    pairingCode: '123456',
+    fetchImpl: async () => ({
+      ok: true,
+      json: async () => ({ ok: true, serverPublicKey: Buffer.alloc(32).toString('base64') }),
+    }),
+  }), /invalid_input/);
+});
+
+test('Rust/WASM bridge interoperates with Web Crypto for X25519 pairing and encrypted RPC', async () => {
   const enc = new TextEncoder();
   const dec = new TextDecoder();
   const pairingCode = '482915';

@@ -1,10 +1,12 @@
 import 'dart:convert';
+import 'dart:isolate';
 import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:archive/archive.dart';
 import 'package:cryptography/cryptography.dart' as crypto;
 
+import '../../crypto/rust_argon2_ffi.dart';
 import 'sic_models.dart';
 
 /// SafeInCloud 原生加密数据库 (.db) 二进制格式探测器与本地解密器
@@ -22,9 +24,25 @@ class SicDbCodec {
   static final _aesCbc = crypto.AesCbc.with256bits(
     macAlgorithm: crypto.MacAlgorithm.empty,
   );
+  static final _rust = const bool.fromEnvironment('SAFECODE_RUST_BETA')
+      ? RustVaultCrypto.open()
+      : null;
 
   /// 自动识别文件格式与版本（基于文件头魔数/内容，不依赖扩展名）
   static SicDetectedHeader detectHeader(Uint8List bytes, {String? fileName}) {
+    final rust = _rust;
+    if (rust != null) {
+      final detected = rust.detectSafeInCloud(bytes, fileName ?? '');
+      return SicDetectedHeader(
+        format: SicFileFormat.values.byName(
+          detected['format'] as String? ?? SicFileFormat.unknown.name,
+        ),
+        magic: detected['magic'] as int?,
+        schemaVersion: detected['schemaVersion'] as int?,
+        isVerifiedVersion: detected['isVerifiedVersion'] as bool? ?? false,
+        description: detected['description'] as String? ?? '无法识别的文件格式',
+      );
+    }
     if (bytes.length >= 3) {
       final magic = bytes[0] | (bytes[1] << 8);
       final sver = bytes[2];
@@ -44,7 +62,9 @@ class SicDbCodec {
 
     // 检查是否为 UTF-8 XML
     final prefixLen = min(bytes.length, 512);
-    final prefixText = utf8.decode(bytes.sublist(0, prefixLen), allowMalformed: true).trimLeft();
+    final prefixText = utf8
+        .decode(bytes.sublist(0, prefixLen), allowMalformed: true)
+        .trimLeft();
     if (prefixText.startsWith('<?xml') ||
         prefixText.startsWith('<database') ||
         prefixText.startsWith('\uFEFF<?xml') ||
@@ -80,6 +100,53 @@ class SicDbCodec {
     required String masterPassword,
     int maxDecompressedBytes = defaultMaxDecompressedBytes,
   }) async {
+    if (const bool.fromEnvironment('SAFECODE_RUST_BETA')) {
+      if (maxDecompressedBytes < 0) {
+        throw ArgumentError.value(maxDecompressedBytes, 'maxDecompressedBytes');
+      }
+      return Isolate.run(() {
+        final password = Uint8List.fromList(utf8.encode(masterPassword));
+        try {
+          final result = RustVaultCrypto.open().decryptSafeInCloud(
+            fileBytes,
+            password,
+            maxDecompressedBytes,
+          );
+          final xml = result.xml;
+          if (xml != null) {
+            try {
+              return (schemaVersion: 1, xmlContent: utf8.decode(xml));
+            } finally {
+              _zeroize(xml);
+            }
+          }
+          throw switch (result.status) {
+            1 => const SicImportException(
+              SicImportErrorCode.invalidFormat,
+              '文件头魔数不匹配',
+            ),
+            2 => const SicImportException(
+              SicImportErrorCode.unsupportedVersion,
+              'SafeInCloud 数据库版本尚未通过兼容性验证',
+            ),
+            4 => const SicImportException(
+              SicImportErrorCode.invalidPassword,
+              '主密码错误或文件头已损坏',
+            ),
+            5 => const SicImportException(
+              SicImportErrorCode.decompressionLimitExceeded,
+              '解压后数据超过安全上限',
+            ),
+            _ => const SicImportException(
+              SicImportErrorCode.corruptedFile,
+              'SafeInCloud 数据库已损坏',
+            ),
+          };
+        } finally {
+          _zeroize(password);
+        }
+      });
+    }
     if (fileBytes.length < 16) {
       throw const SicImportException(
         SicImportErrorCode.corruptedFile,
@@ -127,7 +194,12 @@ class SicDbCodec {
 
     try {
       // 1. 外层密钥派生：PBKDF2-HMAC-SHA1 (10,000 次迭代, 32 字节 AES-256 密钥)
-      skey = await _pbkdf2Sha1(passwordBytes, salt, iterations: 10000, length: 32);
+      skey = await _pbkdf2Sha1(
+        passwordBytes,
+        salt,
+        iterations: 10000,
+        length: 32,
+      );
 
       // 2. 解密内层元数据块
       try {
@@ -210,7 +282,12 @@ class SicDbCodec {
     final pass2 = randBytes(32);
 
     final passwordBytes = Uint8List.fromList(utf8.encode(masterPassword));
-    final skey = await _pbkdf2Sha1(passwordBytes, salt, iterations: 10000, length: 32);
+    final skey = await _pbkdf2Sha1(
+      passwordBytes,
+      salt,
+      iterations: 10000,
+      length: 32,
+    );
     final check = await _pbkdf2Sha1(pass2, salt2, iterations: 1000, length: 32);
 
     final innerBuf = BytesBuilder()
@@ -222,7 +299,8 @@ class SicDbCodec {
       ..add(check);
     final encBlock = await _aesCbcEncrypt(innerBuf.toBytes(), skey, iv);
 
-    final zlibBytes = rawZlibPayloadOverride ??
+    final zlibBytes =
+        rawZlibPayloadOverride ??
         Uint8List.fromList(const ZLibEncoder().encode(utf8.encode(xmlContent)));
     final encPayload = await _aesCbcEncrypt(zlibBytes, pass2, iv2);
 
@@ -248,7 +326,10 @@ class SicDbCodec {
   }) {
     try {
       final outStream = OutputMemoryStream();
-      const ZLibDecoder().decodeStream(InputMemoryStream(compressed), outStream);
+      const ZLibDecoder().decodeStream(
+        InputMemoryStream(compressed),
+        outStream,
+      );
       final bytes = outStream.getBytes();
       if (bytes.length > maxOutputBytes) {
         throw SicImportException(
@@ -303,15 +384,8 @@ class SicDbCodec {
     Uint8List key,
     Uint8List iv,
   ) async {
-    final box = crypto.SecretBox(
-      ciphertext,
-      nonce: iv,
-      mac: crypto.Mac.empty,
-    );
-    final plain = await _aesCbc.decrypt(
-      box,
-      secretKey: crypto.SecretKey(key),
-    );
+    final box = crypto.SecretBox(ciphertext, nonce: iv, mac: crypto.Mac.empty);
+    final plain = await _aesCbc.decrypt(box, secretKey: crypto.SecretKey(key));
     return Uint8List.fromList(plain);
   }
 

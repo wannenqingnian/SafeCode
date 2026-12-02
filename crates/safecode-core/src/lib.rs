@@ -1,6 +1,31 @@
-use argon2::{Algorithm, Argon2, Params, Version};
+pub mod cloud_sync;
+pub mod crypto;
+pub mod encrypted_backup;
+pub mod general_import;
+pub mod item_seal;
+pub mod kdbx_crypto;
+pub mod kdbx_header;
+pub mod kdbx_import;
+pub mod kdbx_stream;
+pub mod kdbx_xml;
+pub mod master_key;
+pub mod onepux;
+pub mod passkey;
+pub mod password_generator;
+pub mod recovery_key;
+pub mod safeincloud;
+pub mod safeincloud_import;
+pub mod safeincloud_parser;
+pub mod security_audit;
+#[cfg(all(feature = "vault-sqlite", not(target_arch = "wasm32")))]
+pub mod sqlite_vault;
+pub mod totp;
+#[cfg(not(target_arch = "wasm32"))]
+mod vault_ffi;
+pub mod vault_snapshot;
+
 use std::slice;
-use zeroize::Zeroize;
+use zeroize::Zeroizing;
 
 /// SafeCode Native Rust Cryptographic Core (C-ABI FFI for Android/iOS/Desktop)
 ///
@@ -10,8 +35,12 @@ use zeroize::Zeroize;
 ///  -1  -> invalid pointer or length
 ///  -2  -> invalid Argon2id parameters
 ///  -3  -> Argon2id derivation failed
+///
+/// # Safety
+/// Input pointers must be readable and the output writable for their specified lengths.
+/// Output may not alias either input.
 #[no_mangle]
-pub extern "C" fn safecode_argon2id_derive(
+pub unsafe extern "C" fn safecode_argon2id_derive(
     password_ptr: *const u8,
     password_len: usize,
     salt_ptr: *const u8,
@@ -25,7 +54,11 @@ pub extern "C" fn safecode_argon2id_derive(
     if password_ptr.is_null() || salt_ptr.is_null() || out_ptr.is_null() {
         return -1;
     }
-    if salt_len < 8 || out_len < 16 || out_len > 128 {
+    if salt_len < 8
+        || !(16..=128).contains(&out_len)
+        || password_len > isize::MAX as usize
+        || salt_len > isize::MAX as usize
+    {
         return -1;
     }
 
@@ -33,24 +66,22 @@ pub extern "C" fn safecode_argon2id_derive(
     let salt = unsafe { slice::from_raw_parts(salt_ptr, salt_len) };
     let out = unsafe { slice::from_raw_parts_mut(out_ptr, out_len) };
 
-    let params = match Params::new(memory_kib, iterations, parallelism, Some(out_len)) {
-        Ok(p) => p,
-        Err(_) => return -2,
-    };
-    let argon2 = Argon2::new(Algorithm::Argon2id, Version::V0x13, params);
-
-    let mut tmp = vec![0u8; out_len];
-    let res = argon2.hash_password_into(password, salt, &mut tmp);
-    match res {
+    let mut tmp = Zeroizing::new(vec![0u8; out_len]);
+    match crypto::argon2id_into(
+        password,
+        salt,
+        memory_kib,
+        iterations,
+        parallelism,
+        &mut tmp,
+    ) {
         Ok(()) => {
             out.copy_from_slice(&tmp);
-            tmp.zeroize();
             0
         }
-        Err(_) => {
-            tmp.zeroize();
-            -3
-        }
+        Err(crypto::Argon2Error::InvalidLength) => -1,
+        Err(crypto::Argon2Error::InvalidParams) => -2,
+        Err(crypto::Argon2Error::DerivationFailed) => -3,
     }
 }
 

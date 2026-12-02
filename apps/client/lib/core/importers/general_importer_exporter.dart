@@ -6,6 +6,7 @@ import 'package:xml/xml.dart';
 
 import '../crypto/crypto_engine.dart';
 import '../crypto/crypto_models.dart';
+import '../crypto/rust_argon2_ffi.dart';
 import '../vault/vault_models.dart';
 import '../vault/vault_repository.dart';
 import 'safeincloud/sic_xml_csv_parser.dart';
@@ -29,15 +30,16 @@ enum GeneralImportSource {
 
 /// 通用导入导出与本地加密备份服务 (.safecode.bak)
 class GeneralImporterExporter {
-  static const maxEncryptedBackupBytes = VaultRepository.maxEncryptedBackupBytes;
-  GeneralImporterExporter({
-    required this.repo,
-    required this.crypto,
-  });
+  static const maxEncryptedBackupBytes =
+      VaultRepository.maxEncryptedBackupBytes;
+  GeneralImporterExporter({required this.repo, required this.crypto});
 
   final VaultRepository repo;
   final CryptoEngine crypto;
   static const _uuid = Uuid();
+  static bool get _useRust =>
+      const bool.fromEnvironment('SAFECODE_RUST_BETA') &&
+      RustArgon2Ffi.isAvailable;
 
   /// 创建本地端到端加密备份 (.safecode.bak)
   Future<Uint8List> createEncryptedBackup({
@@ -52,24 +54,41 @@ class GeneralImporterExporter {
       );
     }
 
-    final kdf = kdfParamsOverride ??
-        KdfParams(
-          memoryKiB: KdfParams.minProductionMemoryKiB,
-          iterations: KdfParams.minProductionIterations,
-          parallelism: 1,
-          salt: crypto.generateRandomBytes(32),
-        );
-    final material = await crypto.deriveMasterKeyMaterial(
-      masterPassword: backupPassword,
-      params: kdf,
-      enforceMinParams: enforceMinKdfParams,
-    );
-
     Uint8List? plainBytes;
+    MasterKeyMaterial? material;
     try {
-      plainBytes = Uint8List.fromList(utf8.encode(
-        jsonEncode(await repo.exportBackupSnapshot()),
-      ));
+      plainBytes = Uint8List.fromList(
+        utf8.encode(jsonEncode(await repo.exportBackupSnapshot())),
+      );
+      final native = crypto is DartCryptoEngine
+          ? (crypto as DartCryptoEngine).nativeCore
+          : null;
+      if (native != null) {
+        final kdf = kdfParamsOverride;
+        return native.sealEncryptedBackup(
+          snapshot: plainBytes,
+          password: backupPassword,
+          memoryKiB: kdf?.memoryKiB ?? KdfParams.minProductionMemoryKiB,
+          iterations: kdf?.iterations ?? KdfParams.minProductionIterations,
+          parallelism: kdf?.parallelism ?? 1,
+          salt: kdf?.salt,
+          enforceMinimum: enforceMinKdfParams,
+        );
+      }
+
+      final kdf =
+          kdfParamsOverride ??
+          KdfParams(
+            memoryKiB: KdfParams.minProductionMemoryKiB,
+            iterations: KdfParams.minProductionIterations,
+            parallelism: 1,
+            salt: crypto.generateRandomBytes(32),
+          );
+      material = await crypto.deriveMasterKeyMaterial(
+        masterPassword: backupPassword,
+        params: kdf,
+        enforceMinParams: enforceMinKdfParams,
+      );
       final box = await crypto.encrypt(
         plaintext: plainBytes,
         key: material.masterEncryptionKey,
@@ -87,7 +106,7 @@ class GeneralImporterExporter {
       }
       return encoded;
     } finally {
-      material.zeroize();
+      material?.zeroize();
       if (plainBytes != null) crypto.zeroize(plainBytes);
     }
   }
@@ -108,7 +127,9 @@ class GeneralImporterExporter {
     }
     final magic = decoded['magic'];
     final legacyAuto = magic == 'SAFECODE_AUTOBACKUP_V1';
-    if (magic != 'SAFECODE_BAK' && !legacyAuto && magic != 'SAFECODE_AUTOBACKUP_V2') {
+    if (magic != 'SAFECODE_BAK' &&
+        !legacyAuto &&
+        magic != 'SAFECODE_AUTOBACKUP_V2') {
       throw const FormatException('不是有效的 SafeCode 加密备份文件');
     }
 
@@ -117,20 +138,35 @@ class GeneralImporterExporter {
     try {
       final Map<String, dynamic> snapshot;
       if (magic == 'SAFECODE_BAK') {
-        material = await crypto.deriveMasterKeyMaterial(
-          masterPassword: backupPassword,
-          params: KdfParams.fromJson(decoded['kdf'] as Map<String, dynamic>),
-          enforceMinParams: enforceMinKdfParams,
-        );
-        plainBytes = await crypto.decrypt(
-          box: EncryptedBox.fromJson(decoded['box'] as Map<String, dynamic>),
-          key: material.masterEncryptionKey,
-          aad: Uint8List.fromList(utf8.encode('safecode:v2:encrypted_backup')),
-        );
+        final native = crypto is DartCryptoEngine
+            ? (crypto as DartCryptoEngine).nativeCore
+            : null;
+        if (native != null) {
+          plainBytes = native.openEncryptedBackup(
+            envelope: backupBytes,
+            password: backupPassword,
+            enforceMinimum: enforceMinKdfParams,
+          );
+        } else {
+          material = await crypto.deriveMasterKeyMaterial(
+            masterPassword: backupPassword,
+            params: KdfParams.fromJson(decoded['kdf'] as Map<String, dynamic>),
+            enforceMinParams: enforceMinKdfParams,
+          );
+          plainBytes = await crypto.decrypt(
+            box: EncryptedBox.fromJson(decoded['box'] as Map<String, dynamic>),
+            key: material.masterEncryptionKey,
+            aad: Uint8List.fromList(
+              utf8.encode('safecode:v2:encrypted_backup'),
+            ),
+          );
+        }
         snapshot = jsonDecode(utf8.decode(plainBytes)) as Map<String, dynamic>;
       } else {
         snapshot = await repo.decryptAutoBackup(
-          decoded, backupPassword, enforceMinKdfParams: enforceMinKdfParams,
+          decoded,
+          backupPassword,
+          enforceMinKdfParams: enforceMinKdfParams,
         );
       }
       if (!legacyAuto && snapshot['version'] == 3) {
@@ -153,8 +189,10 @@ class GeneralImporterExporter {
               ? VaultItemType.values.byName(raw['type'] as String)
               : VaultItemType.fromCode(raw['type'] as int? ?? 0),
           isFavorite: raw['isFavorite'] as bool? ?? false,
-          createdAt: DateTime.tryParse(raw['createdAt'] as String? ?? '') ?? now,
-          updatedAt: DateTime.tryParse(raw['updatedAt'] as String? ?? '') ?? now,
+          createdAt:
+              DateTime.tryParse(raw['createdAt'] as String? ?? '') ?? now,
+          updatedAt:
+              DateTime.tryParse(raw['updatedAt'] as String? ?? '') ?? now,
           deletedAt: raw['deletedAt'] == null
               ? null
               : DateTime.tryParse(raw['deletedAt'] as String),
@@ -188,17 +226,62 @@ class GeneralImporterExporter {
     required GeneralImportSource format,
     String? vaultId,
   }) {
+    if (_useRust) {
+      final native = RustVaultCrypto.open();
+      final items = repo.listItems(vaultId: vaultId);
+      final request = Uint8List.fromList(
+        utf8.encode(
+          jsonEncode({
+            'exportedAt': DateTime.now().toUtc().toIso8601String(),
+            'items': [
+              for (final item in items)
+                {
+                  'id': item.id,
+                  'type': item.type.name,
+                  'isFavorite': item.isFavorite,
+                  'updatedAt': item.updatedAt
+                      .toUtc()
+                      .millisecondsSinceEpoch
+                      .toString(),
+                  'payload': item.payload.toJson(),
+                },
+            ],
+          }),
+        ),
+      );
+      try {
+        final result = native.generalImport(
+          source: format.index,
+          input: request,
+          export: true,
+        );
+        if (result.status != 0 || result.bytes == null) {
+          throw const FormatException('Rust 明文导出失败');
+        }
+        final output = Uint8List.fromList(result.bytes!);
+        try {
+          return utf8.decode(output);
+        } finally {
+          output.fillRange(0, output.length, 0);
+        }
+      } finally {
+        request.fillRange(0, request.length, 0);
+      }
+    }
     return switch (format) {
-      GeneralImportSource.bitwardenJson =>
-        _exportBitwardenJson(vaultId: vaultId),
+      GeneralImportSource.bitwardenJson => _exportBitwardenJson(
+        vaultId: vaultId,
+      ),
       GeneralImportSource.bitwardenCsv => _exportBitwardenCsv(vaultId: vaultId),
-      GeneralImportSource.onePasswordCsv =>
-        _exportOnePasswordCsv(vaultId: vaultId),
+      GeneralImportSource.onePasswordCsv => _exportOnePasswordCsv(
+        vaultId: vaultId,
+      ),
       GeneralImportSource.keepassXml => _exportKeePassXml(vaultId: vaultId),
       GeneralImportSource.lastPassCsv => _exportLastPassCsv(vaultId: vaultId),
       GeneralImportSource.browserCsv => _exportBrowserCsv(vaultId: vaultId),
-      GeneralImportSource.safeInCloudXml =>
-        _exportSafeInCloudXml(vaultId: vaultId),
+      GeneralImportSource.safeInCloudXml => _exportSafeInCloudXml(
+        vaultId: vaultId,
+      ),
       GeneralImportSource.genericJson => exportPlaintextJson(vaultId: vaultId),
       GeneralImportSource.genericCsv => exportPlaintextCsv(vaultId: vaultId),
     };
@@ -210,11 +293,15 @@ class GeneralImporterExporter {
     return const JsonEncoder.withIndent('  ').convert({
       'warning': 'PLAINTEXT EXPORT - HANDLE WITH EXTREME CARE',
       'exportedAt': DateTime.now().toUtc().toIso8601String(),
-      'items': items.map((i) => {
-            'type': i.type.name,
-            'isFavorite': i.isFavorite,
-            'payload': i.payload.toJson(),
-          }).toList(),
+      'items': items
+          .map(
+            (i) => {
+              'type': i.type.name,
+              'isFavorite': i.isFavorite,
+              'payload': i.payload.toJson(),
+            },
+          )
+          .toList(),
     });
   }
 
@@ -261,11 +348,7 @@ class GeneralImporterExporter {
               'type': cf.isProtected ? 1 : 0,
             },
           for (final entry in p.extraFields.entries)
-            {
-              'name': entry.key,
-              'value': entry.value,
-              'type': 0,
-            },
+            {'name': entry.key, 'value': entry.value, 'type': 0},
         ];
         return {
           'id': item.id,
@@ -300,19 +383,21 @@ class GeneralImporterExporter {
       final fieldsStr = p.customFields
           .map((cf) => '${cf.label}: ${cf.value}')
           .join('\n');
-      sb.writeln([
-        p.tags.isEmpty ? '' : p.tags.first,
-        item.isFavorite ? '1' : '',
-        bwType,
-        p.title,
-        p.notes,
-        fieldsStr,
-        '0',
-        p.urls.isEmpty ? '' : p.urls.first,
-        p.username,
-        p.password,
-        p.totpUri,
-      ].map(_csvEscape).join(','));
+      sb.writeln(
+        [
+          p.tags.isEmpty ? '' : p.tags.first,
+          item.isFavorite ? '1' : '',
+          bwType,
+          p.title,
+          p.notes,
+          fieldsStr,
+          '0',
+          p.urls.isEmpty ? '' : p.urls.first,
+          p.username,
+          p.password,
+          p.totpUri,
+        ].map(_csvEscape).join(','),
+      );
     }
     return sb.toString();
   }
@@ -323,16 +408,18 @@ class GeneralImporterExporter {
       ..writeln('Title,Url,Username,Password,OTPAuth,Favorite,Tags,Notes');
     for (final item in items) {
       final p = item.payload;
-      sb.writeln([
-        p.title,
-        p.urls.isEmpty ? '' : p.urls.first,
-        p.username,
-        p.password,
-        p.totpUri,
-        item.isFavorite ? 'true' : 'false',
-        p.tags.join(';'),
-        p.notes,
-      ].map(_csvEscape).join(','));
+      sb.writeln(
+        [
+          p.title,
+          p.urls.isEmpty ? '' : p.urls.first,
+          p.username,
+          p.password,
+          p.totpUri,
+          item.isFavorite ? 'true' : 'false',
+          p.tags.join(';'),
+          p.notes,
+        ].map(_csvEscape).join(','),
+      );
     }
     return sb.toString();
   }
@@ -343,16 +430,18 @@ class GeneralImporterExporter {
       ..writeln('url,username,password,totp,extra,name,grouping,fav');
     for (final item in items) {
       final p = item.payload;
-      sb.writeln([
-        p.urls.isEmpty ? '' : p.urls.first,
-        p.username,
-        p.password,
-        p.totpUri,
-        p.notes,
-        p.title,
-        p.tags.join(';'),
-        item.isFavorite ? '1' : '0',
-      ].map(_csvEscape).join(','));
+      sb.writeln(
+        [
+          p.urls.isEmpty ? '' : p.urls.first,
+          p.username,
+          p.password,
+          p.totpUri,
+          p.notes,
+          p.title,
+          p.tags.join(';'),
+          item.isFavorite ? '1' : '0',
+        ].map(_csvEscape).join(','),
+      );
     }
     return sb.toString();
   }
@@ -362,13 +451,15 @@ class GeneralImporterExporter {
     final sb = StringBuffer()..writeln('name,url,username,password,note');
     for (final item in items) {
       final p = item.payload;
-      sb.writeln([
-        p.title,
-        p.urls.isEmpty ? '' : p.urls.first,
-        p.username,
-        p.password,
-        p.notes,
-      ].map(_csvEscape).join(','));
+      sb.writeln(
+        [
+          p.title,
+          p.urls.isEmpty ? '' : p.urls.first,
+          p.username,
+          p.password,
+          p.notes,
+        ].map(_csvEscape).join(','),
+      );
     }
     return sb.toString();
   }
@@ -377,43 +468,64 @@ class GeneralImporterExporter {
     final items = repo.listItems(vaultId: vaultId);
     final builder = XmlBuilder();
     builder.processing('xml', 'version="1.0" encoding="utf-8"');
-    builder.element('KeePassFile', nest: () {
-      builder.element('Root', nest: () {
-        builder.element('Group', nest: () {
-          builder.element('Name', nest: 'SafeCode');
-          for (final item in items) {
-            final p = item.payload;
-            builder.element('Entry', nest: () {
-              void addStr(String key, String value, {bool protect = false}) {
-                if (value.isEmpty) return;
-                builder.element('String', nest: () {
-                  builder.element('Key', nest: key);
+    builder.element(
+      'KeePassFile',
+      nest: () {
+        builder.element(
+          'Root',
+          nest: () {
+            builder.element(
+              'Group',
+              nest: () {
+                builder.element('Name', nest: 'SafeCode');
+                for (final item in items) {
+                  final p = item.payload;
                   builder.element(
-                    'Value',
-                    attributes: protect ? {'ProtectInMemory': 'True'} : const {},
-                    nest: value,
-                  );
-                });
-              }
+                    'Entry',
+                    nest: () {
+                      void addStr(
+                        String key,
+                        String value, {
+                        bool protect = false,
+                      }) {
+                        if (value.isEmpty) return;
+                        builder.element(
+                          'String',
+                          nest: () {
+                            builder.element('Key', nest: key);
+                            builder.element(
+                              'Value',
+                              attributes: protect
+                                  ? {'ProtectInMemory': 'True'}
+                                  : const {},
+                              nest: value,
+                            );
+                          },
+                        );
+                      }
 
-              addStr('Title', p.title);
-              addStr('UserName', p.username);
-              addStr('Password', p.password, protect: true);
-              if (p.urls.isNotEmpty) addStr('URL', p.urls.first);
-              addStr('Notes', p.notes);
-              addStr('otp', p.totpUri, protect: true);
-              if (p.email.isNotEmpty) addStr('Email', p.email);
-              for (final cf in p.customFields) {
-                addStr(cf.label, cf.value, protect: cf.isProtected);
-              }
-              for (final entry in p.extraFields.entries) {
-                addStr(entry.key, entry.value);
-              }
-            });
-          }
-        });
-      });
-    });
+                      addStr('Title', p.title);
+                      addStr('UserName', p.username);
+                      addStr('Password', p.password, protect: true);
+                      if (p.urls.isNotEmpty) addStr('URL', p.urls.first);
+                      addStr('Notes', p.notes);
+                      addStr('otp', p.totpUri, protect: true);
+                      if (p.email.isNotEmpty) addStr('Email', p.email);
+                      for (final cf in p.customFields) {
+                        addStr(cf.label, cf.value, protect: cf.isProtected);
+                      }
+                      for (final entry in p.extraFields.entries) {
+                        addStr(entry.key, entry.value);
+                      }
+                    },
+                  );
+                }
+              },
+            );
+          },
+        );
+      },
+    );
     return builder.buildDocument().toXmlString(pretty: true);
   }
 
@@ -431,61 +543,68 @@ class GeneralImporterExporter {
 
     final builder = XmlBuilder();
     builder.processing('xml', 'version="1.0" encoding="utf-8"');
-    builder.element('database', nest: () {
-      for (final entry in labelIds.entries) {
-        builder.element(
-          'label',
-          attributes: {'id': entry.value, 'name': entry.key},
-        );
-      }
-      for (final item in items) {
-        final p = item.payload;
-        final attrs = <String, String>{
-          'title': p.title,
-          'uuid': item.id,
-          'time_stamp': item.updatedAt.millisecondsSinceEpoch.toString(),
-          if (item.isFavorite) 'star': 'true',
-        };
-        builder.element('card', attributes: attrs, nest: () {
-          void addField(String name, String type, String value) {
-            if (value.isEmpty) return;
-            builder.element(
-              'field',
-              attributes: {'name': name, 'type': type},
-              nest: value,
-            );
-          }
+    builder.element(
+      'database',
+      nest: () {
+        for (final entry in labelIds.entries) {
+          builder.element(
+            'label',
+            attributes: {'id': entry.value, 'name': entry.key},
+          );
+        }
+        for (final item in items) {
+          final p = item.payload;
+          final attrs = <String, String>{
+            'title': p.title,
+            'uuid': item.id,
+            'time_stamp': item.updatedAt.millisecondsSinceEpoch.toString(),
+            if (item.isFavorite) 'star': 'true',
+          };
+          builder.element(
+            'card',
+            attributes: attrs,
+            nest: () {
+              void addField(String name, String type, String value) {
+                if (value.isEmpty) return;
+                builder.element(
+                  'field',
+                  attributes: {'name': name, 'type': type},
+                  nest: value,
+                );
+              }
 
-          addField('Login', 'login', p.username);
-          addField('Password', 'password', p.password);
-          for (final u in p.urls) {
-            addField('Website', 'website', u);
-          }
-          addField('Email', 'email', p.email);
-          addField('Phone', 'phone', p.phone);
-          addField('One-time password', 'one_time_password', p.totpUri);
-          for (final cf in p.customFields) {
-            addField(
-              cf.label,
-              cf.isProtected ? 'secret' : 'text',
-              cf.value,
-            );
-          }
-          for (final entry in p.extraFields.entries) {
-            addField(entry.key, 'text', entry.value);
-          }
-          if (p.notes.isNotEmpty) {
-            builder.element('notes', nest: p.notes);
-          }
-          for (final tag in p.tags) {
-            final lid = labelIds[tag];
-            if (lid != null) {
-              builder.element('label_id', nest: lid);
-            }
-          }
-        });
-      }
-    });
+              addField('Login', 'login', p.username);
+              addField('Password', 'password', p.password);
+              for (final u in p.urls) {
+                addField('Website', 'website', u);
+              }
+              addField('Email', 'email', p.email);
+              addField('Phone', 'phone', p.phone);
+              addField('One-time password', 'one_time_password', p.totpUri);
+              for (final cf in p.customFields) {
+                addField(
+                  cf.label,
+                  cf.isProtected ? 'secret' : 'text',
+                  cf.value,
+                );
+              }
+              for (final entry in p.extraFields.entries) {
+                addField(entry.key, 'text', entry.value);
+              }
+              if (p.notes.isNotEmpty) {
+                builder.element('notes', nest: p.notes);
+              }
+              for (final tag in p.tags) {
+                final lid = labelIds[tag];
+                if (lid != null) {
+                  builder.element('label_id', nest: lid);
+                }
+              }
+            },
+          );
+        }
+      },
+    );
     return builder.buildDocument().toXmlString(pretty: true);
   }
 
@@ -495,20 +614,128 @@ class GeneralImporterExporter {
     required String content,
     required String targetVaultId,
   }) {
+    if (_useRust) {
+      final native = RustVaultCrypto.open();
+      final input = Uint8List.fromList(utf8.encode(content));
+      try {
+        final result = native.generalImport(
+          source: source.index,
+          input: input,
+          export: false,
+        );
+        if (result.status != 0 || result.bytes == null) {
+          final message = switch (result.status) {
+            1 => '导入格式不受支持',
+            3 => '检测到危险 XML DOCTYPE/ENTITY 声明，已拦截',
+            4 => '导入文件超过解析大小或结构限制',
+            _ => '导入文件格式无效',
+          };
+          throw FormatException(message);
+        }
+        final parsed = jsonDecode(utf8.decode(result.bytes!)) as List<dynamic>;
+        final now = DateTime.now().toUtc();
+        return [
+          for (final raw in parsed.whereType<Map<String, dynamic>>())
+            VaultItem(
+              id: _uuid.v4(),
+              vaultId: targetVaultId,
+              type: VaultItemType.values.firstWhere(
+                (type) => type.name == raw['type'],
+                orElse: () => VaultItemType.websiteLogin,
+              ),
+              isFavorite: raw['isFavorite'] as bool? ?? false,
+              createdAt: _portableDate(raw['createdAt']) ?? now,
+              updatedAt: _portableDate(raw['updatedAt']) ?? now,
+              deletedAt: _portableDate(raw['deletedAt']),
+              payload: VaultItemPayload.fromJson(
+                _normalizePortablePayload(
+                  raw['payload'] as Map<String, dynamic>? ?? const {},
+                ),
+              ),
+            ),
+        ];
+      } finally {
+        input.fillRange(0, input.length, 0);
+      }
+    }
     return switch (source) {
-      GeneralImportSource.bitwardenJson =>
-        _parseBitwardenJson(content, targetVaultId),
-      GeneralImportSource.keepassXml => _parseKeePassXml(content, targetVaultId),
-      GeneralImportSource.safeInCloudXml =>
-        _parseSafeInCloudXml(content, targetVaultId),
-      GeneralImportSource.genericJson =>
-        _parseGenericJson(content, targetVaultId),
+      GeneralImportSource.bitwardenJson => _parseBitwardenJson(
+        content,
+        targetVaultId,
+      ),
+      GeneralImportSource.keepassXml => _parseKeePassXml(
+        content,
+        targetVaultId,
+      ),
+      GeneralImportSource.safeInCloudXml => _parseSafeInCloudXml(
+        content,
+        targetVaultId,
+      ),
+      GeneralImportSource.genericJson => _parseGenericJson(
+        content,
+        targetVaultId,
+      ),
       GeneralImportSource.bitwardenCsv ||
       GeneralImportSource.onePasswordCsv ||
       GeneralImportSource.lastPassCsv ||
       GeneralImportSource.browserCsv ||
-      GeneralImportSource.genericCsv =>
-        _parseStandardCsv(content, targetVaultId),
+      GeneralImportSource.genericCsv => _parseStandardCsv(
+        content,
+        targetVaultId,
+      ),
+    };
+  }
+
+  static DateTime? _portableDate(Object? raw) {
+    if (raw is int) {
+      return DateTime.fromMillisecondsSinceEpoch(raw, isUtc: true);
+    }
+    if (raw is! String || raw.trim().isEmpty) return null;
+    final numeric = int.tryParse(raw);
+    if (numeric != null) {
+      return DateTime.fromMillisecondsSinceEpoch(numeric, isUtc: true);
+    }
+    return DateTime.tryParse(raw)?.toUtc();
+  }
+
+  static Map<String, dynamic> _normalizePortablePayload(
+    Map<String, dynamic> raw,
+  ) {
+    final customFields = (raw['customFields'] as List<dynamic>? ?? const [])
+        .whereType<Map<String, dynamic>>()
+        .map((field) {
+          final id = field['id'] as String?;
+          return {...field, 'id': id == null || id.isEmpty ? _uuid.v4() : id};
+        })
+        .toList();
+    final rawExtra = raw['extraFields'];
+    final extraFields = rawExtra is List
+        ? {
+            for (final pair in rawExtra.whereType<List<dynamic>>())
+              if (pair.length >= 2) pair[0].toString(): pair[1].toString(),
+          }
+        : rawExtra;
+    final passwordHistory =
+        (raw['passwordHistory'] as List<dynamic>? ?? const [])
+            .whereType<Map<String, dynamic>>()
+            .map((history) {
+              final changedAt = history['changedAt'] ?? history['date'];
+              return {
+                ...history,
+                'changedAt':
+                    _portableDate(changedAt)?.toIso8601String() ??
+                    DateTime.fromMillisecondsSinceEpoch(
+                      0,
+                      isUtc: true,
+                    ).toIso8601String(),
+              };
+            })
+            .toList();
+    return {
+      ...raw,
+      'customFields': customFields,
+      'extraFields': extraFields,
+      'passwordHistory': passwordHistory,
     };
   }
 
@@ -552,12 +779,14 @@ class GeneralImporterExporter {
 
       final customFields = (raw['fields'] as List<dynamic>? ?? const [])
           .whereType<Map<String, dynamic>>()
-          .map((f) => CustomField(
-                id: _uuid.v4(),
-                label: f['name'] as String? ?? '字段',
-                value: f['value'] as String? ?? '',
-                isProtected: (f['type'] as int? ?? 0) == 1,
-              ))
+          .map(
+            (f) => CustomField(
+              id: _uuid.v4(),
+              label: f['name'] as String? ?? '字段',
+              value: f['value'] as String? ?? '',
+              isProtected: (f['type'] as int? ?? 0) == 1,
+            ),
+          )
           .toList();
 
       final itemType = switch (bwType) {
@@ -567,23 +796,25 @@ class GeneralImporterExporter {
         _ => VaultItemType.websiteLogin,
       };
 
-      out.add(VaultItem(
-        id: _uuid.v4(),
-        vaultId: vaultId,
-        type: itemType,
-        isFavorite: favorite,
-        createdAt: now,
-        updatedAt: now,
-        payload: VaultItemPayload(
-          title: name,
-          username: login?['username'] as String? ?? '',
-          password: login?['password'] as String? ?? '',
-          urls: uris,
-          totpUri: login?['totp'] as String? ?? '',
-          notes: notes,
-          customFields: customFields,
+      out.add(
+        VaultItem(
+          id: _uuid.v4(),
+          vaultId: vaultId,
+          type: itemType,
+          isFavorite: favorite,
+          createdAt: now,
+          updatedAt: now,
+          payload: VaultItemPayload(
+            title: name,
+            username: login?['username'] as String? ?? '',
+            password: login?['password'] as String? ?? '',
+            urls: uris,
+            totpUri: login?['totp'] as String? ?? '',
+            notes: notes,
+            customFields: customFields,
+          ),
         ),
-      ));
+      );
     }
     return out;
   }
@@ -610,7 +841,8 @@ class GeneralImporterExporter {
       final extras = <String, String>{};
 
       for (final strEl in entry.findElements('String')) {
-        final key = strEl.findElements('Key').firstOrNull?.innerText.trim() ?? '';
+        final key =
+            strEl.findElements('Key').firstOrNull?.innerText.trim() ?? '';
         final val = strEl.findElements('Value').firstOrNull?.innerText ?? '';
         if (val.isEmpty) continue;
         switch (key.toLowerCase()) {
@@ -632,22 +864,26 @@ class GeneralImporterExporter {
         }
       }
       if (title.isEmpty && username.isEmpty && password.isEmpty) continue;
-      out.add(VaultItem(
-        id: _uuid.v4(),
-        vaultId: vaultId,
-        type: url.isNotEmpty ? VaultItemType.websiteLogin : VaultItemType.secureNote,
-        createdAt: now,
-        updatedAt: now,
-        payload: VaultItemPayload(
-          title: title.isEmpty ? 'KeePass 条目' : title,
-          username: username,
-          password: password,
-          urls: url.isEmpty ? const [] : [url],
-          notes: notes,
-          totpUri: totp,
-          extraFields: extras,
+      out.add(
+        VaultItem(
+          id: _uuid.v4(),
+          vaultId: vaultId,
+          type: url.isNotEmpty
+              ? VaultItemType.websiteLogin
+              : VaultItemType.secureNote,
+          createdAt: now,
+          updatedAt: now,
+          payload: VaultItemPayload(
+            title: title.isEmpty ? 'KeePass 条目' : title,
+            username: username,
+            password: password,
+            urls: url.isEmpty ? const [] : [url],
+            notes: notes,
+            totpUri: totp,
+            extraFields: extras,
+          ),
         ),
-      ));
+      );
     }
     return out;
   }
@@ -657,28 +893,31 @@ class GeneralImporterExporter {
     final list = decoded is List
         ? decoded
         : (decoded is Map<String, dynamic>
-            ? (decoded['items'] as List<dynamic>? ?? const [])
-            : const []);
+              ? (decoded['items'] as List<dynamic>? ?? const [])
+              : const []);
     final now = DateTime.now().toUtc();
     final out = <VaultItem>[];
 
     for (final raw in list.whereType<Map<String, dynamic>>()) {
-      final payloadMap =
-          raw['payload'] is Map<String, dynamic> ? raw['payload'] as Map<String, dynamic> : raw;
+      final payloadMap = raw['payload'] is Map<String, dynamic>
+          ? raw['payload'] as Map<String, dynamic>
+          : raw;
       final rawTypeName = raw['type'] as String?;
       final parsedType = VaultItemType.values.firstWhere(
         (t) => t.name == rawTypeName,
         orElse: () => VaultItemType.websiteLogin,
       );
-      out.add(VaultItem(
-        id: _uuid.v4(),
-        vaultId: vaultId,
-        type: parsedType,
-        isFavorite: raw['isFavorite'] as bool? ?? false,
-        createdAt: now,
-        updatedAt: now,
-        payload: VaultItemPayload.fromJson(payloadMap),
-      ));
+      out.add(
+        VaultItem(
+          id: _uuid.v4(),
+          vaultId: vaultId,
+          type: parsedType,
+          isFavorite: raw['isFavorite'] as bool? ?? false,
+          createdAt: now,
+          updatedAt: now,
+          payload: VaultItemPayload.fromJson(payloadMap),
+        ),
+      );
     }
     return out;
   }
@@ -710,46 +949,67 @@ class GeneralImporterExporter {
         if (v.isEmpty) continue;
         if (h == 'name' || h == 'title' || h == '标题') {
           title = v;
-        } else if (h == 'username' || h == 'login_username' || h == 'login' || h == '用户名') {
+        } else if (h == 'username' ||
+            h == 'login_username' ||
+            h == 'login' ||
+            h == '用户名') {
           username = v;
         } else if (h == 'password' || h == 'login_password' || h == '密码') {
           password = v;
-        } else if (h == 'url' || h == 'login_uri' || h == 'website' || h == '网址') {
+        } else if (h == 'url' ||
+            h == 'login_uri' ||
+            h == 'website' ||
+            h == '网址') {
           url = v;
         } else if (h == 'email' || h == 'e-mail' || h == '邮箱') {
           email = v;
         } else if (h == 'note' || h == 'notes' || h == 'extra' || h == '备注') {
           notes = v;
-        } else if (h == 'totp' || h == 'login_totp' || h == 'otp' || h == 'otpauth') {
+        } else if (h == 'totp' ||
+            h == 'login_totp' ||
+            h == 'otp' ||
+            h == 'otpauth') {
           totp = v;
         } else if (h == 'favorite' || h == 'fav' || h == '收藏') {
           isFavorite = v == '1' || v.toLowerCase() == 'true';
-        } else if (h == 'grouping' || h == 'folder' || h == 'tags' || h == '标签') {
-          tags.addAll(v.split(RegExp(r'[,;]')).map((e) => e.trim()).where((e) => e.isNotEmpty));
+        } else if (h == 'grouping' ||
+            h == 'folder' ||
+            h == 'tags' ||
+            h == '标签') {
+          tags.addAll(
+            v
+                .split(RegExp(r'[,;]'))
+                .map((e) => e.trim())
+                .where((e) => e.isNotEmpty),
+          );
         }
       }
 
       if (title.isEmpty) {
-        title = url.isNotEmpty ? (Uri.tryParse(url)?.host ?? url) : 'CSV 条目 #$i';
+        title = url.isNotEmpty
+            ? (Uri.tryParse(url)?.host ?? url)
+            : 'CSV 条目 #$i';
       }
-      out.add(VaultItem(
-        id: _uuid.v4(),
-        vaultId: vaultId,
-        type: VaultItemType.websiteLogin,
-        isFavorite: isFavorite,
-        createdAt: now,
-        updatedAt: now,
-        payload: VaultItemPayload(
-          title: title,
-          username: username,
-          password: password,
-          email: email,
-          urls: url.isEmpty ? const [] : [url],
-          notes: notes,
-          totpUri: totp,
-          tags: tags,
+      out.add(
+        VaultItem(
+          id: _uuid.v4(),
+          vaultId: vaultId,
+          type: VaultItemType.websiteLogin,
+          isFavorite: isFavorite,
+          createdAt: now,
+          updatedAt: now,
+          payload: VaultItemPayload(
+            title: title,
+            username: username,
+            password: password,
+            email: email,
+            urls: url.isEmpty ? const [] : [url],
+            notes: notes,
+            totpUri: totp,
+            tags: tags,
+          ),
         ),
-      ));
+      );
     }
     return out;
   }

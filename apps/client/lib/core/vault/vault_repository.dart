@@ -2,7 +2,6 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
-import 'package:cryptography/cryptography.dart' as crypto_lib;
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:sqflite/sqflite.dart';
@@ -10,6 +9,7 @@ import 'package:uuid/uuid.dart';
 
 import '../crypto/crypto_engine.dart';
 import '../crypto/crypto_models.dart';
+import '../crypto/rust_argon2_ffi.dart';
 import 'vault_database.dart';
 import 'vault_models.dart';
 
@@ -26,10 +26,7 @@ typedef VaultImportEntry = ({
 
 /// 零知识本地加密保险库仓库（v3：多保险库、文件夹、标签、加密附件、密码轮换、恢复码恢复、原子批量导入）
 class VaultRepository {
-  VaultRepository({
-    required this.database,
-    required this.crypto,
-  });
+  VaultRepository({required this.database, required this.crypto});
 
   final VaultDatabase database;
   final CryptoEngine crypto;
@@ -42,7 +39,8 @@ class VaultRepository {
   static const _metaRecoveryWrappedUserKey = 'recovery_wrapped_user_key';
   static const _metaAuthKeyCheck = 'auth_key_sha256';
   static const _metaIdentityPublicKeys = 'identity_public_keys';
-  static const _metaWrappedIdentityPrivateKeys = 'wrapped_identity_private_keys';
+  static const _metaWrappedIdentityPrivateKeys =
+      'wrapped_identity_private_keys';
   static const _metaPreferredUnlockMethod = 'preferred_unlock_method';
   static const _metaRecentTemplates = 'recent_templates';
   static const _metaFailedUnlockCount = 'failed_unlock_count';
@@ -55,7 +53,9 @@ class VaultRepository {
   static const _metaWrappedAutoBackupKey = 'wrapped_auto_backup_key';
 
   Future<EncryptedBox?>? _editorDraft;
-  static final _editorDraftAad = Uint8List.fromList(utf8.encode('editor-draft:v1'));
+  static final _editorDraftAad = Uint8List.fromList(
+    utf8.encode('editor-draft:v1'),
+  );
 
   void preserveEditorDraft(Map<String, dynamic> draft) {
     final key = _userKey;
@@ -64,9 +64,16 @@ class VaultRepository {
     _editorDraft = _sealEditorDraft(plaintext, Uint8List.fromList(key));
   }
 
-  Future<EncryptedBox?> _sealEditorDraft(Uint8List plaintext, Uint8List key) async {
+  Future<EncryptedBox?> _sealEditorDraft(
+    Uint8List plaintext,
+    Uint8List key,
+  ) async {
     try {
-      return await crypto.encrypt(plaintext: plaintext, key: key, aad: _editorDraftAad);
+      return await crypto.encrypt(
+        plaintext: plaintext,
+        key: key,
+        aad: _editorDraftAad,
+      );
     } catch (_) {
       return null;
     } finally {
@@ -80,7 +87,9 @@ class VaultRepository {
     final key = _userKey;
     if (draft == null || key == null) return null;
     final box = await draft;
-    if (!identical(key, _userKey) || !identical(draft, _editorDraft)) return null;
+    if (!identical(key, _userKey) || !identical(draft, _editorDraft)) {
+      return null;
+    }
     if (box == null) {
       _editorDraft = null;
       return null;
@@ -88,8 +97,14 @@ class VaultRepository {
     final keyCopy = Uint8List.fromList(key);
     Uint8List? plaintext;
     try {
-      plaintext = await crypto.decrypt(box: box, key: keyCopy, aad: _editorDraftAad);
-      if (!identical(key, _userKey) || !identical(draft, _editorDraft)) return null;
+      plaintext = await crypto.decrypt(
+        box: box,
+        key: keyCopy,
+        aad: _editorDraftAad,
+      );
+      if (!identical(key, _userKey) || !identical(draft, _editorDraft)) {
+        return null;
+      }
       _editorDraft = null;
       return jsonDecode(utf8.decode(plaintext)) as Map<String, dynamic>;
     } on SafeCodeCryptoException {
@@ -138,36 +153,69 @@ class VaultRepository {
       : _vaults.firstWhere((v) => v.isDefault, orElse: () => _vaults.first);
 
   Future<bool> isInitialized() async {
-    final db = await database.open();
-    final rows = await db.query(
-      'local_meta',
-      where: 'key = ?',
-      whereArgs: [_metaWrappedUserKey],
-      limit: 1,
-    );
-    return rows.isNotEmpty;
+    return await _readMetaValue(_metaWrappedUserKey) != null;
   }
+
+  Future<String?> _readMetaValue(String key) async =>
+      (await database.readMetadata(await database.open(), key: key))[key];
+
+  Future<void> _writeMetaValue(String key, String? value) async =>
+      database.writeMetadata(await database.open(), key, value);
 
   Future<String?> quickUnlockIdentity() async {
     final meta = await _readMetaMap(await database.open());
     final wrapped = meta[_metaWrappedUserKey];
     if (wrapped == null) return null;
-    return base64Encode(await crypto.sha256(Uint8List.fromList(utf8.encode(wrapped))));
+    return base64Encode(
+      await crypto.sha256(Uint8List.fromList(utf8.encode(wrapped))),
+    );
   }
 
   Future<bool> updatePasswordReminder({int? dueAfterDays}) async {
     final db = await database.open();
-    final now = DateTime.now().toUtc();
-    return db.transaction((txn) async {
-      if (dueAfterDays != null) {
-        final rows = await txn.query('local_meta', where: 'key = ?',
-            whereArgs: [_metaPasswordReminder], limit: 1);
-        final previous = rows.isEmpty ? null
-            : DateTime.tryParse(rows.first['value'] as String);
-        if (previous != null && !now.isBefore(previous) &&
-            now.difference(previous) < Duration(days: dueAfterDays)) {
-          return false;
+    bool isDue(DateTime now, String? value) {
+      if (dueAfterDays == null || value == null) return true;
+      final previous = DateTime.tryParse(value);
+      return previous == null ||
+          now.isBefore(previous) ||
+          now.difference(previous) >= Duration(days: dueAfterDays);
+    }
+
+    if (database.useRustItems) {
+      if (dueAfterDays == null) {
+        await database.writeMetadata(
+          db,
+          _metaPasswordReminder,
+          DateTime.now().toUtc().toIso8601String(),
+        );
+        return true;
+      }
+      while (true) {
+        final meta = await database.readMetadata(
+          db,
+          key: _metaPasswordReminder,
+        );
+        final previous = meta[_metaPasswordReminder];
+        final now = DateTime.now().toUtc();
+        if (!isDue(now, previous)) return false;
+        if (await database.compareAndWriteRustMetadata(
+          db,
+          _metaPasswordReminder,
+          previous,
+          now.toIso8601String(),
+        )) {
+          return true;
         }
+      }
+    }
+    return db.transaction((txn) async {
+      final now = DateTime.now().toUtc();
+      if (dueAfterDays != null) {
+        final meta = await database.readMetadata(
+          txn,
+          key: _metaPasswordReminder,
+        );
+        if (!isDue(now, meta[_metaPasswordReminder])) return false;
       }
       await txn.insert('local_meta', {
         'key': _metaPasswordReminder,
@@ -179,40 +227,21 @@ class VaultRepository {
 
   /// 读取上次记住的解锁方式（'password' 或 'biometric'）
   Future<String> getPreferredUnlockMethod() async {
-    final db = await database.open();
-    final rows = await db.query(
-      'local_meta',
-      where: 'key = ?',
-      whereArgs: [_metaPreferredUnlockMethod],
-      limit: 1,
-    );
-    if (rows.isEmpty) return 'password';
-    final method = rows.first['value'];
-    return method == 'prefix' || method == 'biometric' ? method as String : 'password';
+    final method = await _readMetaValue(_metaPreferredUnlockMethod);
+    return method == 'prefix' || method == 'biometric' ? method! : 'password';
   }
 
   /// 持久化记住用户上次使用的解锁方式
   Future<void> setPreferredUnlockMethod(String method) async {
-    final db = await database.open();
-    await db.insert(
-      'local_meta',
-      {'key': _metaPreferredUnlockMethod, 'value': method},
-      conflictAlgorithm: ConflictAlgorithm.replace,
-    );
+    await _writeMetaValue(_metaPreferredUnlockMethod, method);
   }
 
   /// 读取最近使用的模板 ID 列表（用于选择模板弹窗顶部 MRU 置顶）
   Future<List<String>> getRecentTemplateIds() async {
-    final db = await database.open();
-    final rows = await db.query(
-      'local_meta',
-      where: 'key = ?',
-      whereArgs: [_metaRecentTemplates],
-      limit: 1,
-    );
-    if (rows.isEmpty) return const [];
+    final value = await _readMetaValue(_metaRecentTemplates);
+    if (value == null) return const [];
     try {
-      final list = jsonDecode(rows.first['value'] as String) as List<dynamic>;
+      final list = jsonDecode(value) as List<dynamic>;
       return list.map((e) => e.toString()).toList();
     } catch (_) {
       return const [];
@@ -221,78 +250,40 @@ class VaultRepository {
 
   Future<void> recordRecentTemplate(String templateId) async {
     final current = await getRecentTemplateIds();
-    final updated = [templateId, ...current.where((id) => id != templateId)]
-        .take(5)
-        .toList();
-    final db = await database.open();
-    await db.insert(
-      'local_meta',
-      {'key': _metaRecentTemplates, 'value': jsonEncode(updated)},
-      conflictAlgorithm: ConflictAlgorithm.replace,
-    );
+    final updated = [
+      templateId,
+      ...current.where((id) => id != templateId),
+    ].take(5).toList();
+    await _writeMetaValue(_metaRecentTemplates, jsonEncode(updated));
   }
 
   /// 持久化错误解锁次数（用于数据自毁防暴力破解）
   Future<int> getFailedUnlockCount() async {
-    final db = await database.open();
-    final rows = await db.query(
-      'local_meta',
-      where: 'key = ?',
-      whereArgs: [_metaFailedUnlockCount],
-      limit: 1,
-    );
-    if (rows.isEmpty) return 0;
-    return int.tryParse((rows.first['value'] as String?) ?? '0') ?? 0;
+    return int.tryParse(await _readMetaValue(_metaFailedUnlockCount) ?? '') ??
+        0;
   }
 
   Future<int> incrementFailedUnlockCount() async {
-    final next = (await getFailedUnlockCount()) + 1;
-    final db = await database.open();
-    await db.insert(
-      'local_meta',
-      {'key': _metaFailedUnlockCount, 'value': '$next'},
-      conflictAlgorithm: ConflictAlgorithm.replace,
-    );
-    return next;
+    return database.incrementUnlockFailures(await database.open());
   }
 
   Future<void> resetFailedUnlockCount() async {
-    final db = await database.open();
-    await db.delete(
-      'local_meta',
-      where: 'key = ?',
-      whereArgs: [_metaFailedUnlockCount],
-    );
+    await _writeMetaValue(_metaFailedUnlockCount, null);
   }
 
   /// 彻底抹除本机所有保险库数据、附件与密钥（不影响云端同步数据）
   Future<void> eraseAllLocalData() async {
     _editorDraft = null;
     lock();
-    final db = await database.open();
-    await db.transaction((txn) async {
-      await txn.delete('attachments');
-      await txn.delete('items');
-      await txn.delete('folders');
-      await txn.delete('vaults');
-      await txn.delete('sync_outbox');
-      await txn.delete('purged_items');
-      await txn.delete('local_meta');
-    });
+    await database.eraseContents(await database.open());
   }
 
   /// 记录最近查看的条目 ID（用于侧边栏“历史记录”视图）
   Future<List<String>> getRecentlyViewedIds() async {
-    final db = await database.open();
-    final rows = await db.query(
-      'local_meta',
-      where: 'key = ?',
-      whereArgs: [_metaRecentlyViewedIds],
-      limit: 1,
-    );
-    if (rows.isEmpty) return const [];
+    final value = await _readMetaValue(_metaRecentlyViewedIds);
+    if (value == null) return const [];
     try {
-      final list = jsonDecode(rows.first['value'] as String) as List<dynamic>;
+      final list = jsonDecode(value) as List<dynamic>;
       return list.map((e) => e.toString()).toList();
     } catch (_) {
       return const [];
@@ -301,15 +292,11 @@ class VaultRepository {
 
   Future<List<String>> recordItemViewed(String itemId) async {
     final current = await getRecentlyViewedIds();
-    final updated = [itemId, ...current.where((id) => id != itemId)]
-        .take(50)
-        .toList();
-    final db = await database.open();
-    await db.insert(
-      'local_meta',
-      {'key': _metaRecentlyViewedIds, 'value': jsonEncode(updated)},
-      conflictAlgorithm: ConflictAlgorithm.replace,
-    );
+    final updated = [
+      itemId,
+      ...current.where((id) => id != itemId),
+    ].take(50).toList();
+    await _writeMetaValue(_metaRecentlyViewedIds, jsonEncode(updated));
     return updated;
   }
 
@@ -340,7 +327,9 @@ class VaultRepository {
   }
 
   /// 执行一次本地自动加密备份，保留最近 5 份。
-  Future<String> createAutoEncryptedBackup({Directory? targetDirOverride}) async {
+  Future<String> createAutoEncryptedBackup({
+    Directory? targetDirOverride,
+  }) async {
     _assertUnlocked();
     final backupDir = await _autoBackupDirectory(targetDirOverride);
     if (!await backupDir.exists()) {
@@ -359,24 +348,40 @@ class VaultRepository {
     );
     Uint8List? plain;
     try {
-      plain = Uint8List.fromList(utf8.encode(jsonEncode(await exportBackupSnapshot())));
-      final box = await crypto.encrypt(
-        plaintext: plain,
-        key: backupKey,
-        aad: _aad('auto_backup:v2'),
+      plain = Uint8List.fromList(
+        utf8.encode(jsonEncode(await exportBackupSnapshot())),
       );
-      final ts = DateTime.now()
-          .toLocal()
-          .toIso8601String()
-          .replaceAll(RegExp(r'[:.]'), '-');
+      final ts = DateTime.now().toLocal().toIso8601String().replaceAll(
+        RegExp(r'[:.]'),
+        '-',
+      );
       final file = File(p.join(backupDir.path, 'auto_backup_$ts.scbak'));
       final temp = File('${file.path}.${_uuid.v4()}.tmp');
       try {
-        final encoded = utf8.encode(jsonEncode({
-          'magic': 'SAFECODE_AUTOBACKUP_V2',
-          'kdf': jsonDecode(meta[_metaKdfParams]!),
-          'box': box.toJson(),
-        }));
+        final native = crypto is DartCryptoEngine
+            ? (crypto as DartCryptoEngine).nativeCore
+            : null;
+        final List<int> encoded;
+        if (native != null) {
+          encoded = native.sealAutoBackupV2(
+            snapshot: plain,
+            backupKey: backupKey,
+            kdf: jsonDecode(meta[_metaKdfParams]!) as Map<String, dynamic>,
+          );
+        } else {
+          final box = await crypto.encrypt(
+            plaintext: plain,
+            key: backupKey,
+            aad: _aad('auto_backup:v2'),
+          );
+          encoded = utf8.encode(
+            jsonEncode({
+              'magic': 'SAFECODE_AUTOBACKUP_V2',
+              'kdf': jsonDecode(meta[_metaKdfParams]!),
+              'box': box.toJson(),
+            }),
+          );
+        }
         if (encoded.length > maxEncryptedBackupBytes) {
           throw const FormatException('备份文件超过 256 MB');
         }
@@ -409,7 +414,8 @@ class VaultRepository {
   }
 
   Future<Directory> _autoBackupDirectory([Directory? override]) async {
-    final base = override ??
+    final base =
+        override ??
         (Platform.isAndroid ? await getExternalStorageDirectory() : null) ??
         await getApplicationDocumentsDirectory();
     return Directory(p.join(base.path, 'SafeCodeAutoBackups'));
@@ -417,8 +423,11 @@ class VaultRepository {
 
   Future<List<File>> _autoBackupFiles(Directory directory) async {
     if (!await directory.exists()) return [];
-    final files = await directory.list(followLinks: false)
-        .where((f) => f is File && f.path.endsWith('.scbak')).cast<File>().toList();
+    final files = await directory
+        .list(followLinks: false)
+        .where((f) => f is File && f.path.endsWith('.scbak'))
+        .cast<File>()
+        .toList();
     return files..sort((a, b) => b.path.compareTo(a.path));
   }
 
@@ -429,11 +438,22 @@ class VaultRepository {
   }) async {
     _assertUnlocked();
     final legacy = envelope['magic'] == 'SAFECODE_AUTOBACKUP_V1';
+    final native = crypto is DartCryptoEngine
+        ? (crypto as DartCryptoEngine).nativeCore
+        : null;
     Uint8List? backupKey;
     Uint8List? plain;
     try {
+      if (!legacy && native != null) {
+        plain = native.openAutoBackupV2(
+          envelope: Uint8List.fromList(utf8.encode(jsonEncode(envelope))),
+          password: password,
+          enforceMinimum: enforceMinKdfParams,
+        );
+        return jsonDecode(utf8.decode(plain)) as Map<String, dynamic>;
+      }
       if (legacy) {
-        backupKey = await _deriveAutoBackupKey(_userKey!, legacy: true);
+        backupKey = await crypto.deriveAutoBackupKey(_userKey!, legacy: true);
       } else {
         final material = await crypto.deriveMasterKeyMaterial(
           masterPassword: password,
@@ -441,7 +461,9 @@ class VaultRepository {
           enforceMinParams: enforceMinKdfParams,
         );
         try {
-          backupKey = await _deriveAutoBackupKey(material.masterEncryptionKey);
+          backupKey = await crypto.deriveAutoBackupKey(
+            material.masterEncryptionKey,
+          );
         } finally {
           material.zeroize();
         }
@@ -458,30 +480,18 @@ class VaultRepository {
     }
   }
 
-  Future<Uint8List> _deriveAutoBackupKey(Uint8List key, {bool legacy = false}) async {
-    final derived = await crypto_lib.Hkdf(
-      hmac: crypto_lib.Hmac.sha256(), outputLength: 32,
-    ).deriveKey(
-      secretKey: crypto_lib.SecretKey(key),
-      nonce: utf8.encode('safecode:autobackup-salt:v1'),
-      info: utf8.encode(legacy ? 'safecode:autobackup-key:v1' : 'safecode:autobackup-key:v2'),
-    );
-    return Uint8List.fromList(await derived.extractBytes());
-  }
-
-  Future<void> _cacheAutoBackupKey(
-    DatabaseExecutor db, Uint8List masterKey, Uint8List userKey,
+  Future<String> _wrapAutoBackupKey(
+    Uint8List masterKey,
+    Uint8List userKey,
   ) async {
-    final backupKey = await _deriveAutoBackupKey(masterKey);
+    final backupKey = await crypto.deriveAutoBackupKey(masterKey);
     try {
       final wrapped = await crypto.wrapKey(
-        targetKey: backupKey, wrappingKey: userKey, aad: _aad('auto_backup_key:v2'),
+        targetKey: backupKey,
+        wrappingKey: userKey,
+        aad: _aad('auto_backup_key:v2'),
       );
-      await db.insert(
-        'local_meta',
-        {'key': _metaWrappedAutoBackupKey, 'value': wrapped.toEncodedString()},
-        conflictAlgorithm: ConflictAlgorithm.replace,
-      );
+      return wrapped.toEncodedString();
     } finally {
       crypto.zeroize(backupKey);
     }
@@ -494,8 +504,6 @@ class VaultRepository {
     }
     final vaults = _vaults.toList();
     final folders = Map.of(_foldersById);
-    String? folderInVault(String? id, String vaultId) =>
-        folders[id]?.vaultId == vaultId ? id : null;
     final items = <Map<String, dynamic>>[];
     for (final item in listAllItems()) {
       final attachments = <Map<String, String>>[];
@@ -513,7 +521,7 @@ class VaultRepository {
       }
       items.add({
         'vaultId': item.vaultId,
-        'folderId': folderInVault(item.folderId, item.vaultId),
+        'folderId': item.folderId,
         'type': item.type.code,
         'isFavorite': item.isFavorite,
         'createdAt': item.createdAt.toUtc().toIso8601String(),
@@ -523,9 +531,31 @@ class VaultRepository {
         'attachments': attachments,
       });
     }
+    final request = {
+      'vaults': [
+        for (final vault in vaults) {'id': vault.id, 'name': vault.name},
+      ],
+      'folders': [
+        for (final folder in folders.values)
+          {
+            'id': folder.id,
+            'vaultId': folder.vaultId,
+            'parentId': folder.parentId,
+            'name': folder.name,
+          },
+      ],
+      'items': items,
+    };
+    final native = crypto is DartCryptoEngine
+        ? (crypto as DartCryptoEngine).nativeCore
+        : null;
+    if (native != null) return native.buildBackupSnapshot(request);
+
+    String? folderInVault(String? id, String vaultId) =>
+        folders[id]?.vaultId == vaultId ? id : null;
     return {
       'version': 3,
-      'vaults': [for (final vault in vaults) {'id': vault.id, 'name': vault.name}],
+      'vaults': request['vaults'],
       'folders': [
         for (final folder in folders.values)
           {
@@ -535,7 +565,16 @@ class VaultRepository {
             'name': folder.name,
           },
       ],
-      'items': items,
+      'items': [
+        for (final item in items)
+          {
+            ...item,
+            'folderId': folderInVault(
+              item['folderId'] as String?,
+              item['vaultId'] as String,
+            ),
+          },
+      ],
     };
   }
 
@@ -552,69 +591,119 @@ class VaultRepository {
     final stagedVaults = <VaultSummary>[];
     final stagedFolders = <String, VaultFolder>{};
     final stagedItems = <String, VaultItem>{};
-    if (vaultIds.length != vaults.length || folderIds.length != folders.length ||
+    if (vaultIds.length != vaults.length ||
+        folderIds.length != folders.length ||
         folders.any((f) => !vaultIds.containsKey(f['vaultId'])) ||
         items.any((i) => !vaultIds.containsKey(i['vaultId']))) {
       throw const FormatException('备份的保险库或文件夹引用无效');
     }
 
     final db = await database.open();
-    try {
-      await db.transaction((txn) async {
-        for (final raw in vaults) {
-          final sourceId = raw['id'] as String;
-          final id = vaultIds[sourceId]!;
-          if (!identical(_userKey, sessionKey)) throw StateError('恢复时保险库已锁定');
-          final key = crypto.generateRandomBytes(32);
-          stagedKeys[id] = key;
-          stagedVaults.add(await _insertVault(txn, id, raw['name'] as String, key));
-          final sourceFolders = {for (final f in folders.where((f) => f['vaultId'] == sourceId)) f['id']};
-          for (final folder in folders.where((f) => f['vaultId'] == sourceId)) {
-            final newId = folderIds[folder['id']]!;
-            final parent = folder['parentId'];
-            if (parent != null && !sourceFolders.contains(parent)) {
-              throw const FormatException('备份的上级文件夹不存在');
-            }
-            stagedFolders[newId] = await _insertFolder(
-              txn, newId, id, key, folder['name'] as String, folderIds[parent],
-            );
+    Future<void> restore(
+      Future<void> Function(Map<String, Object?>) writeVault,
+      Future<void> Function(Map<String, Object?>) writeFolder,
+      Future<void> Function(
+        VaultItem,
+        Map<String, Object?>,
+        List<Map<String, Object?>>,
+      )
+      writeItem,
+    ) async {
+      for (final raw in vaults) {
+        final sourceId = raw['id'] as String;
+        final id = vaultIds[sourceId]!;
+        if (!identical(_userKey, sessionKey)) throw StateError('恢复时保险库已锁定');
+        final key = crypto.generateRandomBytes(32);
+        stagedKeys[id] = key;
+        stagedVaults.add(
+          await _insertVault(writeVault, id, raw['name'] as String, key),
+        );
+        final sourceFolders = {
+          for (final f in folders.where((f) => f['vaultId'] == sourceId))
+            f['id'],
+        };
+        for (final folder in folders.where((f) => f['vaultId'] == sourceId)) {
+          final newId = folderIds[folder['id']]!;
+          final parent = folder['parentId'];
+          if (parent != null && !sourceFolders.contains(parent)) {
+            throw const FormatException('备份的上级文件夹不存在');
           }
-          for (final rawItem in items.where((i) => i['vaultId'] == sourceId)) {
-            final folder = rawItem['folderId'];
-            if (folder != null && !sourceFolders.contains(folder)) {
-              throw const FormatException('备份条目的文件夹不存在');
+          stagedFolders[newId] = await _insertFolder(
+            writeFolder,
+            newId,
+            id,
+            key,
+            folder['name'] as String,
+            folderIds[parent],
+          );
+        }
+        for (final rawItem in items.where((i) => i['vaultId'] == sourceId)) {
+          final folder = rawItem['folderId'];
+          if (folder != null && !sourceFolders.contains(folder)) {
+            throw const FormatException('备份条目的文件夹不存在');
+          }
+          final item = VaultItem(
+            id: _uuid.v4(),
+            vaultId: id,
+            folderId: folderIds[folder],
+            type: VaultItemType.fromCode(rawItem['type'] as int),
+            payload: VaultItemPayload.fromJson(
+              rawItem['payload'] as Map<String, dynamic>,
+            ).copyWith(attachments: const []),
+            isFavorite: rawItem['isFavorite'] as bool,
+            createdAt: DateTime.parse(rawItem['createdAt'] as String),
+            updatedAt: DateTime.parse(rawItem['updatedAt'] as String),
+            deletedAt: rawItem['deletedAt'] == null
+                ? null
+                : DateTime.parse(rawItem['deletedAt'] as String),
+          );
+          final attachments =
+              <({String fileName, String mimeType, Uint8List bytes})>[];
+          try {
+            for (final rawAtt
+                in (rawItem['attachments'] as List)
+                    .cast<Map<String, dynamic>>()) {
+              attachments.add((
+                fileName: rawAtt['fileName'] as String,
+                mimeType: rawAtt['mimeType'] as String,
+                bytes: base64Decode(rawAtt['bytes'] as String),
+              ));
             }
-            final item = VaultItem(
-              id: _uuid.v4(), vaultId: id, folderId: folderIds[folder],
-              type: VaultItemType.fromCode(rawItem['type'] as int),
-              payload: VaultItemPayload.fromJson(rawItem['payload'] as Map<String, dynamic>)
-                  .copyWith(attachments: const []),
-              isFavorite: rawItem['isFavorite'] as bool,
-              createdAt: DateTime.parse(rawItem['createdAt'] as String),
-              updatedAt: DateTime.parse(rawItem['updatedAt'] as String),
-              deletedAt: rawItem['deletedAt'] == null ? null : DateTime.parse(rawItem['deletedAt'] as String),
-            );
-            final attachments = <({String fileName, String mimeType, Uint8List bytes})>[];
-            try {
-              for (final rawAtt in (rawItem['attachments'] as List).cast<Map<String, dynamic>>()) {
-                attachments.add((
-                  fileName: rawAtt['fileName'] as String,
-                  mimeType: rawAtt['mimeType'] as String,
-                  bytes: base64Decode(rawAtt['bytes'] as String),
-                ));
-              }
-              stagedItems.addAll(await _importItems(txn, id, key, [
+            stagedItems.addAll(
+              await _importItems(writeItem, id, key, [
                 (item: item, rawAttachments: attachments),
-              ]));
-            } finally {
-              for (final attachment in attachments) {
-                crypto.zeroize(attachment.bytes);
-              }
+              ]),
+            );
+          } finally {
+            for (final attachment in attachments) {
+              crypto.zeroize(attachment.bytes);
             }
           }
         }
-        if (!identical(_userKey, sessionKey)) throw StateError('恢复时保险库已锁定');
-      });
+      }
+      if (!identical(_userKey, sessionKey)) throw StateError('恢复时保险库已锁定');
+    }
+
+    try {
+      if (database.useRustItems) {
+        await database.rustItemTransaction(
+          db,
+          (txn) => restore(
+            txn.writeVault,
+            txn.writeFolder,
+            (_, row, attachments) => txn.writeImportedItem(row, attachments),
+          ),
+        );
+      } else {
+        await db.transaction(
+          (txn) => restore(
+            (row) => txn.insert('vaults', row),
+            (row) => txn.insert('folders', row),
+            (item, row, attachments) =>
+                _writeImportedItem(txn, item, row, attachments),
+          ),
+        );
+      }
     } catch (_) {
       for (final key in stagedKeys.values) {
         crypto.zeroize(key);
@@ -634,14 +723,8 @@ class VaultRepository {
     return stagedItems.length;
   }
 
-  Future<void> resetRecentTemplates() async {
-    final db = await database.open();
-    await db.delete(
-      'local_meta',
-      where: 'key = ?',
-      whereArgs: [_metaRecentTemplates],
-    );
-  }
+  Future<void> resetRecentTemplates() =>
+      _writeMetaValue(_metaRecentTemplates, null);
 
   /// 初始化全新零知识保险库
   Future<String> initializeNewVault({
@@ -660,7 +743,8 @@ class VaultRepository {
     }
 
     final db = await database.open();
-    final kdfParams = kdfParamsOverride ??
+    final kdfParams =
+        kdfParamsOverride ??
         KdfParams(
           memoryKiB: KdfParams.minProductionMemoryKiB,
           iterations: KdfParams.minProductionIterations,
@@ -678,8 +762,9 @@ class VaultRepository {
 
     final userKey = crypto.generateRandomBytes(32);
     final recoveryKeyRaw = crypto.generateRandomBytes(32);
-    final recoveryEncKey =
-        await crypto.deriveRecoveryEncryptionKey(recoveryKeyRaw);
+    final recoveryEncKey = await crypto.deriveRecoveryEncryptionKey(
+      recoveryKeyRaw,
+    );
     final identityKeys = await crypto.generateIdentityKeyPair();
     final defaultVaultId = _uuid.v4();
     final defaultVaultKey = crypto.generateRandomBytes(32);
@@ -727,28 +812,23 @@ class VaultRepository {
         aad: _aad('vault_name:$defaultVaultId'),
       );
 
-      await db.transaction((txn) async {
-        Future<void> putMeta(String key, String value) => txn.insert(
-              'local_meta',
-              {'key': key, 'value': value},
-              conflictAlgorithm: ConflictAlgorithm.replace,
-            );
-
-        await putMeta(_metaKdfParams, jsonEncode(kdfParams.toJson()));
-        await putMeta(_metaWrappedUserKey, wrappedUserKey.toEncodedString());
-        await _cacheAutoBackupKey(txn, masterMaterial.masterEncryptionKey, userKey);
-        await putMeta(
-          _metaRecoveryWrappedUserKey,
-          recoveryWrappedUserKey.toEncodedString(),
-        );
-        await putMeta(_metaAuthKeyCheck, base64Encode(authCheck));
-        await putMeta(_metaIdentityPublicKeys, identityPublicJson);
-        await putMeta(
-          _metaWrappedIdentityPrivateKeys,
-          wrappedIdentityPrivate.toEncodedString(),
-        );
-
-        await txn.insert('vaults', {
+      await database.commitKeyMetadata(
+        db,
+        expected: {_metaWrappedUserKey: null},
+        updates: {
+          _metaKdfParams: jsonEncode(kdfParams.toJson()),
+          _metaWrappedUserKey: wrappedUserKey.toEncodedString(),
+          _metaWrappedAutoBackupKey: await _wrapAutoBackupKey(
+            masterMaterial.masterEncryptionKey,
+            userKey,
+          ),
+          _metaRecoveryWrappedUserKey: recoveryWrappedUserKey.toEncodedString(),
+          _metaAuthKeyCheck: base64Encode(authCheck),
+          _metaIdentityPublicKeys: identityPublicJson,
+          _metaWrappedIdentityPrivateKeys: wrappedIdentityPrivate
+              .toEncodedString(),
+        },
+        initialVault: {
           'id': defaultVaultId,
           'encrypted_name': encryptedVaultName.toEncodedString(),
           'encrypted_vault_key': wrappedVaultKey.toEncodedString(),
@@ -756,8 +836,8 @@ class VaultRepository {
           'is_default': 1,
           'created_at': nowMs,
           'updated_at': nowMs,
-        });
-      });
+        },
+      );
 
       final recoveryCode = crypto.formatRecoveryKey(recoveryKeyRaw);
 
@@ -825,7 +905,15 @@ class VaultRepository {
       );
       if (!meta.containsKey(_metaWrappedAutoBackupKey)) {
         try {
-          await _cacheAutoBackupKey(db, masterMaterial.masterEncryptionKey, userKey);
+          final wrapped = await _wrapAutoBackupKey(
+            masterMaterial.masterEncryptionKey,
+            userKey,
+          );
+          await database.commitKeyMetadata(
+            db,
+            expected: {_metaWrappedUserKey: wrappedUserKeyStr},
+            updates: {_metaWrappedAutoBackupKey: wrapped},
+          );
         } catch (_) {
           crypto.zeroize(userKey);
           rethrow;
@@ -896,30 +984,28 @@ class VaultRepository {
       wrappingKey: _userKey!,
       aad: _aad('cloud_sync_key'),
     );
-    await db.insert(
-      'local_meta',
-      {
-        'key': _metaWrappedCloudSyncKey,
-        'value': wrapped.toEncodedString(),
-      },
-      conflictAlgorithm: ConflictAlgorithm.replace,
+    await database.writeMetadata(
+      db,
+      _metaWrappedCloudSyncKey,
+      wrapped.toEncodedString(),
     );
   }
 
   Future<bool> cloudPasswordRotationPending() async =>
-      (await _readMetaMap(await database.open())).containsKey(_metaCloudRotationPending);
+      (await _readMetaMap(await database.open()))
+          .containsKey(_metaCloudRotationPending);
 
-  Future<void> finishCloudPasswordRotation() async {
-    final db = await database.open();
-    await db.delete('local_meta', where: 'key = ?', whereArgs: [_metaCloudRotationPending]);
-  }
+  Future<void> finishCloudPasswordRotation() =>
+      _writeMetaValue(_metaCloudRotationPending, null);
 
   Future<void> verifyMasterPassword(String password) async {
     _assertUnlocked();
     final meta = await _readMetaMap(await database.open());
     await _verifyMasterPassword(
       password,
-      KdfParams.fromJson(jsonDecode(meta[_metaKdfParams]!) as Map<String, dynamic>),
+      KdfParams.fromJson(
+        jsonDecode(meta[_metaKdfParams]!) as Map<String, dynamic>,
+      ),
       meta[_metaWrappedUserKey]!,
       enforceMinKdfParams: true,
     );
@@ -976,8 +1062,12 @@ class VaultRepository {
     final oldKdf = KdfParams.fromJson(
       jsonDecode(meta[_metaKdfParams]!) as Map<String, dynamic>,
     );
-    await _verifyMasterPassword(currentPassword, oldKdf, meta[_metaWrappedUserKey]!,
-        enforceMinKdfParams: enforceMinKdfParams);
+    await _verifyMasterPassword(
+      currentPassword,
+      oldKdf,
+      meta[_metaWrappedUserKey]!,
+      enforceMinKdfParams: enforceMinKdfParams,
+    );
 
     final newKdf = KdfParams(
       memoryKiB: oldKdf.memoryKiB,
@@ -1000,31 +1090,19 @@ class VaultRepository {
 
       if (rotateCloudPassword != null) await rotateCloudPassword();
       _assertUnlocked();
-      await db.transaction((txn) async {
-        final latest = await _readMetaMap(txn);
-        if (latest[_metaWrappedUserKey] != meta[_metaWrappedUserKey]) {
-          throw StateError('主密码已被其他操作修改，请重试');
-        }
-        await _cacheAutoBackupKey(txn, newMaterial.masterEncryptionKey, _userKey!);
-        await txn.insert(
-          'local_meta',
-          {'key': _metaKdfParams, 'value': jsonEncode(newKdf.toJson())},
-          conflictAlgorithm: ConflictAlgorithm.replace,
-        );
-        await txn.insert(
-          'local_meta',
-          {
-            'key': _metaWrappedUserKey,
-            'value': newWrappedUserKey.toEncodedString(),
-          },
-          conflictAlgorithm: ConflictAlgorithm.replace,
-        );
-        await txn.insert(
-          'local_meta',
-          {'key': _metaAuthKeyCheck, 'value': base64Encode(newAuthCheck)},
-          conflictAlgorithm: ConflictAlgorithm.replace,
-        );
-      });
+      await database.commitKeyMetadata(
+        db,
+        expected: {_metaWrappedUserKey: meta[_metaWrappedUserKey]},
+        updates: {
+          _metaWrappedAutoBackupKey: await _wrapAutoBackupKey(
+            newMaterial.masterEncryptionKey,
+            _userKey!,
+          ),
+          _metaKdfParams: jsonEncode(newKdf.toJson()),
+          _metaWrappedUserKey: newWrappedUserKey.toEncodedString(),
+          _metaAuthKeyCheck: base64Encode(newAuthCheck),
+        },
+      );
       _sessionMasterPassword = newPassword;
     } finally {
       newMaterial.zeroize();
@@ -1056,8 +1134,9 @@ class VaultRepository {
     }
 
     final rawRecoveryKey = crypto.parseRecoveryKey(recoveryCode);
-    final recoveryEncKey =
-        await crypto.deriveRecoveryEncryptionKey(rawRecoveryKey);
+    final recoveryEncKey = await crypto.deriveRecoveryEncryptionKey(
+      rawRecoveryKey,
+    );
     Uint8List? recoveredUserKey;
     MasterKeyMaterial? newMaterial;
     try {
@@ -1067,7 +1146,9 @@ class VaultRepository {
         aad: _aad('recovery_user_key'),
       );
 
-      final oldKdf = KdfParams.fromJson(jsonDecode(kdfJson) as Map<String, dynamic>);
+      final oldKdf = KdfParams.fromJson(
+        jsonDecode(kdfJson) as Map<String, dynamic>,
+      );
       final newKdf = KdfParams(
         memoryKiB: oldKdf.memoryKiB,
         iterations: oldKdf.iterations,
@@ -1086,31 +1167,23 @@ class VaultRepository {
       );
       final newAuthCheck = await crypto.sha256(newMaterial.authKey);
 
-      await db.transaction((txn) async {
-        if (rotateCloudPasswordAfterRecovery) {
-          await txn.insert('local_meta', {'key': _metaCloudRotationPending, 'value': '1'},
-              conflictAlgorithm: ConflictAlgorithm.replace);
-        }
-        await _cacheAutoBackupKey(txn, newMaterial!.masterEncryptionKey, recoveredUserKey!);
-        await txn.insert(
-          'local_meta',
-          {'key': _metaKdfParams, 'value': jsonEncode(newKdf.toJson())},
-          conflictAlgorithm: ConflictAlgorithm.replace,
-        );
-        await txn.insert(
-          'local_meta',
-          {
-            'key': _metaWrappedUserKey,
-            'value': newWrappedUserKey.toEncodedString(),
-          },
-          conflictAlgorithm: ConflictAlgorithm.replace,
-        );
-        await txn.insert(
-          'local_meta',
-          {'key': _metaAuthKeyCheck, 'value': base64Encode(newAuthCheck)},
-          conflictAlgorithm: ConflictAlgorithm.replace,
-        );
-      });
+      await database.commitKeyMetadata(
+        db,
+        expected: {
+          _metaWrappedUserKey: meta[_metaWrappedUserKey],
+          _metaRecoveryWrappedUserKey: recoveryWrappedStr,
+        },
+        updates: {
+          if (rotateCloudPasswordAfterRecovery) _metaCloudRotationPending: '1',
+          _metaWrappedAutoBackupKey: await _wrapAutoBackupKey(
+            newMaterial.masterEncryptionKey,
+            recoveredUserKey,
+          ),
+          _metaKdfParams: jsonEncode(newKdf.toJson()),
+          _metaWrappedUserKey: newWrappedUserKey.toEncodedString(),
+          _metaAuthKeyCheck: base64Encode(newAuthCheck),
+        },
+      );
 
       lock();
       _userKey = Uint8List.fromList(recoveredUserKey);
@@ -1171,21 +1244,19 @@ class VaultRepository {
     }
 
     final recoveryKeyRaw = crypto.generateRandomBytes(32);
-    final recoveryEncKey =
-        await crypto.deriveRecoveryEncryptionKey(recoveryKeyRaw);
+    final recoveryEncKey = await crypto.deriveRecoveryEncryptionKey(
+      recoveryKeyRaw,
+    );
     try {
       final recoveryWrappedUserKey = await crypto.wrapKey(
         targetKey: _userKey!,
         wrappingKey: recoveryEncKey,
         aad: _aad('recovery_user_key'),
       );
-      await db.insert(
-        'local_meta',
-        {
-          'key': _metaRecoveryWrappedUserKey,
-          'value': recoveryWrappedUserKey.toEncodedString(),
-        },
-        conflictAlgorithm: ConflictAlgorithm.replace,
+      await database.writeMetadata(
+        db,
+        _metaRecoveryWrappedUserKey,
+        recoveryWrappedUserKey.toEncodedString(),
       );
       return crypto.formatRecoveryKey(recoveryKeyRaw);
     } finally {
@@ -1223,7 +1294,12 @@ class VaultRepository {
     final vaultKey = crypto.generateRandomBytes(32);
     try {
       final db = await database.open();
-      final vault = await _insertVault(db, vaultId, trimmed, vaultKey);
+      final vault = await _insertVault(
+        (row) => database.insertVault(db, row),
+        vaultId,
+        trimmed,
+        vaultKey,
+      );
       _vaultKeys[vaultId] = vaultKey;
       _vaults.add(vault);
       return vault;
@@ -1234,7 +1310,10 @@ class VaultRepository {
   }
 
   Future<VaultSummary> _insertVault(
-    DatabaseExecutor db, String vaultId, String name, Uint8List vaultKey,
+    Future<void> Function(Map<String, Object?>) insert,
+    String vaultId,
+    String name,
+    Uint8List vaultKey,
   ) async {
     final nowMs = DateTime.now().toUtc().millisecondsSinceEpoch;
     final wrappedVaultKey = await crypto.wrapKey(
@@ -1248,7 +1327,7 @@ class VaultRepository {
       aad: _aad('vault_name:$vaultId'),
     );
 
-    await db.insert('vaults', {
+    await insert({
       'id': vaultId,
       'encrypted_name': encName.toEncodedString(),
       'encrypted_vault_key': wrappedVaultKey.toEncodedString(),
@@ -1281,12 +1360,24 @@ class VaultRepository {
       aad: _aad('vault_name:$vaultId'),
     );
     final db = await database.open();
-    await db.update(
-      'vaults',
-      {'encrypted_name': encName.toEncodedString(), 'updated_at': nowMs},
-      where: 'id = ?',
-      whereArgs: [vaultId],
-    );
+    final encoded = encName.toEncodedString();
+    if (database.useRustItems) {
+      await database.rustItemTransaction(
+        db,
+        (txn) => txn.writeStructure('rename_vault', {
+          'id': vaultId,
+          'name': encoded,
+          'updated_at': nowMs,
+        }),
+      );
+    } else {
+      await db.update(
+        'vaults',
+        {'encrypted_name': encoded, 'updated_at': nowMs},
+        where: 'id = ?',
+        whereArgs: [vaultId],
+      );
+    }
     final idx = _vaults.indexWhere((v) => v.id == vaultId);
     if (idx >= 0) {
       final old = _vaults[idx];
@@ -1313,19 +1404,33 @@ class VaultRepository {
       throw StateError('不能删除默认保险库');
     }
     final db = await database.open();
-    await db.transaction((txn) async {
-      final rows = await txn.query('items', columns: ['id'], where: 'vault_id = ?', whereArgs: [vaultId]);
-      for (final row in rows) {
-        await _purgeItem(txn, row['id'] as String);
-      }
-      await txn.delete('vaults', where: 'id = ?', whereArgs: [vaultId]);
-    });
+    if (database.useRustItems) {
+      await database.rustItemTransaction(
+        db,
+        (txn) => txn.writeStructure('delete_vault', {'id': vaultId}),
+      );
+    } else {
+      await db.transaction((txn) async {
+        final rows = await txn.query(
+          'items',
+          columns: ['id'],
+          where: 'vault_id = ?',
+          whereArgs: [vaultId],
+        );
+        for (final row in rows) {
+          await _purgeItem(txn, row['id'] as String);
+        }
+        await txn.delete('vaults', where: 'id = ?', whereArgs: [vaultId]);
+      });
+    }
     final key = _vaultKeys.remove(vaultId);
     if (key != null) crypto.zeroize(key);
     _vaults.removeWhere((v) => v.id == vaultId);
     _foldersById.removeWhere((_, f) => f.vaultId == vaultId);
     _itemsById.removeWhere((_, item) => item.vaultId == vaultId);
-    await _recordSyncTombstone(_metaDeletedVaultIds, vaultId);
+    if (!database.useRustItems) {
+      await _recordSyncTombstone(_metaDeletedVaultIds, vaultId);
+    }
   }
 
   static const _metaDeletedVaultIds = 'sync_deleted_vault_ids';
@@ -1333,16 +1438,7 @@ class VaultRepository {
 
   Future<Set<String>> _readSyncTombstones(String metaKey) async {
     _assertUnlocked();
-    final db = await database.open();
-    final rows = await db.query(
-      'local_meta',
-      columns: ['value'],
-      where: 'key = ?',
-      whereArgs: [metaKey],
-      limit: 1,
-    );
-    if (rows.isEmpty) return <String>{};
-    final raw = rows.first['value'] as String?;
+    final raw = await _readMetaValue(metaKey);
     if (raw == null || raw.isEmpty) return <String>{};
     try {
       final decoded = jsonDecode(raw);
@@ -1355,12 +1451,21 @@ class VaultRepository {
 
   Future<void> _writeSyncTombstones(String metaKey, Set<String> ids) async {
     final db = await database.open();
+    if (database.useRustItems) {
+      await database.rustItemTransaction(
+        db,
+        (txn) => txn.writeStructure('tombstones', {
+          'vault': metaKey == _metaDeletedVaultIds,
+          'ids': ids.toList(),
+        }),
+      );
+      return;
+    }
     final sorted = ids.toList()..sort();
-    await db.insert(
-      'local_meta',
-      {'key': metaKey, 'value': jsonEncode(sorted)},
-      conflictAlgorithm: ConflictAlgorithm.replace,
-    );
+    await db.insert('local_meta', {
+      'key': metaKey,
+      'value': jsonEncode(sorted),
+    }, conflictAlgorithm: ConflictAlgorithm.replace);
   }
 
   Future<void> _recordSyncTombstone(String metaKey, String id) async {
@@ -1430,7 +1535,12 @@ class VaultRepository {
     final vaultKey = crypto.generateRandomBytes(32);
     try {
       final db = await database.open();
-      final vault = await _insertVault(db, id, trimmed, vaultKey);
+      final vault = await _insertVault(
+        (row) => database.insertVault(db, row),
+        id,
+        trimmed,
+        vaultKey,
+      );
       _vaultKeys[id] = vaultKey;
       _vaults.add(vault);
       return vault;
@@ -1458,12 +1568,22 @@ class VaultRepository {
       }
       if (existing.parentId != parentId) {
         final db = await database.open();
-        await db.update(
-          'folders',
-          {'parent_id': parentId},
-          where: 'id = ?',
-          whereArgs: [id],
-        );
+        if (database.useRustItems) {
+          await database.rustItemTransaction(
+            db,
+            (txn) => txn.writeStructure('reparent_folder', {
+              'id': id,
+              'parent_id': parentId,
+            }),
+          );
+        } else {
+          await db.update(
+            'folders',
+            {'parent_id': parentId},
+            where: 'id = ?',
+            whereArgs: [id],
+          );
+        }
         _foldersById[id] = VaultFolder(
           id: existing.id,
           vaultId: existing.vaultId,
@@ -1475,7 +1595,14 @@ class VaultRepository {
       return _foldersById[id];
     }
     final db = await database.open();
-    final folder = await _insertFolder(db, id, vaultId, vaultKey, trimmed, parentId);
+    final folder = await _insertFolder(
+      (row) => database.insertFolder(db, row),
+      id,
+      vaultId,
+      vaultKey,
+      trimmed,
+      parentId,
+    );
     _foldersById[folder.id] = folder;
     return folder;
   }
@@ -1492,15 +1619,24 @@ class VaultRepository {
     if (vaultKey == null) throw StateError('保险库不存在');
     final db = await database.open();
     final folder = await _insertFolder(
-      db, _uuid.v4(), vaultId, vaultKey, name.trim(), parentId,
+      (row) => database.insertFolder(db, row),
+      _uuid.v4(),
+      vaultId,
+      vaultKey,
+      name.trim(),
+      parentId,
     );
     _foldersById[folder.id] = folder;
     return folder;
   }
 
   Future<VaultFolder> _insertFolder(
-    DatabaseExecutor db, String folderId, String vaultId, Uint8List vaultKey,
-    String name, String? parentId,
+    Future<void> Function(Map<String, Object?>) insert,
+    String folderId,
+    String vaultId,
+    Uint8List vaultKey,
+    String name,
+    String? parentId,
   ) async {
     final nowMs = DateTime.now().toUtc().millisecondsSinceEpoch;
     final encName = await crypto.encrypt(
@@ -1508,7 +1644,7 @@ class VaultRepository {
       key: vaultKey,
       aad: _aad('folder_name:$vaultId:$folderId'),
     );
-    await db.insert('folders', {
+    await insert({
       'id': folderId,
       'vault_id': vaultId,
       'parent_id': parentId,
@@ -1539,12 +1675,23 @@ class VaultRepository {
       aad: _aad('folder_name:${folder.vaultId}:$folderId'),
     );
     final db = await database.open();
-    await db.update(
-      'folders',
-      {'encrypted_name': encName.toEncodedString()},
-      where: 'id = ?',
-      whereArgs: [folderId],
-    );
+    final encoded = encName.toEncodedString();
+    if (database.useRustItems) {
+      await database.rustItemTransaction(
+        db,
+        (txn) => txn.writeStructure('rename_folder', {
+          'id': folderId,
+          'name': encoded,
+        }),
+      );
+    } else {
+      await db.update(
+        'folders',
+        {'encrypted_name': encoded},
+        where: 'id = ?',
+        whereArgs: [folderId],
+      );
+    }
     _foldersById[folderId] = VaultFolder(
       id: folder.id,
       vaultId: folder.vaultId,
@@ -1556,13 +1703,40 @@ class VaultRepository {
 
   Future<void> deleteFolder(String folderId) async {
     _assertUnlocked();
+    final sessionKey = _userKey;
     final db = await database.open();
+    if (database.useRustItems) {
+      final stagedItems = await database.rustItemTransaction(db, (txn) async {
+        final affected = _itemsById.values
+            .where((item) => item.folderId == folderId)
+            .toList();
+        final staged = <String, VaultItem>{};
+        await txn.writeStructure('delete_folder', {'id': folderId});
+        for (final item in affected) {
+          final key = _vaultKeys[item.vaultId];
+          if (key == null) throw StateError('所属保险库未解锁');
+          final updated = _prepareEffectiveItem(
+            item.copyWith(clearFolderId: true),
+          );
+          await txn.writeItem(await _encryptItemRow(updated, key));
+          staged[item.id] = updated;
+        }
+        if (!identical(_userKey, sessionKey)) throw StateError('删除文件夹时保险库已锁定');
+        return staged;
+      });
+      if (identical(_userKey, sessionKey)) {
+        _foldersById.remove(folderId);
+        _itemsById.addAll(stagedItems);
+      }
+      return;
+    }
     await db.delete('folders', where: 'id = ?', whereArgs: [folderId]);
     _foldersById.remove(folderId);
     await _recordSyncTombstone(_metaDeletedFolderIds, folderId);
     // 将属于该文件夹的条目移出文件夹
-    final affected =
-        _itemsById.values.where((i) => i.folderId == folderId).toList();
+    final affected = _itemsById.values
+        .where((i) => i.folderId == folderId)
+        .toList();
     for (final item in affected) {
       await upsertItem(item.copyWith(clearFolderId: true));
     }
@@ -1593,17 +1767,22 @@ class VaultRepository {
           .map((t) => t == oldTag ? trimmed : t)
           .toSet()
           .toList();
-      await upsertItem(item.copyWith(payload: item.payload.copyWith(tags: newTags)));
+      await upsertItem(
+        item.copyWith(payload: item.payload.copyWith(tags: newTags)),
+      );
     }
   }
 
   Future<void> deleteTag(String tag) async {
     _assertUnlocked();
-    final affected =
-        _itemsById.values.where((i) => i.payload.tags.contains(tag)).toList();
+    final affected = _itemsById.values
+        .where((i) => i.payload.tags.contains(tag))
+        .toList();
     for (final item in affected) {
       final newTags = item.payload.tags.where((t) => t != tag).toList();
-      await upsertItem(item.copyWith(payload: item.payload.copyWith(tags: newTags)));
+      await upsertItem(
+        item.copyWith(payload: item.payload.copyWith(tags: newTags)),
+      );
     }
   }
 
@@ -1651,7 +1830,9 @@ class VaultRepository {
         key: attKey,
         aad: _aad('att_blob:${item.vaultId}:$itemId:$attachmentId'),
       );
-      final encodedBlob = Uint8List.fromList(utf8.encode(encBlobBox.toEncodedString()));
+      final encodedBlob = Uint8List.fromList(
+        utf8.encode(encBlobBox.toEncodedString()),
+      );
       final shaHex = base64Encode(await crypto.sha256(encodedBlob));
 
       final meta = AttachmentMeta(
@@ -1685,7 +1866,7 @@ class VaultRepository {
         item.copyWith(
           payload: item.payload.copyWith(attachments: updatedAttachments),
         ),
-        writeAttachments: (txn) => txn.insert('attachments', attachmentRow),
+        attachmentToInsert: attachmentRow,
       );
       return meta;
     } finally {
@@ -1696,32 +1877,25 @@ class VaultRepository {
   Future<Uint8List> readAttachmentBytes(String attachmentId) async {
     _assertUnlocked();
     final db = await database.open();
-    final rows = await db.query(
-      'attachments',
-      where: 'id = ?',
-      whereArgs: [attachmentId],
-      limit: 1,
-    );
-    if (rows.isEmpty) {
+    final row = await database.readAttachment(db, attachmentId);
+    if (row == null) {
       throw const SafeCodeCryptoException(
         CryptoErrorCode.invalidFormat,
         '附件不存在',
       );
     }
-    final row = rows.first;
-    final vaultId = row['vault_id'] as String;
-    final itemId = row['item_id'] as String;
+    final vaultId = row.vaultId;
+    final itemId = row.itemId;
     final vaultKey = _vaultKeys[vaultId];
     if (vaultKey == null) throw StateError('所属保险库未解锁');
 
     final attKey = await crypto.unwrapKey(
-      wrappedKey: EncryptedBox.fromEncodedString(row['encrypted_key'] as String),
+      wrappedKey: EncryptedBox.fromEncodedString(row.encryptedKey),
       wrappingKey: vaultKey,
       aad: _aad('att_key:$vaultId:$itemId:$attachmentId'),
     );
     try {
-      final rawBlob = row['encrypted_blob'] as Uint8List;
-      final box = EncryptedBox.fromEncodedString(utf8.decode(rawBlob));
+      final box = EncryptedBox.fromEncodedString(utf8.decode(row.blob));
       return await crypto.decrypt(
         box: box,
         key: attKey,
@@ -1736,14 +1910,7 @@ class VaultRepository {
   Future<bool> hasAttachmentBlob(String attachmentId) async {
     _assertUnlocked();
     final db = await database.open();
-    final rows = await db.query(
-      'attachments',
-      columns: ['id'],
-      where: 'id = ?',
-      whereArgs: [attachmentId],
-      limit: 1,
-    );
-    return rows.isNotEmpty;
+    return database.hasAttachment(db, attachmentId);
   }
 
   /// 云同步专用：将远端拉取并解密后的附件本体按原 attachmentId 重新使用本地保险库密钥加密落盘
@@ -1770,8 +1937,9 @@ class VaultRepository {
         key: attKey,
         aad: _aad('att_blob:$vaultId:$itemId:${meta.id}'),
       );
-      final encodedBlob =
-          Uint8List.fromList(utf8.encode(encBlobBox.toEncodedString()));
+      final encodedBlob = Uint8List.fromList(
+        utf8.encode(encBlobBox.toEncodedString()),
+      );
       final shaHex = base64Encode(await crypto.sha256(encodedBlob));
       final encMeta = await crypto.encrypt(
         plaintext: Uint8List.fromList(utf8.encode(jsonEncode(meta.toJson()))),
@@ -1779,21 +1947,29 @@ class VaultRepository {
         aad: _aad('att_meta:$vaultId:$itemId:${meta.id}'),
       );
       final db = await database.open();
-      await db.insert(
-        'attachments',
-        {
-          'id': meta.id,
-          'vault_id': vaultId,
-          'item_id': itemId,
-          'encrypted_key': wrappedKey.toEncodedString(),
-          'encrypted_meta': encMeta.toEncodedString(),
-          'encrypted_blob': encodedBlob,
-          'ciphertext_sha256': shaHex,
-          'byte_size': plaintextBytes.length,
-          'created_at': meta.createdAt.toUtc().millisecondsSinceEpoch,
-        },
-        conflictAlgorithm: ConflictAlgorithm.replace,
-      );
+      final row = {
+        'id': meta.id,
+        'vault_id': vaultId,
+        'item_id': itemId,
+        'encrypted_key': wrappedKey.toEncodedString(),
+        'encrypted_meta': encMeta.toEncodedString(),
+        'encrypted_blob': encodedBlob,
+        'ciphertext_sha256': shaHex,
+        'byte_size': plaintextBytes.length,
+        'created_at': meta.createdAt.toUtc().millisecondsSinceEpoch,
+      };
+      if (database.useRustItems) {
+        await database.rustItemTransaction(
+          db,
+          (txn) => txn.writeAttachment(row, replace: true),
+        );
+      } else {
+        await db.insert(
+          'attachments',
+          row,
+          conflictAlgorithm: ConflictAlgorithm.replace,
+        );
+      }
     } finally {
       crypto.zeroize(attKey);
     }
@@ -1803,12 +1979,12 @@ class VaultRepository {
     _assertUnlocked();
     final item = _itemsById[itemId];
     if (item == null) return;
-    final remaining =
-        item.payload.attachments.where((a) => a.id != attachmentId).toList();
+    final remaining = item.payload.attachments
+        .where((a) => a.id != attachmentId)
+        .toList();
     await _upsertItem(
       item.copyWith(payload: item.payload.copyWith(attachments: remaining)),
-      writeAttachments: (txn) => txn.delete('attachments',
-          where: 'id = ? AND item_id = ?', whereArgs: [attachmentId, itemId]),
+      attachmentToDelete: attachmentId,
     );
   }
 
@@ -1840,8 +2016,10 @@ class VaultRepository {
 
   Future<VaultItem> upsertItem(VaultItem item) => _upsertItem(item);
 
-  Future<VaultItem> _upsertItem(VaultItem item, {
-    Future<int> Function(Transaction)? writeAttachments,
+  Future<VaultItem> _upsertItem(
+    VaultItem item, {
+    Map<String, Object?>? attachmentToInsert,
+    String? attachmentToDelete,
   }) async {
     _assertUnlocked();
     final vaultKey = _vaultKeys[item.vaultId];
@@ -1856,19 +2034,58 @@ class VaultRepository {
     final rowMap = await _encryptItemRow(effectiveItem, vaultKey);
 
     final db = await database.open();
-    await db.transaction((txn) async {
-      await _writeItem(txn, effectiveItem, rowMap);
-      if (writeAttachments != null) await writeAttachments(txn);
-    });
+    if (database.useRustItems) {
+      if (attachmentToInsert == null && attachmentToDelete == null) {
+        await database.writeRustItem(db, rowMap);
+      } else {
+        await database.rustItemTransaction(db, (txn) async {
+          await txn.writeItem(rowMap);
+          if (attachmentToInsert != null) {
+            await txn.writeAttachment(attachmentToInsert);
+          }
+          if (attachmentToDelete != null) {
+            await txn.deleteAttachment(item.id, attachmentToDelete);
+          }
+        });
+      }
+    } else {
+      await db.transaction((txn) async {
+        await _writeItem(txn, effectiveItem, rowMap);
+        if (attachmentToInsert != null) {
+          await txn.insert('attachments', attachmentToInsert);
+        }
+        if (attachmentToDelete != null) {
+          await txn.delete(
+            'attachments',
+            where: 'id = ? AND item_id = ?',
+            whereArgs: [attachmentToDelete, item.id],
+          );
+        }
+      });
+    }
 
     _itemsById[effectiveItem.id] = effectiveItem;
     return effectiveItem;
   }
 
-  Future<void> _writeItem(Transaction txn, VaultItem item, Map<String, Object?> row) async {
-    final purged = await txn.query('purged_items', where: 'id = ?', whereArgs: [item.id], limit: 1);
+  Future<void> _writeItem(
+    Transaction txn,
+    VaultItem item,
+    Map<String, Object?> row,
+  ) async {
+    final purged = await txn.query(
+      'purged_items',
+      where: 'id = ?',
+      whereArgs: [item.id],
+      limit: 1,
+    );
     if (purged.isNotEmpty) throw StateError('条目已彻底删除，请重新同步');
-    final updated = await txn.update('items', row, where: 'id = ?', whereArgs: [item.id]);
+    final updated = await txn.update(
+      'items',
+      row,
+      where: 'id = ?',
+      whereArgs: [item.id],
+    );
     if (updated == 0) await txn.insert('items', row);
     await txn.insert('sync_outbox', {
       'entity_type': 'item',
@@ -1882,7 +2099,14 @@ class VaultRepository {
   /// 事务级原子批量导入（支持中途取消并完整回滚，绝不破坏现有保险库数据）
   Future<int> importBatchAtomically({
     required String vaultId,
-    required List<({VaultItem item, List<({String fileName, String mimeType, Uint8List bytes})> rawAttachments})> entries,
+    required List<
+      ({
+        VaultItem item,
+        List<({String fileName, String mimeType, Uint8List bytes})>
+        rawAttachments,
+      })
+    >
+    entries,
     bool Function()? isCancelled,
     void Function(int done, int total)? onProgress,
   }) async {
@@ -1895,21 +2119,68 @@ class VaultRepository {
       );
     }
 
+    final sessionKey = _userKey;
     final db = await database.open();
-    final stagedItems = await db.transaction((txn) => _importItems(
-      txn, vaultId, vaultKey, entries,
-      isCancelled: isCancelled,
-      onProgress: onProgress,
-    ));
+    final stagedItems = database.useRustItems
+        ? await database.rustItemTransaction(db, (txn) async {
+            void checkSession() {
+              if (!identical(_userKey, sessionKey)) {
+                throw StateError('导入时保险库已锁定');
+              }
+            }
+
+            final items = await _importItems(
+              (_, item, attachments) async {
+                checkSession();
+                await txn.writeImportedItem(item, attachments);
+              },
+              vaultId,
+              vaultKey,
+              entries,
+              isCancelled: isCancelled,
+              onProgress: onProgress,
+            );
+            if (isCancelled?.call() ?? false) {
+              throw const ImportCancelledException();
+            }
+            checkSession();
+            return items;
+          })
+        : await db.transaction(
+            (txn) => _importItems(
+              (item, row, attachments) =>
+                  _writeImportedItem(txn, item, row, attachments),
+              vaultId,
+              vaultKey,
+              entries,
+              isCancelled: isCancelled,
+              onProgress: onProgress,
+            ),
+          );
+    if (database.useRustItems && !identical(_userKey, sessionKey)) {
+      return stagedItems.length;
+    }
     _itemsById.addAll(stagedItems);
     return stagedItems.length;
   }
 
   Future<Map<String, VaultItem>> _importItems(
-    Transaction txn,
+    Future<void> Function(
+      VaultItem,
+      Map<String, Object?>,
+      List<Map<String, Object?>>,
+    )
+    write,
     String vaultId,
     Uint8List vaultKey,
-    List<({VaultItem item, List<({String fileName, String mimeType, Uint8List bytes})> rawAttachments})> entries, {
+    List<
+      ({
+        VaultItem item,
+        List<({String fileName, String mimeType, Uint8List bytes})>
+        rawAttachments,
+      })
+    >
+    entries, {
     bool Function()? isCancelled,
     void Function(int done, int total)? onProgress,
   }) async {
@@ -1947,8 +2218,9 @@ class VaultRepository {
             key: attKey,
             aad: _aad('att_blob:$vaultId:${item.id}:$attId'),
           );
-          final encodedBlob =
-              Uint8List.fromList(utf8.encode(encBlobBox.toEncodedString()));
+          final encodedBlob = Uint8List.fromList(
+            utf8.encode(encBlobBox.toEncodedString()),
+          );
           final shaHex = base64Encode(await crypto.sha256(encodedBlob));
           final meta = AttachmentMeta(
             id: attId,
@@ -1959,8 +2231,9 @@ class VaultRepository {
             createdAt: now,
           );
           final encMeta = await crypto.encrypt(
-            plaintext:
-                Uint8List.fromList(utf8.encode(jsonEncode(meta.toJson()))),
+            plaintext: Uint8List.fromList(
+              utf8.encode(jsonEncode(meta.toJson())),
+            ),
             key: attKey,
             aad: _aad('att_meta:$vaultId:${item.id}:$attId'),
           );
@@ -1987,19 +2260,28 @@ class VaultRepository {
       final effective = _prepareEffectiveItem(item);
       final itemRow = await _encryptItemRow(effective, vaultKey);
 
-      await _writeItem(txn, effective, itemRow);
-      for (final attRow in pendingAttRows) {
-        await txn.insert(
-          'attachments',
-          attRow,
-          conflictAlgorithm: ConflictAlgorithm.replace,
-        );
-      }
+      await write(effective, itemRow, pendingAttRows);
 
       stagedItems[effective.id] = effective;
       onProgress?.call(i + 1, entries.length);
     }
     return stagedItems;
+  }
+
+  Future<void> _writeImportedItem(
+    Transaction txn,
+    VaultItem item,
+    Map<String, Object?> row,
+    List<Map<String, Object?>> attachments,
+  ) async {
+    await _writeItem(txn, item, row);
+    for (final attachment in attachments) {
+      await txn.insert(
+        'attachments',
+        attachment,
+        conflictAlgorithm: ConflictAlgorithm.replace,
+      );
+    }
   }
 
   Future<void> toggleFavorite(String itemId) async {
@@ -2023,7 +2305,8 @@ class VaultRepository {
     await upsertItem(item.copyWith(clearDeletedAt: true));
   }
 
-  Future<void> permanentlyDeleteItem(String itemId) => applyPurgedItems([itemId]);
+  Future<void> permanentlyDeleteItem(String itemId) =>
+      applyPurgedItems([itemId]);
 
   Future<void> emptyTrash({String? vaultId}) async {
     _assertUnlocked();
@@ -2036,28 +2319,37 @@ class VaultRepository {
 
   Future<Set<String>> listPurgedItemIds() async {
     _assertUnlocked();
-    final db = await database.open();
-    final rows = await db.query('purged_items', columns: ['id']);
-    return {for (final row in rows) row['id'] as String};
+    return database.readPurgedIds(await database.open());
   }
 
   Future<void> applyPurgedItems(Iterable<String> ids) async {
     _assertUnlocked();
-    if (ids.isEmpty) return;
+    final itemIds = ids.toList();
+    if (itemIds.isEmpty) return;
     final db = await database.open();
-    await db.transaction((txn) async {
-      for (final id in ids) {
-        await _purgeItem(txn, id);
-      }
-    });
-    for (final id in ids) {
+    if (database.useRustItems) {
+      await database.purgeRustItems(db, itemIds);
+    } else {
+      await db.transaction((txn) async {
+        for (final id in itemIds) {
+          await _purgeItem(txn, id);
+        }
+      });
+    }
+    for (final id in itemIds) {
       _itemsById.remove(id);
     }
   }
 
   Future<void> _purgeItem(Transaction txn, String id) async {
-    await txn.insert('purged_items', {'id': id}, conflictAlgorithm: ConflictAlgorithm.ignore);
-    await txn.delete('sync_outbox', where: "entity_type = 'item' AND entity_id = ?", whereArgs: [id]);
+    await txn.insert('purged_items', {
+      'id': id,
+    }, conflictAlgorithm: ConflictAlgorithm.ignore);
+    await txn.delete(
+      'sync_outbox',
+      where: "entity_type = 'item' AND entity_id = ?",
+      whereArgs: [id],
+    );
     await txn.delete('items', where: 'id = ?', whereArgs: [id]);
   }
 
@@ -2159,8 +2451,9 @@ class VaultRepository {
           changedAt: DateTime.now().toUtc(),
         ),
         if (existing.payload.password.isNotEmpty &&
-            !item.payload.passwordHistory
-                .any((h) => h.password == existing.payload.password))
+            !item.payload.passwordHistory.any(
+              (h) => h.password == existing.payload.password,
+            ))
           PasswordHistoryEntry(
             password: existing.payload.password,
             changedAt: existing.updatedAt,
@@ -2188,47 +2481,68 @@ class VaultRepository {
       'payload': effectiveItem.payload.toJson(),
     };
 
-    final itemDek = crypto.generateRandomBytes(32);
-    final payloadBytes =
-        Uint8List.fromList(utf8.encode(jsonEncode(envelopeJson)));
+    final payloadBytes = Uint8List.fromList(
+      utf8.encode(jsonEncode(envelopeJson)),
+    );
 
     try {
-      final wrappedDek = await crypto.wrapKey(
-        targetKey: itemDek,
-        wrappingKey: vaultKey,
-        aad: _aad('item_key:${effectiveItem.vaultId}:${effectiveItem.id}'),
-      );
-      final encryptedPayload = await crypto.encrypt(
-        plaintext: payloadBytes,
-        key: itemDek,
-        aad: _aad('item_payload:${effectiveItem.vaultId}:${effectiveItem.id}'),
-      );
-      return {
-        'id': effectiveItem.id,
-        'vault_id': effectiveItem.vaultId,
-        'encrypted_item_key': wrappedDek.toEncodedString(),
-        'encrypted_payload': encryptedPayload.toEncodedString(),
-        'aad_version': 2,
-        'revision': effectiveItem.revision,
-        'created_at': effectiveItem.createdAt.millisecondsSinceEpoch,
-        'updated_at': effectiveItem.updatedAt.millisecondsSinceEpoch,
-      };
+      if (database.useRustItems) {
+        final sealed = RustVaultCrypto.open().sealItem(
+          vaultId: effectiveItem.vaultId,
+          itemId: effectiveItem.id,
+          vaultKey: vaultKey,
+          payloadJson: payloadBytes,
+          algorithmId: 1,
+        );
+        return {
+          'id': effectiveItem.id,
+          'vault_id': effectiveItem.vaultId,
+          'encrypted_item_key': sealed.encryptedItemKey,
+          'encrypted_payload': sealed.encryptedPayload,
+          'aad_version': sealed.aadVersion,
+          'revision': effectiveItem.revision,
+          'created_at': effectiveItem.createdAt.millisecondsSinceEpoch,
+          'updated_at': effectiveItem.updatedAt.millisecondsSinceEpoch,
+        };
+      }
+      final itemDek = crypto.generateRandomBytes(32);
+      try {
+        final wrappedDek = await crypto.wrapKey(
+          targetKey: itemDek,
+          wrappingKey: vaultKey,
+          aad: _aad('item_key:${effectiveItem.vaultId}:${effectiveItem.id}'),
+        );
+        final encryptedPayload = await crypto.encrypt(
+          plaintext: payloadBytes,
+          key: itemDek,
+          aad: _aad(
+            'item_payload:${effectiveItem.vaultId}:${effectiveItem.id}',
+          ),
+        );
+        return {
+          'id': effectiveItem.id,
+          'vault_id': effectiveItem.vaultId,
+          'encrypted_item_key': wrappedDek.toEncodedString(),
+          'encrypted_payload': encryptedPayload.toEncodedString(),
+          'aad_version': 2,
+          'revision': effectiveItem.revision,
+          'created_at': effectiveItem.createdAt.millisecondsSinceEpoch,
+          'updated_at': effectiveItem.updatedAt.millisecondsSinceEpoch,
+        };
+      } finally {
+        crypto.zeroize(itemDek);
+      }
     } finally {
-      crypto.zeroize(itemDek);
       crypto.zeroize(payloadBytes);
     }
   }
 
-  Future<Map<String, String>> _readMetaMap(DatabaseExecutor db) async {
-    final rows = await db.query('local_meta');
-    return {
-      for (final row in rows) row['key'] as String: row['value'] as String,
-    };
-  }
+  Future<Map<String, String>> _readMetaMap(DatabaseExecutor db) =>
+      database.readMetadata(db);
 
   Future<void> _loadAllData(Database db) async {
-    final vaultRows = await db.query('vaults');
-    for (final row in vaultRows) {
+    final contents = await database.readContents(db);
+    for (final row in contents.vaults) {
       final vaultId = row['id'] as String;
       final wrappedVaultKey = EncryptedBox.fromEncodedString(
         row['encrypted_vault_key'] as String,
@@ -2238,8 +2552,9 @@ class VaultRepository {
         wrappingKey: _userKey!,
         aad: _aad('vault_key:$vaultId'),
       );
-      final encName =
-          EncryptedBox.fromEncodedString(row['encrypted_name'] as String);
+      final encName = EncryptedBox.fromEncodedString(
+        row['encrypted_name'] as String,
+      );
       final nameBytes = await crypto.decrypt(
         box: encName,
         key: vaultKey,
@@ -2264,8 +2579,7 @@ class VaultRepository {
       );
     }
 
-    final folderRows = await db.query('folders');
-    for (final row in folderRows) {
+    for (final row in contents.folders) {
       final folderId = row['id'] as String;
       final vaultId = row['vault_id'] as String;
       final vaultKey = _vaultKeys[vaultId];
@@ -2291,8 +2605,7 @@ class VaultRepository {
       }
     }
 
-    final itemRows = await db.query('items');
-    for (final row in itemRows) {
+    for (final row in contents.items) {
       final itemId = row['id'] as String;
       final vaultId = row['vault_id'] as String;
       final vaultKey = _vaultKeys[vaultId];

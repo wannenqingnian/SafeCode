@@ -7,7 +7,6 @@ import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:sqflite/sqflite.dart';
 
 import '../crypto/crypto_engine.dart';
 import '../crypto/crypto_models.dart';
@@ -25,9 +24,13 @@ import '../vault/vault_models.dart';
 import '../vault/vault_repository.dart';
 
 final cryptoEngineProvider = Provider<CryptoEngine>(
-  (ref) => DartCryptoEngine(),
+  (ref) => DartCryptoEngine.appDefault(),
 );
-final vaultDatabaseProvider = Provider<VaultDatabase>((ref) => VaultDatabase());
+final vaultDatabaseProvider = Provider<VaultDatabase>(
+  (ref) => VaultDatabase(
+    useRustItems: const bool.fromEnvironment('SAFECODE_RUST_BETA'),
+  ),
+);
 
 final vaultRepositoryProvider = Provider<VaultRepository>((ref) {
   return VaultRepository(
@@ -1334,6 +1337,79 @@ class AppThemeNotifier extends StateNotifier<AppThemeState> {
   Future<void> _loadPersistedSettings() async {
     try {
       final db = await _db.open();
+      final raw = (await _db.readMetadata(db, key: _prefsMetaKey))[_prefsMetaKey];
+      if (!mounted) return;
+      final hasPreferences = raw != null && raw.isNotEmpty;
+      if (hasPreferences) {
+        final m = jsonDecode(raw) as Map<String, dynamic>;
+        final savedModeName = m['themeMode'] as String?;
+        final savedMode = ThemeMode.values.firstWhere(
+          (e) => e.name == savedModeName,
+          orElse: () => state.mode,
+        );
+        final savedSeedArgb = m['seedColorArgb'] as int?;
+        state = state.copyWith(
+          collapsedVaultPanels: (m['collapsedVaultPanels'] as List?)
+              ?.whereType<String>()
+              .toSet(),
+          mode: savedMode,
+          locale: switch (m['locale']) {
+            'en_US' => const Locale('en', 'US'),
+            'zh_TW' => const Locale('zh', 'TW'),
+            'zh_CN' => const Locale('zh', 'CN'),
+            _ => state.locale,
+          },
+          seedColor: savedSeedArgb != null
+              ? Color(savedSeedArgb)
+              : state.seedColor,
+          liquidGlass: m['liquidGlass'] as bool? ?? state.liquidGlass,
+          screenSecure: m['screenSecure'] as bool? ?? state.screenSecure,
+          idleLockMinutes:
+              m['idleLockMinutes'] as int? ?? state.idleLockMinutes,
+          lockOnExit: m['lockOnExit'] as bool? ?? state.lockOnExit,
+          clientSecurity: ClientSecuritySettings.fromJson(
+            m['clientSecurity'] as Map<String, dynamic>? ?? const {},
+          ),
+          maxFailedAttemptsBeforeWipe:
+              m['maxFailedAttemptsBeforeWipe'] as int? ??
+              state.maxFailedAttemptsBeforeWipe,
+          autofillCopyTotp:
+              m['autofillCopyTotp'] as bool? ?? state.autofillCopyTotp,
+          autofillInlineSuggestions:
+              m['autofillInlineSuggestions'] as bool? ??
+              state.autofillInlineSuggestions,
+          autofillAccessibilityFallback:
+              m['autofillAccessibilityFallback'] as bool? ??
+              state.autofillAccessibilityFallback,
+          useBuiltInBrowser:
+              m['useBuiltInBrowser'] as bool? ?? state.useBuiltInBrowser,
+          favoritesOnTop:
+              m['favoritesOnTop'] as bool? ?? state.favoritesOnTop,
+          searchByPassword:
+              m['searchByPassword'] as bool? ?? state.searchByPassword,
+          expiryWarningDays:
+              m['expiryWarningDays'] as int? ?? state.expiryWarningDays,
+          sortMode: VaultSortMode.fromName(m['sortMode'] as String?),
+          autoCheckUpdates: m['autoCheckUpdates'] == true,
+          autoBackupFrequency: AutoBackupFrequency.fromName(
+            m['autoBackupFrequency'] as String?,
+          ),
+          lastAutoBackupAt: m['lastAutoBackupAt'] != null
+              ? DateTime.tryParse(m['lastAutoBackupAt'] as String)
+              : null,
+          autoClearClipboard:
+              m['autoClearClipboard'] as bool? ?? state.autoClearClipboard,
+          clipboardClearSeconds:
+              m['clipboardClearSeconds'] as int? ??
+              state.clipboardClearSeconds,
+        );
+        _security.autoClearClipboard = state.autoClearClipboard;
+        _security.defaultClearAfter = Duration(
+          seconds: state.clipboardClearSeconds,
+        );
+      }
+
+      // Theme and language can appear while secure sync settings are loading.
       SyncConfig? loadedSync;
       try {
         loadedSync = await SyncConfigStore(_db).load();
@@ -1341,92 +1417,6 @@ class AppThemeNotifier extends StateNotifier<AppThemeState> {
         // Leave legacy data in place if migration cannot reach secure storage.
       }
       if (!mounted) return;
-      final prefRows = await db.query(
-        'local_meta',
-        where: 'key = ?',
-        whereArgs: [_prefsMetaKey],
-        limit: 1,
-      );
-      if (prefRows.isNotEmpty) {
-        final raw = prefRows.first['value'] as String?;
-        if (raw != null && raw.isNotEmpty) {
-          final m = jsonDecode(raw) as Map<String, dynamic>;
-          final savedModeName = m['themeMode'] as String?;
-          final savedMode = ThemeMode.values.firstWhere(
-            (e) => e.name == savedModeName,
-            orElse: () => state.mode,
-          );
-          final savedSeedArgb = m['seedColorArgb'] as int?;
-          state = state.copyWith(
-            syncConfig: loadedSync ?? state.syncConfig,
-            collapsedVaultPanels: (m['collapsedVaultPanels'] as List?)
-                ?.whereType<String>()
-                .toSet(),
-            mode: savedMode,
-            locale: switch (m['locale']) {
-              'en_US' => const Locale('en', 'US'),
-              'zh_TW' => const Locale('zh', 'TW'),
-              'zh_CN' => const Locale('zh', 'CN'),
-              _ => state.locale,
-            },
-            seedColor: savedSeedArgb != null
-                ? Color(savedSeedArgb)
-                : state.seedColor,
-            liquidGlass: m['liquidGlass'] as bool? ?? state.liquidGlass,
-            screenSecure: m['screenSecure'] as bool? ?? state.screenSecure,
-            idleLockMinutes:
-                m['idleLockMinutes'] as int? ?? state.idleLockMinutes,
-            lockOnExit: m['lockOnExit'] as bool? ?? state.lockOnExit,
-            clientSecurity: ClientSecuritySettings.fromJson(
-              m['clientSecurity'] as Map<String, dynamic>? ?? const {},
-            ),
-            maxFailedAttemptsBeforeWipe:
-                m['maxFailedAttemptsBeforeWipe'] as int? ??
-                state.maxFailedAttemptsBeforeWipe,
-            autofillCopyTotp:
-                m['autofillCopyTotp'] as bool? ?? state.autofillCopyTotp,
-            autofillInlineSuggestions:
-                m['autofillInlineSuggestions'] as bool? ??
-                state.autofillInlineSuggestions,
-            autofillAccessibilityFallback:
-                m['autofillAccessibilityFallback'] as bool? ??
-                state.autofillAccessibilityFallback,
-            useBuiltInBrowser:
-                m['useBuiltInBrowser'] as bool? ?? state.useBuiltInBrowser,
-            favoritesOnTop:
-                m['favoritesOnTop'] as bool? ?? state.favoritesOnTop,
-            searchByPassword:
-                m['searchByPassword'] as bool? ?? state.searchByPassword,
-            expiryWarningDays:
-                m['expiryWarningDays'] as int? ?? state.expiryWarningDays,
-            sortMode: VaultSortMode.fromName(m['sortMode'] as String?),
-            autoCheckUpdates: m['autoCheckUpdates'] == true,
-            autoBackupFrequency: AutoBackupFrequency.fromName(
-              m['autoBackupFrequency'] as String?,
-            ),
-            lastAutoBackupAt: m['lastAutoBackupAt'] != null
-                ? DateTime.tryParse(m['lastAutoBackupAt'] as String)
-                : null,
-            autoClearClipboard:
-                m['autoClearClipboard'] as bool? ?? state.autoClearClipboard,
-            clipboardClearSeconds:
-                m['clipboardClearSeconds'] as int? ??
-                state.clipboardClearSeconds,
-          );
-          _security.autoClearClipboard = state.autoClearClipboard;
-          _security.defaultClearAfter = Duration(
-            seconds: state.clipboardClearSeconds,
-          );
-          await _security.setAutofillInlineSuggestions(
-            state.autofillInlineSuggestions,
-          );
-          await _security.setAutofillAccessibilityFallback(
-            state.autofillAccessibilityFallback,
-          );
-          await _security.setScreenSecure(state.screenSecure);
-          return;
-        }
-      }
       if (loadedSync != null) {
         state = state.copyWith(syncConfig: loadedSync);
       }
@@ -1436,6 +1426,9 @@ class AppThemeNotifier extends StateNotifier<AppThemeState> {
       await _security.setAutofillAccessibilityFallback(
         state.autofillAccessibilityFallback,
       );
+      if (hasPreferences && mounted) {
+        await _security.setScreenSecure(state.screenSecure);
+      }
     } catch (_) {
       // ignore corrupted/missing config
     }
@@ -1444,34 +1437,31 @@ class AppThemeNotifier extends StateNotifier<AppThemeState> {
   Future<void> _savePrefs() async {
     try {
       final db = await _db.open();
-      await db.insert('local_meta', {
-        'key': _prefsMetaKey,
-        'value': jsonEncode({
-          'themeMode': state.mode.name,
-          'locale': state.locale.toString(),
-          'seedColorArgb': state.seedColor.toARGB32(),
-          'liquidGlass': state.liquidGlass,
-          'screenSecure': state.screenSecure,
-          'idleLockMinutes': state.idleLockMinutes,
-          'lockOnExit': state.lockOnExit,
-          'clientSecurity': state.clientSecurity.toJson(),
-          'maxFailedAttemptsBeforeWipe': state.maxFailedAttemptsBeforeWipe,
-          'autofillCopyTotp': state.autofillCopyTotp,
-          'autofillInlineSuggestions': state.autofillInlineSuggestions,
-          'autofillAccessibilityFallback': state.autofillAccessibilityFallback,
-          'useBuiltInBrowser': state.useBuiltInBrowser,
-          'favoritesOnTop': state.favoritesOnTop,
-          'searchByPassword': state.searchByPassword,
-          'expiryWarningDays': state.expiryWarningDays,
-          'sortMode': state.sortMode.name,
-          'autoCheckUpdates': state.autoCheckUpdates,
-          'collapsedVaultPanels': state.collapsedVaultPanels.toList(),
-          'autoBackupFrequency': state.autoBackupFrequency.name,
-          'lastAutoBackupAt': state.lastAutoBackupAt?.toUtc().toIso8601String(),
-          'autoClearClipboard': state.autoClearClipboard,
-          'clipboardClearSeconds': state.clipboardClearSeconds,
-        }),
-      }, conflictAlgorithm: ConflictAlgorithm.replace);
+      await _db.writeMetadata(db, _prefsMetaKey, jsonEncode({
+        'themeMode': state.mode.name,
+        'locale': state.locale.toString(),
+        'seedColorArgb': state.seedColor.toARGB32(),
+        'liquidGlass': state.liquidGlass,
+        'screenSecure': state.screenSecure,
+        'idleLockMinutes': state.idleLockMinutes,
+        'lockOnExit': state.lockOnExit,
+        'clientSecurity': state.clientSecurity.toJson(),
+        'maxFailedAttemptsBeforeWipe': state.maxFailedAttemptsBeforeWipe,
+        'autofillCopyTotp': state.autofillCopyTotp,
+        'autofillInlineSuggestions': state.autofillInlineSuggestions,
+        'autofillAccessibilityFallback': state.autofillAccessibilityFallback,
+        'useBuiltInBrowser': state.useBuiltInBrowser,
+        'favoritesOnTop': state.favoritesOnTop,
+        'searchByPassword': state.searchByPassword,
+        'expiryWarningDays': state.expiryWarningDays,
+        'sortMode': state.sortMode.name,
+        'autoCheckUpdates': state.autoCheckUpdates,
+        'collapsedVaultPanels': state.collapsedVaultPanels.toList(),
+        'autoBackupFrequency': state.autoBackupFrequency.name,
+        'lastAutoBackupAt': state.lastAutoBackupAt?.toUtc().toIso8601String(),
+        'autoClearClipboard': state.autoClearClipboard,
+        'clipboardClearSeconds': state.clipboardClearSeconds,
+      }));
     } catch (_) {}
   }
 

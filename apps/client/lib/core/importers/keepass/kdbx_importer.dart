@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:isolate';
 import 'dart:typed_data';
 
 import 'package:archive/archive.dart';
@@ -7,6 +8,7 @@ import 'package:path/path.dart' as p;
 import 'package:uuid/uuid.dart';
 import 'package:xml/xml.dart';
 
+import '../../crypto/rust_argon2_ffi.dart';
 import '../../vault/vault_models.dart';
 import '../../vault/vault_repository.dart';
 
@@ -108,6 +110,9 @@ class KdbxImporter {
   static final _sha256 = crypto.Sha256();
   static final _sha512 = crypto.Sha512();
   static final _hmacSha256 = crypto.Hmac.sha256();
+  static final _rust = const bool.fromEnvironment('SAFECODE_RUST_BETA')
+      ? RustVaultCrypto.open()
+      : null;
   static final _aesCbc = crypto.AesCbc.with256bits(
     macAlgorithm: crypto.MacAlgorithm.empty,
   );
@@ -129,16 +134,88 @@ class KdbxImporter {
       throw const FormatException('请提供主密码或密钥文件');
     }
 
-    final reader = _BinReader(fileBytes);
-    final sig1 = reader.readUint32LE();
-    final sig2 = reader.readUint32LE();
-    if (sig1 != _sig1 || sig2 != _sig2) {
-      throw const FormatException('不是有效的 KeePass .kdbx 文件（文件头魔数不匹配）');
+    if (_rust case RustVaultCrypto()) {
+      final fileCopy = Uint8List.fromList(fileBytes);
+      final password = Uint8List.fromList(utf8.encode(masterPassword ?? ''));
+      final keyFile = Uint8List.fromList(keyFileBytes ?? Uint8List(0));
+      try {
+        final parsed = await Isolate.run(() {
+          final data = RustVaultCrypto.open().importKdbx(
+            fileBytes: fileCopy,
+            password: password,
+            keyFile: keyFile,
+          );
+          return _parseRustKdbxDatabase(data);
+        });
+        return parsed;
+      } finally {
+        password.fillRange(0, password.length, 0);
+        keyFile.fillRange(0, keyFile.length, 0);
+        fileCopy.fillRange(0, fileCopy.length, 0);
+      }
     }
-    final minorVersion = reader.readUint16LE();
-    final majorVersion = reader.readUint16LE();
-    if (majorVersion != 3 && majorVersion != 4) {
-      throw FormatException('暂不支持的 KDBX 版本: $majorVersion.$minorVersion');
+
+    final rust = _rust;
+    final reader = _BinReader(fileBytes);
+    final int minorVersion;
+    final int majorVersion;
+    final fields = <int, Uint8List>{};
+    Map<String, dynamic>? kdfParams;
+    if (rust != null) {
+      const maxHeaderBytes = 4 * 1024 * 1024;
+      final max = fileBytes.length.clamp(0, maxHeaderBytes);
+      final header = rust.parseKdbxHeader(
+        Uint8List.sublistView(fileBytes, 0, max),
+      );
+      minorVersion = header['minor'] as int;
+      majorVersion = header['major'] as int;
+      reader.offset = header['end'] as int;
+      for (final entry in (header['fields'] as Map<String, dynamic>).entries) {
+        final range = (entry.value as List).cast<int>();
+        fields[int.parse(entry.key)] = Uint8List.sublistView(
+          fileBytes,
+          range[0],
+          range[0] + range[1],
+        );
+      }
+      kdfParams = header['kdf'] as Map<String, dynamic>?;
+      if (kdfParams != null) {
+        for (final key in [r'$UUID', 'S']) {
+          final value = kdfParams[key];
+          if (value is List) {
+            final range = value.cast<int>();
+            kdfParams[key] = Uint8List.sublistView(
+              fileBytes,
+              range[0],
+              range[0] + range[1],
+            );
+          }
+        }
+      }
+    } else {
+      final sig1 = reader.readUint32LE();
+      final sig2 = reader.readUint32LE();
+      if (sig1 != _sig1 || sig2 != _sig2) {
+        throw const FormatException('不是有效的 KeePass .kdbx 文件（文件头魔数不匹配）');
+      }
+      minorVersion = reader.readUint16LE();
+      majorVersion = reader.readUint16LE();
+      if (majorVersion != 3 && majorVersion != 4) {
+        throw FormatException('暂不支持的 KDBX 版本: $majorVersion.$minorVersion');
+      }
+      while (true) {
+        final id = reader.readUint8();
+        final len = majorVersion >= 4
+            ? reader.readUint32LE()
+            : reader.readUint16LE();
+        final value = reader.readBytes(len);
+        if (id == 0) break;
+        if (id == 11) {
+          kdfParams = _parseVariantDictionary(value);
+        } else if (id >= 2 && id <= 10) {
+          fields[id] = value;
+        }
+      }
     }
 
     String cipherHex = _cipherAes256Hex;
@@ -150,15 +227,8 @@ class KdbxImporter {
     Uint8List? protectedStreamKey;
     Uint8List? streamStartBytes;
     var innerStreamId = 0;
-    Map<String, dynamic>? kdfParams;
-
-    while (true) {
-      final fieldId = reader.readUint8();
-      final fieldLen =
-          majorVersion >= 4 ? reader.readUint32LE() : reader.readUint16LE();
-      final data = reader.readBytes(fieldLen);
-      if (fieldId == 0) break;
-      switch (fieldId) {
+    for (final MapEntry(key: id, value: data) in fields.entries) {
+      switch (id) {
         case 2:
           cipherHex = _toHex(data);
         case 3:
@@ -177,13 +247,15 @@ class KdbxImporter {
           streamStartBytes = data;
         case 10:
           innerStreamId = _readU32LE(data, 0);
-        case 11:
-          kdfParams = _parseVariantDictionary(data);
       }
     }
 
     final headerEndOffset = reader.offset;
-    final outerHeaderBytes = Uint8List.sublistView(fileBytes, 0, headerEndOffset);
+    final outerHeaderBytes = Uint8List.sublistView(
+      fileBytes,
+      0,
+      headerEndOffset,
+    );
     if (masterSeed == null || encryptionIv == null) {
       throw const FormatException('KDBX 头部缺少必要加密参数');
     }
@@ -213,13 +285,14 @@ class KdbxImporter {
       );
     }
 
-    final masterKey = await _sha256Bytes(Uint8List.fromList([
-      ...masterSeed,
-      ...transformedKey,
-    ]));
+    final masterKey = await _sha256Bytes(
+      Uint8List.fromList([...masterSeed, ...transformedKey]),
+    );
 
     String xmlText;
     final innerBinaries = <int, Uint8List>{};
+    Uint8List? rustKdbxDocument;
+    Map<String, Object?>? rustKdbxParams;
 
     if (majorVersion == 3) {
       final encryptedBody = reader.readRemaining();
@@ -237,12 +310,29 @@ class KdbxImporter {
           )) {
         throw const FormatException('主密码或密钥文件不正确（KDBX 3.1 头部校验失败）');
       }
-      final streamPayload = await _readHashedBlockStream(
-        Uint8List.sublistView(decrypted, streamStartBytes.length),
+      final blockStreamData = Uint8List.sublistView(
+        decrypted,
+        streamStartBytes.length,
       );
-      final rawXmlBytes = compressionFlags == 1
-          ? _safeGzipDecode(streamPayload)
-          : streamPayload;
+      final streamPayload = rust == null
+          ? await _readHashedBlockStream(blockStreamData)
+          : rust.kdbxHashedBlocks(blockStreamData);
+      final rawXmlBytes = _decodeKdbxPayload(
+        streamPayload,
+        compressionFlags,
+        rust,
+      );
+      if (rust != null) {
+        rustKdbxDocument = rawXmlBytes;
+        rustKdbxParams = {
+          'majorVersion': 3,
+          'minorVersion': minorVersion,
+          'streamId': innerStreamId,
+          'protectedStreamKey': protectedStreamKey == null
+              ? null
+              : base64Encode(protectedStreamKey),
+        };
+      }
       xmlText = utf8.decode(rawXmlBytes);
     } else {
       final expectedHeaderSha = reader.readBytes(32);
@@ -252,50 +342,101 @@ class KdbxImporter {
         throw const FormatException('KDBX 4.x 文件头 SHA-256 校验失败，文件可能已损坏');
       }
 
-      final hmacKeyBase = await _sha512Bytes(Uint8List.fromList([
-        ...masterSeed,
-        ...transformedKey,
-        0x01,
-      ]));
+      final hmacKeyBase = await _sha512Bytes(
+        Uint8List.fromList([...masterSeed, ...transformedKey, 0x01]),
+      );
       final headerHmacKey = await _hmacBlockKey(hmacKeyBase, -1);
-      final actualHeaderHmac = await _hmacSha256Bytes(headerHmacKey, outerHeaderBytes);
+      final actualHeaderHmac = await _hmacSha256Bytes(
+        headerHmacKey,
+        outerHeaderBytes,
+      );
       if (!_constantTimeEquals(actualHeaderHmac, expectedHeaderHmac)) {
         throw const FormatException('主密码或密钥文件不正确（KDBX 4.x HMAC 校验失败）');
       }
 
-      final encryptedPayload = await _readHmacBlockStream(
-        reader.readRemaining(),
-        hmacKeyBase,
-      );
+      final blockStreamData = reader.readRemaining();
+      final encryptedPayload = rust == null
+          ? await _readHmacBlockStream(blockStreamData, hmacKeyBase)
+          : rust.kdbxHmacBlocks(blockStreamData, hmacKeyBase);
       final decrypted = await _decryptPayload(
         cipherHex: cipherHex,
         ciphertext: encryptedPayload,
         key: masterKey,
         iv: encryptionIv,
       );
-      final innerBytes = compressionFlags == 1
-          ? _safeGzipDecode(decrypted)
-          : decrypted;
+      final innerBytes = _decodeKdbxPayload(decrypted, compressionFlags, rust);
 
-      final innerReader = _BinReader(innerBytes);
-      var binIndex = 0;
-      while (true) {
-        final id = innerReader.readUint8();
-        final len = innerReader.readUint32LE();
-        final val = innerReader.readBytes(len);
-        if (id == 0) break;
-        switch (id) {
-          case 1:
-            innerStreamId = _readU32LE(val, 0);
-          case 2:
-            protectedStreamKey = val;
-          case 3:
-            if (val.isNotEmpty) {
-              innerBinaries[binIndex++] = Uint8List.sublistView(val, 1);
+      if (rust != null) {
+        rustKdbxDocument = innerBytes;
+        rustKdbxParams = {'majorVersion': 4, 'minorVersion': minorVersion};
+        final inner = rust.parseKdbxInnerHeader(innerBytes);
+        innerStreamId = inner.streamId;
+        protectedStreamKey = inner.streamKey;
+        innerBinaries.addAll(inner.binaries);
+        xmlText = inner.xmlText;
+      } else {
+        final innerReader = _BinReader(innerBytes);
+        var binIndex = 0;
+        var streamIdSeen = false;
+        var streamKeySeen = false;
+        var terminated = false;
+        while (innerReader.remaining > 0) {
+          final id = innerReader.readUint8();
+          final len = innerReader.readUint32LE();
+          final val = innerReader.readBytes(len);
+          if (id == 0) {
+            if (len != 0) {
+              throw const FormatException('KDBX 内部头终止字段无效');
             }
+            terminated = true;
+            break;
+          }
+          switch (id) {
+            case 1:
+              if (streamIdSeen || val.length != 4) {
+                throw const FormatException('KDBX 内部保护流 ID 无效或重复');
+              }
+              innerStreamId = _readU32LE(val, 0);
+              streamIdSeen = true;
+            case 2:
+              if (streamKeySeen || val.isEmpty) {
+                throw const FormatException('KDBX 内部保护流密钥无效或重复');
+              }
+              protectedStreamKey = val;
+              streamKeySeen = true;
+            case 3:
+              if (val.isEmpty) {
+                throw const FormatException('KDBX 内部头附件字段为空');
+              }
+              final flags = val[0];
+              if ((flags & ~1) != 0) {
+                throw const FormatException('KDBX 内部头附件标志无法识别');
+              }
+              final attachment = Uint8List.sublistView(val, 1);
+              if (attachment.length > maxAttachmentBytes) {
+                throw const FormatException('KDBX 附件超过 25 MB 安全上限');
+              }
+              innerBinaries[binIndex++] = attachment;
+          }
         }
+        if (!terminated || innerReader.remaining == 0) {
+          throw const FormatException('KDBX 内部头缺少终止字段或 XML 内容');
+        }
+        final streamIsValid =
+            (innerStreamId == 0 && protectedStreamKey == null) ||
+            ((innerStreamId == 2 || innerStreamId == 3) &&
+                protectedStreamKey != null);
+        if (!streamIsValid) {
+          throw const FormatException('KDBX 内部保护流参数无效');
+        }
+        xmlText = utf8.decode(innerReader.readRemaining());
       }
-      xmlText = utf8.decode(innerReader.readRemaining());
+    }
+
+    if (rust != null && rustKdbxDocument != null && rustKdbxParams != null) {
+      return _parseRustKdbxDatabase(
+        rust.parseKdbxDatabase(rustKdbxDocument, rustKdbxParams),
+      );
     }
 
     final protectedCipher = await _ProtectedStreamCipher.create(
@@ -303,13 +444,17 @@ class KdbxImporter {
       streamKey: protectedStreamKey,
     );
 
-    return _parseKeePassXml(
-      xmlText: xmlText,
-      majorVersion: majorVersion,
-      minorVersion: minorVersion,
-      innerBinaries: innerBinaries,
-      protectedCipher: protectedCipher,
-    );
+    try {
+      return await _parseKeePassXml(
+        xmlText: xmlText,
+        majorVersion: majorVersion,
+        minorVersion: minorVersion,
+        innerBinaries: innerBinaries,
+        protectedCipher: protectedCipher,
+      );
+    } finally {
+      protectedCipher?.clear();
+    }
   }
 
   static Future<Uint8List> _deriveCompositeKey({
@@ -318,7 +463,9 @@ class KdbxImporter {
   }) async {
     final parts = BytesBuilder(copy: false);
     if (masterPassword != null && masterPassword.isNotEmpty) {
-      parts.add(await _sha256Bytes(Uint8List.fromList(utf8.encode(masterPassword))));
+      parts.add(
+        await _sha256Bytes(Uint8List.fromList(utf8.encode(masterPassword))),
+      );
     }
     if (keyFileBytes != null && keyFileBytes.isNotEmpty) {
       parts.add(await _parseKeyFile(keyFileBytes));
@@ -367,6 +514,13 @@ class KdbxImporter {
     if (rounds > 2000000) {
       throw FormatException('AES-KDF 轮数过高 ($rounds)，超过客户端安全上限');
     }
+    if (_rust != null) {
+      final seedBytes = Uint8List.fromList(seed);
+      return Isolate.run(
+        () =>
+            RustVaultCrypto.open().kdbxAesKdf(compositeKey, seedBytes, rounds),
+      );
+    }
     final key = crypto.SecretKey(seed);
     final zeroIv = Uint8List(16);
     var left = Uint8List.fromList(compositeKey.sublist(0, 16));
@@ -395,7 +549,11 @@ class KdbxImporter {
       if (seed == null || rounds <= 0) {
         throw const FormatException('KDBX 4.x AES-KDF 参数无效');
       }
-      return _deriveAesKdf(compositeKey: compositeKey, seed: seed, rounds: rounds);
+      return _deriveAesKdf(
+        compositeKey: compositeKey,
+        seed: seed,
+        rounds: rounds,
+      );
     }
     if (uuidHex == _kdfArgon2idHex) {
       final salt = kdfParams['S'] as Uint8List?;
@@ -408,6 +566,23 @@ class KdbxImporter {
       final memoryKiB = memoryBytes ~/ 1024;
       if (memoryKiB > 512 * 1024 || iterations > 100) {
         throw const FormatException('Argon2id 参数超出设备安全上限');
+      }
+      if (_rust != null && salt.length >= 8) {
+        if (parallelism < 1 || parallelism > memoryKiB ~/ 8) {
+          throw const FormatException('KDBX 4.x Argon2id 并行度无效');
+        }
+        final saltBytes = Uint8List.fromList(salt);
+        return Isolate.run(
+          () =>
+              RustArgon2Ffi.tryDerive(
+                passwordBytes: compositeKey,
+                salt: saltBytes,
+                memoryKiB: memoryKiB,
+                iterations: iterations,
+                parallelism: parallelism,
+              ) ??
+              (throw const FormatException('KDBX 4.x Argon2id 派生失败')),
+        );
       }
       final argon = crypto.Argon2id(
         memory: memoryKiB,
@@ -435,6 +610,15 @@ class KdbxImporter {
     required Uint8List key,
     required Uint8List iv,
   }) async {
+    final rust = _rust;
+    if (rust != null) {
+      if (cipherHex == _cipherAes256Hex) {
+        return rust.kdbxDecryptAes(ciphertext, key, iv);
+      }
+      if (cipherHex == _cipherChaCha20Hex) {
+        return rust.kdbxChacha(ciphertext, key, iv);
+      }
+    }
     final secretKey = crypto.SecretKey(key);
     if (cipherHex == _cipherAes256Hex) {
       final pt = await _aesCbc.decrypt(
@@ -457,6 +641,7 @@ class KdbxImporter {
     final reader = _BinReader(data);
     final out = BytesBuilder(copy: false);
     var expectedIndex = 0;
+    var outputLength = 0;
     while (reader.remaining > 0) {
       final blockIndex = reader.readUint32LE();
       if (blockIndex != expectedIndex++) {
@@ -465,10 +650,13 @@ class KdbxImporter {
       final blockHash = reader.readBytes(32);
       final blockSize = reader.readUint32LE();
       if (blockSize == 0) {
-        if (!blockHash.every((b) => b == 0)) {
+        if (!blockHash.every((b) => b == 0) || reader.remaining != 0) {
           throw const FormatException('KDBX 3.1 结束块校验失败');
         }
-        break;
+        return out.takeBytes();
+      }
+      if (blockSize > maxDecompressedBytes - outputLength) {
+        throw const FormatException('KDBX 解压前数据超过 64 MB 安全上限');
       }
       final blockData = reader.readBytes(blockSize);
       final actualHash = await _sha256Bytes(blockData);
@@ -476,8 +664,9 @@ class KdbxImporter {
         throw const FormatException('KDBX 3.1 数据块 SHA-256 校验失败');
       }
       out.add(blockData);
+      outputLength += blockSize;
     }
-    return out.takeBytes();
+    throw const FormatException('KDBX 3.1 数据块缺少结束块');
   }
 
   static Future<Uint8List> _readHmacBlockStream(
@@ -487,31 +676,67 @@ class KdbxImporter {
     final reader = _BinReader(data);
     final out = BytesBuilder(copy: false);
     var blockIndex = 0;
+    var outputLength = 0;
     while (reader.remaining > 0) {
       final expectedHmac = reader.readBytes(32);
       final sizeBytes = reader.readBytes(4);
       final blockSize = _readU32LE(sizeBytes, 0);
-      final blockData = blockSize > 0 ? reader.readBytes(blockSize) : Uint8List(0);
+      final blockData = blockSize > 0
+          ? reader.readBytes(blockSize)
+          : Uint8List(0);
 
       final blockKey = await _hmacBlockKey(hmacKeyBase, blockIndex);
       final idxBytes = _u64LEBytes(blockIndex);
-      final macInput = Uint8List.fromList([...idxBytes, ...sizeBytes, ...blockData]);
+      final macInput = Uint8List.fromList([
+        ...idxBytes,
+        ...sizeBytes,
+        ...blockData,
+      ]);
       final actualHmac = await _hmacSha256Bytes(blockKey, macInput);
       if (!_constantTimeEquals(actualHmac, expectedHmac)) {
         throw FormatException('KDBX 4.x 数据块 #$blockIndex HMAC 校验失败');
       }
-      if (blockSize == 0) break;
+      if (blockSize == 0) {
+        if (reader.remaining != 0) {
+          throw const FormatException('KDBX 4.x 数据块结束块后存在残留数据');
+        }
+        return out.takeBytes();
+      }
+      if (blockSize > maxDecompressedBytes - outputLength) {
+        throw const FormatException('KDBX 解密后数据超过 64 MB 安全上限');
+      }
       out.add(blockData);
+      outputLength += blockSize;
       blockIndex++;
     }
-    return out.takeBytes();
+    throw const FormatException('KDBX 4.x 数据块缺少结束块');
   }
 
-  static Future<Uint8List> _hmacBlockKey(Uint8List hmacKeyBase, int blockIndex) async {
+  static Future<Uint8List> _hmacBlockKey(
+    Uint8List hmacKeyBase,
+    int blockIndex,
+  ) async {
     final idxBytes = blockIndex < 0
         ? Uint8List.fromList(List.filled(8, 0xFF))
         : _u64LEBytes(blockIndex);
     return _sha512Bytes(Uint8List.fromList([...idxBytes, ...hmacKeyBase]));
+  }
+
+  static Uint8List _decodeKdbxPayload(
+    Uint8List payload,
+    int compressionFlags,
+    RustVaultCrypto? rust,
+  ) {
+    switch (compressionFlags) {
+      case 0:
+        return payload;
+      case 1:
+        return rust == null
+            ? _safeGzipDecode(payload)
+            : rust.kdbxGunzip(payload);
+      default:
+        throw const FormatException('KDBX 使用了不支持的压缩算法');
+    }
   }
 
   static Uint8List _safeGzipDecode(Uint8List compressed) {
@@ -528,7 +753,9 @@ class KdbxImporter {
     final reader = _BinReader(bytes);
     final version = reader.readUint16LE();
     if ((version & 0xFF00) != 0x0100) {
-      throw FormatException('不支持的 VariantDictionary 版本: 0x${version.toRadixString(16)}');
+      throw FormatException(
+        '不支持的 VariantDictionary 版本: 0x${version.toRadixString(16)}',
+      );
     }
     final result = <String, dynamic>{};
     while (reader.remaining > 0) {
@@ -590,7 +817,11 @@ class KdbxImporter {
     final folders = <KdbxParsedFolder>[];
     final entries = <KdbxParsedEntry>[];
 
-    Future<void> walkGroup(XmlElement groupEl, String? parentUuid, bool isRoot) async {
+    Future<void> walkGroup(
+      XmlElement groupEl,
+      String? parentUuid,
+      bool isRoot,
+    ) async {
       final groupUuid = _extractUuid(groupEl);
       final groupName = groupEl.getElement('Name')?.innerText.trim() ?? '';
       final lowerName = groupName.toLowerCase();
@@ -600,11 +831,13 @@ class KdbxImporter {
 
       String? currentFolderUuid = parentUuid;
       if (!isRoot && groupName.isNotEmpty) {
-        folders.add(KdbxParsedFolder(
-          sourceUuid: groupUuid,
-          name: groupName,
-          parentSourceUuid: parentUuid,
-        ));
+        folders.add(
+          KdbxParsedFolder(
+            sourceUuid: groupUuid,
+            name: groupName,
+            parentSourceUuid: parentUuid,
+          ),
+        );
         currentFolderUuid = groupUuid;
       }
 
@@ -681,13 +914,15 @@ class KdbxImporter {
           totpSecret = value.trim();
         default:
           if (value.isNotEmpty) {
-            customFields.add(CustomField(
-              id: _uuid.v4(),
-              label: key,
-              value: value,
-              isProtected: isProtected,
-              fieldType: isProtected ? 'password' : 'text',
-            ));
+            customFields.add(
+              CustomField(
+                id: _uuid.v4(),
+                label: key,
+                value: value,
+                isProtected: isProtected,
+                fieldType: isProtected ? 'password' : 'text',
+              ),
+            );
           }
       }
     }
@@ -709,19 +944,26 @@ class KdbxImporter {
           if (v == null) continue;
           final isProt =
               (v.getAttribute('Protected') ?? '').toLowerCase() == 'true';
-          final text = isProt && v.innerText.isNotEmpty && protectedCipher != null
+          final text =
+              isProt && v.innerText.isNotEmpty && protectedCipher != null
               ? await protectedCipher.unprotectBase64(v.innerText)
               : v.innerText;
           if (k == 'Password') hPwd = text;
         }
         if (hPwd.isNotEmpty) {
-          history.add(PasswordHistoryEntry(
-            password: hPwd,
-            changedAt: _parseTime(
-                  hEntry.getElement('Times')?.getElement('LastModificationTime')?.innerText,
-                ) ??
-                DateTime.now().toUtc(),
-          ));
+          history.add(
+            PasswordHistoryEntry(
+              password: hPwd,
+              changedAt:
+                  _parseTime(
+                    hEntry
+                        .getElement('Times')
+                        ?.getElement('LastModificationTime')
+                        ?.innerText,
+                  ) ??
+                  DateTime.now().toUtc(),
+            ),
+          );
         }
       }
     }
@@ -729,7 +971,9 @@ class KdbxImporter {
     // 二进制附件 (<Binary><Key>name</Key><Value Ref="0"/></Binary>)
     final attachments = <KdbxAttachment>[];
     for (final binEl in entryEl.findElements('Binary')) {
-      final name = p.basename((binEl.getElement('Key')?.innerText ?? 'attachment.bin').trim());
+      final name = p.basename(
+        (binEl.getElement('Key')?.innerText ?? 'attachment.bin').trim(),
+      );
       final valEl = binEl.getElement('Value');
       final refId = valEl?.getAttribute('Ref');
       Uint8List? attBytes;
@@ -738,12 +982,16 @@ class KdbxImporter {
       } else if (valEl != null && valEl.innerText.trim().isNotEmpty) {
         attBytes = base64Decode(valEl.innerText.replaceAll(RegExp(r'\s+'), ''));
       }
-      if (attBytes != null && attBytes.isNotEmpty && attBytes.length <= maxAttachmentBytes) {
-        attachments.add(KdbxAttachment(
-          fileName: name.isNotEmpty ? name : 'attachment.bin',
-          mimeType: _guessMime(name),
-          bytes: attBytes,
-        ));
+      if (attBytes != null &&
+          attBytes.isNotEmpty &&
+          attBytes.length <= maxAttachmentBytes) {
+        attachments.add(
+          KdbxAttachment(
+            fileName: name.isNotEmpty ? name : 'attachment.bin',
+            mimeType: _guessMime(name),
+            bytes: attBytes,
+          ),
+        );
       }
     }
 
@@ -756,11 +1004,17 @@ class KdbxImporter {
 
     final timesEl = entryEl.getElement('Times');
     final now = DateTime.now().toUtc();
-    final createdAt = _parseTime(timesEl?.getElement('CreationTime')?.innerText) ?? now;
+    final createdAt =
+        _parseTime(timesEl?.getElement('CreationTime')?.innerText) ?? now;
     final updatedAt =
-        _parseTime(timesEl?.getElement('LastModificationTime')?.innerText) ?? createdAt;
+        _parseTime(timesEl?.getElement('LastModificationTime')?.innerText) ??
+        createdAt;
 
-    final itemType = (username.isEmpty && password.isEmpty && url.isEmpty && notes.isNotEmpty)
+    final itemType =
+        (username.isEmpty &&
+            password.isEmpty &&
+            url.isEmpty &&
+            notes.isNotEmpty)
         ? VaultItemType.secureNote
         : VaultItemType.websiteLogin;
 
@@ -783,6 +1037,122 @@ class KdbxImporter {
         passwordHistory: history,
         importSourceId: 'kdbx:$entryUuid',
       ),
+    );
+  }
+
+  static KdbxParsedDatabase _parseRustKdbxDatabase(Map<String, dynamic> data) {
+    final now = DateTime.now().toUtc();
+    final folderUuidMap = <String, String>{};
+    final folders = <KdbxParsedFolder>[];
+    for (final raw in (data['folders'] as List).cast<Map<String, dynamic>>()) {
+      final originalUuid = raw['sourceUuid'] as String? ?? '';
+      final sourceUuid = originalUuid.isEmpty ? _uuid.v4() : originalUuid;
+      final rawParent = raw['parentSourceUuid'] as String?;
+      final parentSourceUuid = rawParent == null
+          ? null
+          : (folderUuidMap[rawParent] ?? rawParent);
+      if (originalUuid.isNotEmpty) {
+        folderUuidMap[originalUuid] = sourceUuid;
+      }
+      folders.add(
+        KdbxParsedFolder(
+          sourceUuid: sourceUuid,
+          name: raw['name'] as String? ?? '',
+          parentSourceUuid: parentSourceUuid,
+        ),
+      );
+    }
+
+    final entries = <KdbxParsedEntry>[];
+    for (final raw in (data['entries'] as List).cast<Map<String, dynamic>>()) {
+      final rawSourceUuid = raw['sourceUuid'] as String? ?? '';
+      final sourceUuid = rawSourceUuid.isEmpty ? _uuid.v4() : rawSourceUuid;
+      final rawFolderUuid = raw['folderSourceUuid'] as String?;
+      final folderSourceUuid = rawFolderUuid == null
+          ? null
+          : (folderUuidMap[rawFolderUuid] ?? rawFolderUuid);
+      final rawPayload = raw['payload'] as Map<String, dynamic>;
+      final customFields = <CustomField>[];
+      for (final field
+          in (rawPayload['customFields'] as List? ??
+                  const <Map<String, dynamic>>[])
+              .cast<Map<String, dynamic>>()) {
+        customFields.add(
+          CustomField(
+            id: _uuid.v4(),
+            label: field['label'] as String? ?? '',
+            value: field['value'] as String? ?? '',
+            isProtected: field['isProtected'] as bool? ?? false,
+            fieldType: field['fieldType'] as String? ?? 'text',
+          ),
+        );
+      }
+      final passwordHistory = <PasswordHistoryEntry>[];
+      for (final history
+          in (rawPayload['passwordHistory'] as List? ??
+                  const <Map<String, dynamic>>[])
+              .cast<Map<String, dynamic>>()) {
+        passwordHistory.add(
+          PasswordHistoryEntry(
+            password: history['password'] as String? ?? '',
+            changedAt: _parseTime(history['changedAtRaw'] as String?) ?? now,
+          ),
+        );
+      }
+      final attachments = <KdbxAttachment>[];
+      for (final attachment
+          in (raw['attachments'] as List? ?? const <Map<String, dynamic>>[])
+              .cast<Map<String, dynamic>>()) {
+        final encodedBytes = attachment['bytes'] as String? ?? '';
+        final bytes = encodedBytes.isEmpty
+            ? Uint8List(0)
+            : base64Decode(encodedBytes);
+        if (bytes.isEmpty || bytes.length > maxAttachmentBytes) continue;
+        attachments.add(
+          KdbxAttachment(
+            fileName: attachment['fileName'] as String? ?? 'attachment.bin',
+            mimeType:
+                attachment['mimeType'] as String? ?? 'application/octet-stream',
+            bytes: bytes,
+          ),
+        );
+      }
+
+      final createdAt = _parseTime(raw['createdAtRaw'] as String?) ?? now;
+      final updatedAt = _parseTime(raw['updatedAtRaw'] as String?) ?? createdAt;
+      final itemType = VaultItemType.fromCode(raw['itemType'] as int? ?? 0);
+      entries.add(
+        KdbxParsedEntry(
+          sourceUuid: sourceUuid,
+          folderSourceUuid: folderSourceUuid,
+          itemType: itemType,
+          createdAt: createdAt,
+          updatedAt: updatedAt,
+          attachments: attachments,
+          payload: VaultItemPayload(
+            title: rawPayload['title'] as String? ?? 'KeePass 条目',
+            username: rawPayload['username'] as String? ?? '',
+            password: rawPayload['password'] as String? ?? '',
+            urls: (rawPayload['urls'] as List? ?? const <String>[])
+                .cast<String>(),
+            notes: rawPayload['notes'] as String? ?? '',
+            totpUri: rawPayload['totpUri'] as String? ?? '',
+            tags: (rawPayload['tags'] as List? ?? const <String>[])
+                .cast<String>(),
+            customFields: customFields,
+            passwordHistory: passwordHistory,
+            importSourceId: 'kdbx:$sourceUuid',
+          ),
+        ),
+      );
+    }
+
+    return KdbxParsedDatabase(
+      majorVersion: data['majorVersion'] as int,
+      minorVersion: data['minorVersion'] as int,
+      databaseName: data['databaseName'] as String? ?? 'KeePass',
+      folders: folders,
+      entries: entries,
     );
   }
 
@@ -816,10 +1186,14 @@ class KdbxImporter {
 
     var skipped = 0;
     var attachmentsCount = 0;
-    final batch = <({
-      VaultItem item,
-      List<({String fileName, String mimeType, Uint8List bytes})> rawAttachments,
-    })>[];
+    final batch =
+        <
+          ({
+            VaultItem item,
+            List<({String fileName, String mimeType, Uint8List bytes})>
+            rawAttachments,
+          })
+        >[];
 
     for (final entry in database.entries) {
       if (skipDuplicates &&
@@ -829,7 +1203,9 @@ class KdbxImporter {
         continue;
       }
       final rawAtts = entry.attachments
-          .map((a) => (fileName: a.fileName, mimeType: a.mimeType, bytes: a.bytes))
+          .map(
+            (a) => (fileName: a.fileName, mimeType: a.mimeType, bytes: a.bytes),
+          )
           .toList();
       attachmentsCount += rawAtts.length;
       batch.add((
@@ -882,7 +1258,8 @@ class KdbxImporter {
     try {
       final bytes = base64Decode(trimmed);
       if (bytes.length == 8) {
-        final secsSince0001 = ByteData.sublistView(bytes).getInt64(0, Endian.little);
+        final secsSince0001 = ByteData.sublistView(bytes)
+            .getInt64(0, Endian.little);
         const unixEpochOffsetSecs = 62135596800;
         return DateTime.fromMillisecondsSinceEpoch(
           (secsSince0001 - unixEpochOffsetSecs) * 1000,
@@ -906,13 +1283,24 @@ class KdbxImporter {
   }
 
   static Future<Uint8List> _sha256Bytes(Uint8List input) async =>
+      _rust?.sha256(input) ??
       Uint8List.fromList((await _sha256.hash(input)).bytes);
 
   static Future<Uint8List> _sha512Bytes(Uint8List input) async =>
+      _rust?.sha512(input) ??
       Uint8List.fromList((await _sha512.hash(input)).bytes);
 
-  static Future<Uint8List> _hmacSha256Bytes(Uint8List key, Uint8List msg) async =>
-      Uint8List.fromList((await _hmacSha256.calculateMac(msg, secretKey: crypto.SecretKey(key))).bytes);
+  static Future<Uint8List> _hmacSha256Bytes(
+    Uint8List key,
+    Uint8List msg,
+  ) async =>
+      _rust?.hmacSha256(key, msg) ??
+      Uint8List.fromList(
+        (await _hmacSha256.calculateMac(
+          msg,
+          secretKey: crypto.SecretKey(key),
+        )).bytes,
+      );
 
   static int _readU32LE(Uint8List b, int offset) =>
       ByteData.sublistView(b).getUint32(offset, Endian.little);
@@ -961,14 +1349,22 @@ class _BinReader {
 
   int readUint16LE() {
     if (remaining < 2) throw const FormatException('KDBX 数据意外截断');
-    final v = ByteData.sublistView(bytes, offset, offset + 2).getUint16(0, Endian.little);
+    final v = ByteData.sublistView(
+      bytes,
+      offset,
+      offset + 2,
+    ).getUint16(0, Endian.little);
     offset += 2;
     return v;
   }
 
   int readUint32LE() {
     if (remaining < 4) throw const FormatException('KDBX 数据意外截断');
-    final v = ByteData.sublistView(bytes, offset, offset + 4).getUint32(0, Endian.little);
+    final v = ByteData.sublistView(
+      bytes,
+      offset,
+      offset + 4,
+    ).getUint32(0, Endian.little);
     offset += 4;
     return v;
   }
@@ -991,12 +1387,18 @@ class _BinReader {
 
 /// KDBX 内层受保护字符串解密流（支持 Salsa20 [id=2] 与 ChaCha20 [id=3]）。
 class _ProtectedStreamCipher {
-  _ProtectedStreamCipher._(this._salsa, this._chachaKey, this._chachaNonce);
+  _ProtectedStreamCipher._(this._key, this._nonce, [this._salsa]);
 
   final _Salsa20Stream? _salsa;
-  final Uint8List? _chachaKey;
-  final Uint8List? _chachaNonce;
-  int _chachaOffset = 0;
+  final Uint8List _key;
+  final Uint8List _nonce;
+  int _offset = 0;
+
+  void clear() {
+    _key.fillRange(0, _key.length, 0);
+    _nonce.fillRange(0, _nonce.length, 0);
+    _salsa?.clear();
+  }
 
   static Future<_ProtectedStreamCipher?> create({
     required int streamId,
@@ -1004,13 +1406,33 @@ class _ProtectedStreamCipher {
   }) async {
     if (streamKey == null || streamKey.isEmpty) return null;
     if (streamId == 2) {
-      final key = Uint8List.fromList((await crypto.Sha256().hash(streamKey)).bytes);
-      final iv = Uint8List.fromList(const [0xE8, 0x30, 0x09, 0x4B, 0x97, 0x20, 0x5D, 0x2A]);
-      return _ProtectedStreamCipher._(_Salsa20Stream(key, iv), null, null);
+      final key = await KdbxImporter._sha256Bytes(streamKey);
+      final iv = Uint8List.fromList(const [
+        0xE8,
+        0x30,
+        0x09,
+        0x4B,
+        0x97,
+        0x20,
+        0x5D,
+        0x2A,
+      ]);
+      return _ProtectedStreamCipher._(
+        key,
+        iv,
+        KdbxImporter._rust == null ? _Salsa20Stream(key, iv) : null,
+      );
     }
     if (streamId == 3) {
-      final hash = Uint8List.fromList((await crypto.Sha512().hash(streamKey)).bytes);
-      return _ProtectedStreamCipher._(null, hash.sublist(0, 32), hash.sublist(32, 44));
+      final hash = await KdbxImporter._sha512Bytes(streamKey);
+      try {
+        return _ProtectedStreamCipher._(
+          hash.sublist(0, 32),
+          hash.sublist(32, 44),
+        );
+      } finally {
+        hash.fillRange(0, hash.length, 0);
+      }
     }
     return null;
   }
@@ -1018,26 +1440,29 @@ class _ProtectedStreamCipher {
   Future<String> unprotectBase64(String b64) async {
     final ct = base64Decode(b64.replaceAll(RegExp(r'\s+'), ''));
     if (ct.isEmpty) return '';
-    if (_salsa != null) {
-      final pt = _salsa.xorBytes(ct);
-      return utf8.decode(pt);
-    }
-    if (_chachaKey != null && _chachaNonce != null) {
-      final zeros = Uint8List(_chachaOffset + ct.length);
-      final box = await crypto.Chacha20(macAlgorithm: crypto.MacAlgorithm.empty).encrypt(
-        zeros,
-        secretKey: crypto.SecretKey(_chachaKey),
-        nonce: _chachaNonce,
-      );
-      final keystream = box.cipherText.sublist(_chachaOffset, _chachaOffset + ct.length);
-      _chachaOffset += ct.length;
-      final pt = Uint8List(ct.length);
+    final rust = KdbxImporter._rust;
+    final Uint8List plain;
+    if (rust != null) {
+      plain = _nonce.length == 8
+          ? rust.kdbxSalsa(ct, _key, _nonce, offset: _offset)
+          : rust.kdbxChacha(ct, _key, _nonce, offset: _offset);
+    } else if (_salsa != null) {
+      plain = _salsa.xorBytes(ct);
+    } else {
+      final zeros = Uint8List(_offset + ct.length);
+      final box = await crypto.Chacha20(macAlgorithm: crypto.MacAlgorithm.empty)
+          .encrypt(zeros, secretKey: crypto.SecretKey(_key), nonce: _nonce);
+      plain = Uint8List(ct.length);
       for (var i = 0; i < ct.length; i++) {
-        pt[i] = ct[i] ^ keystream[i];
+        plain[i] = ct[i] ^ box.cipherText[_offset + i];
       }
-      return utf8.decode(pt);
     }
-    return b64;
+    _offset += ct.length;
+    try {
+      return utf8.decode(plain);
+    } finally {
+      plain.fillRange(0, plain.length, 0);
+    }
   }
 }
 
@@ -1069,7 +1494,13 @@ class _Salsa20Stream {
   final Uint8List _block = Uint8List(64);
   int _blockPos = 64;
 
-  static int _rotl32(int v, int c) => ((v << c) & 0xFFFFFFFF) | ((v & 0xFFFFFFFF) >>> (32 - c));
+  void clear() {
+    _state.fillRange(0, _state.length, 0);
+    _block.fillRange(0, _block.length, 0);
+  }
+
+  static int _rotl32(int v, int c) =>
+      ((v << c) & 0xFFFFFFFF) | ((v & 0xFFFFFFFF) >>> (32 - c));
 
   void _nextBlock() {
     final x = Uint32List.fromList(_state);

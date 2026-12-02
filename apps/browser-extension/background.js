@@ -29,6 +29,7 @@ let queue = localStorageReady.catch(() => {});
 function lock() {
   fillGeneration = crypto.randomUUID();
   unlockedItems = null;
+  unlockedKey?.fill(0);
   unlockedKey = null;
   salt = null;
   fullVerification = null;
@@ -84,14 +85,9 @@ async function saveQuickUnlock(settings) {
     await clearQuickRecord();
     return;
   }
-  const keyBytes = new Uint8Array(await crypto.subtle.exportKey('raw', unlockedKey));
-  try {
-    await writeQuickRecord({
-      ...fullVerification, key: Array.from(keyBytes), attempts: 0,
-    });
-  } finally {
-    keyBytes.fill(0);
-  }
+  await writeQuickRecord({
+    ...fullVerification, key: Array.from(unlockedKey), attempts: 0,
+  });
 }
 
 chrome.alarms.onAlarm.addListener(({ name }) => {
@@ -301,12 +297,19 @@ async function handlePopupMessage(msg) {
       const nextSalt = encryptedVault
         ? Uint8Array.from(atob(encryptedVault.salt), c => c.charCodeAt(0))
         : crypto.getRandomValues(new Uint8Array(16));
-      const key = await deriveAesKey(msg.password, nextSalt, true);
-      const items = encryptedVault ? await decryptJsonWithKey(encryptedVault, key) : [];
-      if (!encryptedVault) {
-        await chrome.storage.local.set({ encryptedVault: await encryptJsonWithKey(items, key, nextSalt) });
+      const key = await deriveAesKey(msg.password, nextSalt);
+      let items;
+      try {
+        items = encryptedVault ? await decryptJsonWithKey(encryptedVault, key) : [];
+        if (!encryptedVault) {
+          await chrome.storage.local.set({ encryptedVault: await encryptJsonWithKey(items, key, nextSalt) });
+        }
+      } catch (error) {
+        key.fill(0);
+        throw error;
       }
       unlockedItems = items;
+      unlockedKey?.fill(0);
       unlockedKey = key;
       salt = nextSalt;
       const chars = Array.from(msg.password);
@@ -341,9 +344,8 @@ async function handlePopupMessage(msg) {
         return { ok: false };
       }
       const { encryptedVault } = await chrome.storage.local.get('encryptedVault');
-      const keyBytes = Uint8Array.from(verification.key);
+      const key = Uint8Array.from(verification.key);
       try {
-        const key = await crypto.subtle.importKey('raw', keyBytes, 'AES-GCM', true, ['encrypt', 'decrypt']);
         const items = await decryptJsonWithKey(encryptedVault, key);
         salt = Uint8Array.from(atob(encryptedVault.salt), c => c.charCodeAt(0));
         unlockedKey = key;
@@ -362,7 +364,7 @@ async function handlePopupMessage(msg) {
         await clearQuickRecord();
         return { ok: false };
       } finally {
-        keyBytes.fill(0);
+        if (unlockedKey !== key) key.fill(0);
       }
     }
     case 'LOCK':
@@ -393,7 +395,7 @@ async function handlePopupMessage(msg) {
       return updateLocalCredential(msg.id, msg.password, msg.username);
     }
     case 'GEN_PASSWORD':
-      return { password: generateSecurePassword(msg.length || 18) };
+      return { password: await generateSecurePassword(msg.length || 18) };
     default:
       return { ok: false };
   }
@@ -419,7 +421,7 @@ async function handleContentMessage(msg, sender) {
       return result.ok && await isCurrentDocument() ? result : { ok: false };
     }
     case 'CONTENT_GEN_PASSWORD':
-      return { ok: true, password: generateSecurePassword(msg.length || 18) };
+      return { ok: true, password: await generateSecurePassword(msg.length || 18) };
     case 'CONTENT_CHECK_SAVE_OR_UPDATE': {
       const current = await matchForUrl(senderUrl);
       if (current.locked) return { action: 'none' };

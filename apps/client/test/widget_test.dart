@@ -97,6 +97,39 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Settings'), findsOneWidget);
     expect(find.text('Data & Sync'), findsOneWidget);
+    tester.view.physicalSize = const Size(360, 780);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    await tester.pumpAndSettle();
+    final authentication = find.text('Authentication');
+    await tester.scrollUntilVisible(
+      authentication,
+      120,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.tap(authentication);
+    await tester.pumpAndSettle();
+    final quickUnlock = find.byType(DropdownButton<bool>);
+    expect(
+      tester.getTopLeft(quickUnlock).dy,
+      greaterThan(tester.getBottomLeft(find.text('Quick unlock')).dy),
+    );
+    await tester.ensureVisible(quickUnlock);
+    await tester.tap(quickUnlock);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('First Four Characters of Master Password').last);
+    await tester.pumpAndSettle();
+    expect(
+      find.text(
+        'Please unlock with a complete master password of at least eight characters before enabling quick unlock.',
+      ),
+      findsOneWidget,
+    );
+    expect(tester.takeException(), isNull);
+    tester.view.resetPhysicalSize();
+    tester.view.resetDevicePixelRatio();
+    await tester.pumpAndSettle();
     final about = find.text('About & Updates');
     await tester.scrollUntilVisible(
       about,

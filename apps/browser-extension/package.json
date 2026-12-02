@@ -4,6 +4,7 @@
   "private": true,
   "type": "module",
   "scripts": {
+    "build:wasm": "node build-wasm.mjs",
     "test": "node --test tests/extension.test.mjs"
   }
 }

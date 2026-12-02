@@ -1,8 +1,13 @@
 /**
- * 浏览器扩展 <-> 桌面端本地加密桥接客户端（ECDH P-256 + HKDF-SHA256 + AES-256-GCM）
+ * 浏览器扩展 <-> 桌面端本地加密桥接客户端（X25519 + HKDF-SHA256 + AES-256-GCM）
  */
+import { prepareCrypto } from './crypto.js';
+import { derive_bridge_key, open, random_bytes, seal, x25519_public } from './wasm/safecode_wasm.js';
+
 const enc = new TextEncoder();
 const dec = new TextDecoder();
+const noAad = new Uint8Array();
+const aes256Gcm = 2;
 
 export const DEFAULT_BRIDGE_URL = 'http://127.0.0.1:49173';
 
@@ -45,80 +50,63 @@ export async function pairWithDesktop({
     throw new Error('请输入 6 位数字配对码');
   }
 
-  const keyPair = await crypto.subtle.generateKey(
-    { name: 'X25519' },
-    true,
-    ['deriveBits']
-  );
-  const clientRawPub = new Uint8Array(await crypto.subtle.exportKey('raw', keyPair.publicKey));
-
-  const resp = await fetchImpl(`${baseUrl}/v1/pair`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      clientId,
-      clientName,
-      pairingCode: cleanedCode,
-      clientPublicKey: bytesToBase64(clientRawPub),
-    }),
-  });
-  const data = await resp.json();
-  if (!resp.ok || !data.ok || !data.serverPublicKey) {
-    throw new Error(data.error || '配对失败，请确认配对码是否正确');
+  await prepareCrypto();
+  const seed = random_bytes(32);
+  try {
+    const resp = await fetchImpl(`${baseUrl}/v1/pair`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        clientId,
+        clientName,
+        pairingCode: cleanedCode,
+        clientPublicKey: bytesToBase64(x25519_public(seed)),
+      }),
+    });
+    const data = await resp.json();
+    if (!resp.ok || !data.ok || !data.serverPublicKey) {
+      throw new Error(data.error || '配对失败，请确认配对码是否正确');
+    }
+    const code = enc.encode(cleanedCode);
+    try {
+      const key = derive_bridge_key(seed, base64ToBytes(data.serverPublicKey), code);
+      try {
+        return { baseUrl, clientId, clientName, bridgeKeyB64: bytesToBase64(key), seq: 0 };
+      } finally {
+        key.fill(0);
+      }
+    } finally {
+      code.fill(0);
+    }
+  } finally {
+    seed.fill(0);
   }
-
-  const serverRawPub = base64ToBytes(data.serverPublicKey);
-  const serverPubKey = await crypto.subtle.importKey(
-    'raw',
-    serverRawPub,
-    { name: 'X25519' },
-    false,
-    []
-  );
-  const sharedBits = await crypto.subtle.deriveBits(
-    { name: 'X25519', public: serverPubKey },
-    keyPair.privateKey,
-    256
-  );
-  const hkdfBase = await crypto.subtle.importKey('raw', sharedBits, 'HKDF', false, ['deriveKey']);
-  const bridgeKey = await crypto.subtle.deriveKey(
-    {
-      name: 'HKDF',
-      hash: 'SHA-256',
-      salt: enc.encode(cleanedCode),
-      info: enc.encode('safecode-bridge-v1'),
-    },
-    hkdfBase,
-    { name: 'AES-GCM', length: 256 },
-    true,
-    ['encrypt', 'decrypt']
-  );
-  const rawBridgeKey = new Uint8Array(await crypto.subtle.exportKey('raw', bridgeKey));
-  return {
-    baseUrl,
-    clientId,
-    clientName,
-    bridgeKeyB64: bytesToBase64(rawBridgeKey),
-    seq: 0,
-  };
 }
 
 export async function callBridgeRpc(session, method, params = {}, fetchImpl = fetch) {
   if (!session?.bridgeKeyB64 || !session?.clientId) {
     throw new Error('未配对桌面客户端');
   }
-  const key = await crypto.subtle.importKey(
-    'raw',
-    base64ToBytes(session.bridgeKeyB64),
-    'AES-GCM',
-    false,
-    ['encrypt', 'decrypt']
-  );
+  await prepareCrypto();
+  const key = base64ToBytes(session.bridgeKeyB64);
+  try {
+    return await sendEncryptedRpc(session, method, params, fetchImpl, key);
+  } finally {
+    key.fill(0);
+  }
+}
+
+async function sendEncryptedRpc(session, method, params, fetchImpl, key) {
   const nextSeq = (session.seq || 0) + 1;
   session.seq = nextSeq;
-  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const iv = random_bytes(12);
   const payload = enc.encode(JSON.stringify({ seq: nextSeq, method, params }));
-  const ct = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, payload));
+  let ct;
+  try {
+    ct = seal(aes256Gcm, key, iv, noAad, payload);
+  } finally {
+    payload.fill(0);
+  }
 
   const resp = await fetchImpl(`${session.baseUrl || DEFAULT_BRIDGE_URL}/v1/rpc`, {
     method: 'POST',
@@ -135,6 +123,10 @@ export async function callBridgeRpc(session, method, params = {}, fetchImpl = fe
   }
   const respIv = base64ToBytes(data.iv);
   const respCt = base64ToBytes(data.ct);
-  const pt = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: respIv }, key, respCt);
-  return JSON.parse(dec.decode(pt));
+  const pt = open(aes256Gcm, key, respIv, noAad, respCt);
+  try {
+    return JSON.parse(dec.decode(pt));
+  } finally {
+    pt.fill(0);
+  }
 }
