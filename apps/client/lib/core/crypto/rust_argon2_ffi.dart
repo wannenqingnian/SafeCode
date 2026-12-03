@@ -465,12 +465,23 @@ class RustVaultCrypto {
         'safecode_hkdf_sha256_v1',
       );
 
-  factory RustVaultCrypto.open() {
+  /// 打开 Rust 原生核心。原生库缺失时返回 null，调用方应回退到纯 Dart 实现。
+  static RustVaultCrypto? tryOpen() {
     final library = RustArgon2Ffi._tryLoad();
-    if (library == null) {
-      throw StateError('SafeCode Rust test library unavailable');
-    }
+    if (library == null) return null;
     return RustVaultCrypto(library);
+  }
+
+  factory RustVaultCrypto.open() {
+    final crypto = tryOpen();
+    if (crypto == null) {
+      throw StateError(
+        'SafeCode Rust core unavailable: the native library could not be loaded. '
+        'Rebuild with the Rust core, or pass --dart-define=SAFECODE_RUST_BETA=false '
+        'to fall back to the pure Dart implementation.',
+      );
+    }
+    return crypto;
   }
 
   final ffi.DynamicLibrary _library;

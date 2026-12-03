@@ -36,8 +36,39 @@ jobs:
           channel: stable
           cache: true
 
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+
+      - name: Build Rust core for Android
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Host build first: the Flutter tests link against the host library.
+          cargo build --locked --release --features vault-sqlite \
+            --manifest-path crates/safecode-core/Cargo.toml
+          NDK_VERSION=$(ls "$ANDROID_NDK_ROOT" 2>/dev/null | sort -V | tail -1)
+          if [ -z "$NDK_VERSION" ]; then
+            echo "No Android NDK found under $ANDROID_NDK_ROOT" >&2
+            exit 1
+          fi
+          TOOLCHAIN="$ANDROID_NDK_ROOT/$NDK_VERSION/toolchains/llvm/prebuilt/linux-x86_64"
+          export CC_aarch64_linux_android="$TOOLCHAIN/bin/aarch64-linux-android24-clang"
+          export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$TOOLCHAIN/bin/aarch64-linux-android24-clang"
+          export AR_aarch64_linux_android="$TOOLCHAIN/bin/llvm-ar"
+          export RANLIB_aarch64_linux_android="$TOOLCHAIN/bin/llvm-ranlib"
+          cargo build --locked --release --features vault-sqlite \
+            --target aarch64-linux-android \
+            --manifest-path crates/safecode-core/Cargo.toml
+          mkdir -p "$RUNNER_TEMP/rust-jni/arm64-v8a"
+          cp crates/safecode-core/target/aarch64-linux-android/release/libsafecode_core.so \
+             "$RUNNER_TEMP/rust-jni/arm64-v8a/libsafecode_core.so"
+
       - name: Analyze & Test Flutter client
         working-directory: apps/client
+        env:
+          SAFECODE_RUST_TEST_LIBRARY: ${{ github.workspace }}/crates/safecode-core/target/release/libsafecode_core.so
         run: |
           flutter pub get
           flutter analyze --no-fatal-infos
@@ -50,6 +81,7 @@ jobs:
           SAFECODE_ANDROID_STORE_PASSWORD: ${{ secrets.SAFECODE_ANDROID_STORE_PASSWORD }}
           SAFECODE_ANDROID_KEY_ALIAS: ${{ secrets.SAFECODE_ANDROID_KEY_ALIAS }}
           SAFECODE_ANDROID_KEY_PASSWORD: ${{ secrets.SAFECODE_ANDROID_KEY_PASSWORD }}
+          SAFECODE_RUST_JNI_DIR: ${{ runner.temp }}/rust-jni
         shell: bash
         run: |
           umask 077
@@ -87,7 +119,7 @@ jobs:
       - name: Build Rust safecode_core.dll
         working-directory: crates/safecode-core
         run: |
-          cargo build --release
+          cargo build --locked --release --features vault-sqlite
           Copy-Item target/release/safecode_core.dll ../../apps/client/windows/safecode_core.dll -Force
 
       - uses: subosito/flutter-action@v2
@@ -144,7 +176,7 @@ jobs:
       - name: Build Rust libsafecode_core.so (Linux x64)
         working-directory: crates/safecode-core
         run: |
-          cargo build --release
+          cargo build --locked --release --features vault-sqlite
           cp target/release/libsafecode_core.so ../../apps/client/linux/libsafecode_core.so
 
       - uses: subosito/flutter-action@v2

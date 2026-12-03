@@ -28,6 +28,9 @@ jobs:
 
       - name: Flutter analyze & test
         working-directory: apps/client
+        env:
+          SAFECODE_RUST_TEST_LIBRARY: ${{ github.workspace }}/crates/safecode-core/target/debug/libsafecode_core.so
+          LD_LIBRARY_PATH: ${{ github.workspace }}/crates/safecode-core/target/debug
         run: |
           flutter pub get
           flutter analyze
@@ -41,7 +44,7 @@ jobs:
           SAFECODE_RUST_TEST_LIBRARY: ${{ github.workspace }}/crates/safecode-core/target/debug/libsafecode_core.so
           LD_LIBRARY_PATH: ${{ github.workspace }}/crates/safecode-core/target/debug
         run: |
-          flutter test --dart-define=SAFECODE_RUST_BETA=true \
+          flutter test \
             test/rust_beta_test.dart \
             test/browser_bridge_test.dart \
             test/kdbx_onepux_importer_test.dart \
