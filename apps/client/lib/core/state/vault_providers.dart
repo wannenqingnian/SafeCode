@@ -359,6 +359,11 @@ class VaultSessionNotifier extends StateNotifier<VaultSessionState> {
     } catch (_) {
       // The vault and its configuration marker have already been erased.
     }
+    try {
+      await onLocalDataErased?.call();
+    } catch (_) {
+      // Keep vault reset resilient even if listener cleanup fails.
+    }
     state = VaultSessionState(
       status: VaultAuthStatus.uninitialized,
       biometricAvailable: state.biometricAvailable,
@@ -886,6 +891,7 @@ class VaultSessionNotifier extends StateNotifier<VaultSessionState> {
   }
 
   VoidCallback? onDataMutated;
+  Future<void> Function()? onLocalDataErased;
 
   void _notifyMutated() {
     onDataMutated?.call();
@@ -1172,6 +1178,9 @@ final vaultSessionProvider =
       );
       notifier.onDataMutated = () {
         ref.read(autoSyncProvider.notifier).scheduleDebouncedSync();
+      };
+      notifier.onLocalDataErased = () async {
+        await ref.read(appThemeProvider.notifier).clearSyncConfig();
       };
       ref.listen(
         appThemeProvider.select((theme) => theme.clientSecurity),
@@ -1754,6 +1763,20 @@ class AppThemeNotifier extends StateNotifier<AppThemeState> {
 
   Future<void> setSyncConfig(SyncConfig config) =>
       updateSyncConfig((_) => config);
+
+  Future<void> clearSyncConfig() {
+    final clear = _syncWrite.then((_) async {
+      await _settingsLoaded;
+      try {
+        await SyncConfigStore(_db).clear();
+      } catch (_) {
+        // Ignore storage errors if credentials were already cleared.
+      }
+      if (mounted) state = state.copyWith(syncConfig: const SyncConfig());
+    });
+    _syncWrite = clear.catchError((Object _, StackTrace _) {});
+    return clear;
+  }
 
   Future<void> recordSyncResult(SyncConfig source, CloudSyncReport report) =>
       updateSyncConfig((config) {

@@ -1078,8 +1078,88 @@ class _ItemEditorScreenState extends ConsumerState<ItemEditorScreen> {
     }
   }
 
+  bool _hasUnsavedChanges() {
+    final existing = widget.existingItem;
+    if (existing == null) {
+      if (_titleController.text.trim().isNotEmpty) return true;
+      if (_notesController.text.trim().isNotEmpty) return true;
+      if (_tags.isNotEmpty) return true;
+      return _fields.any((f) => f.controller.text.trim().isNotEmpty);
+    }
+    if (_titleController.text.trim() != existing.payload.title.trim()) {
+      return true;
+    }
+    if (_notesController.text != existing.payload.notes) return true;
+    if (_isFavorite != existing.isFavorite) return true;
+    if (_folderId != existing.folderId) return true;
+    if (_allowAutofill != existing.payload.allowAutofill) return true;
+    if (_tags.length != existing.payload.tags.length ||
+        !_tags.every(existing.payload.tags.contains)) {
+      return true;
+    }
+    final oldFields = existing.payload.displayFields;
+    if (_fields.length != oldFields.length) return true;
+    for (var i = 0; i < _fields.length; i++) {
+      if (_fields[i].controller.text != oldFields[i].field.value ||
+          _fields[i].label != oldFields[i].field.label ||
+          _fields[i].fieldType != oldFields[i].field.fieldType) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  Future<void> _handleBackNavigation() async {
+    if (_saving) return;
+    if (!_hasUnsavedChanges()) {
+      if (mounted) Navigator.of(context).pop();
+      return;
+    }
+    final action = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(ui(ctx, "保存更改？")),
+        content: Text(ui(ctx, "当前编辑内容尚未保存，离开后将丢失。")),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop('discard'),
+            child: Text(ui(ctx, "放弃")),
+          ),
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop('cancel'),
+            child: Text(ui(ctx, "继续编辑")),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(ctx).pop('save'),
+            child: Text(ui(ctx, "保存")),
+          ),
+        ],
+      ),
+    );
+    if (!mounted) return;
+    if (action == 'save') {
+      await _save();
+    } else if (action == 'discard') {
+      if (identical(_session.preserveOpenEditor, _preserveDraft)) {
+        _session.preserveOpenEditor = null;
+      }
+      Navigator.of(context).pop();
+    }
+  }
+
   Future<void> _save() async {
-    final title = _titleController.text.trim();
+    var title = _titleController.text.trim();
+    if (title.isEmpty &&
+        _itemType == VaultItemType.secureNote &&
+        _notesController.text.trim().isNotEmpty) {
+      final firstLine = _notesController.text
+          .trim()
+          .split(RegExp(r'\r?\n'))
+          .first
+          .trim();
+      title = firstLine.length > 24 ? firstLine.substring(0, 24) : firstLine;
+      _titleController.text = title;
+    }
     if (title.isEmpty) {
       ScaffoldMessenger.of(context)
           .showSnackBar(SnackBar(content: Text(ui(context, "请填写卡片标题"))));
@@ -1221,7 +1301,14 @@ class _ItemEditorScreenState extends ConsumerState<ItemEditorScreen> {
         VaultCardStyle.parseHex(_colorHex) ?? theme.colorScheme.primary;
     final history = widget.existingItem?.payload.passwordHistory ?? const [];
 
-    return Scaffold(
+    return PopScope(
+      canPop: false,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) {
+          _handleBackNavigation();
+        }
+      },
+      child: Scaffold(
       appBar: AppBar(
         leading: IconButton(
           tooltip: ui(context, "保存"),
@@ -1513,6 +1600,7 @@ class _ItemEditorScreenState extends ConsumerState<ItemEditorScreen> {
           ),
         ],
       ),
+    ),
     );
   }
 

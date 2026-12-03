@@ -445,6 +445,7 @@ class _ItemDetailScreenState extends ConsumerState<ItemDetailScreen> {
             _FieldCard(
               label: ui(context, "安全笔记"),
               value: payload.notes,
+              isParagraph: true,
               onCopy: () => _copySensitive(ui(context, "笔记"), payload.notes),
             ),
           ],
