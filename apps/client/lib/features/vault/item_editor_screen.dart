@@ -160,6 +160,21 @@ class _ItemEditorScreenState extends ConsumerState<ItemEditorScreen> {
         );
       }
     }
+    _watchDraftChanges();
+  }
+
+  /// Keeps the pop guard in sync with the edited draft so an unchanged
+  /// editor can still be closed with the system back gesture.
+  void _watchDraftChanges() {
+    void onChanged() {
+      if (mounted) setState(() {});
+    }
+
+    _titleController.addListener(onChanged);
+    _notesController.addListener(onChanged);
+    for (final field in _fields) {
+      field.controller.addListener(onChanged);
+    }
   }
 
   void _hydrateFieldsFromPayload(VaultItemPayload p) {
@@ -1302,7 +1317,10 @@ class _ItemEditorScreenState extends ConsumerState<ItemEditorScreen> {
     final history = widget.existingItem?.payload.passwordHistory ?? const [];
 
     return PopScope(
-      canPop: false,
+      // Only intercept the pop while the draft differs from the stored item.
+      // With an unchanged draft the route pops normally, so the app bar
+      // "discard" button and programmatic pops keep working.
+      canPop: !_hasUnsavedChanges(),
       onPopInvokedWithResult: (didPop, _) {
         if (!didPop) {
           _handleBackNavigation();
