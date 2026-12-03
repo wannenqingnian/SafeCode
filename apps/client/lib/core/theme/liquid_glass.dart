@@ -10,7 +10,12 @@ import '../l10n/app_strings.dart';
 class LiquidGlassTheme {
   static const double cardRadius = 18;
 
-  static Route<void> vaultPageRoute(
+  static Color standardCanvas(Brightness brightness) =>
+      brightness == Brightness.dark
+      ? const Color(0xFF0D1017)
+      : const Color(0xFFF3F5F9);
+
+  static Route<void> glassPageRoute(
     BuildContext context,
     WidgetBuilder builder,
   ) {
@@ -48,7 +53,7 @@ class LiquidGlassTheme {
         : SystemUiOverlayStyle.dark;
 
     if (!liquidGlass) {
-      final canvas = isDark ? const Color(0xFF0D1017) : const Color(0xFFF3F5F9);
+      final canvas = standardCanvas(brightness);
       final surfaceCard = isDark ? const Color(0xFF171C26) : Colors.white;
       final hairline = isDark
           ? Colors.white.withValues(alpha: 0.08)
@@ -108,12 +113,12 @@ class LiquidGlassTheme {
     }
 
     final glassFill = isDark
-        ? const Color(0xFF1F2638).withValues(alpha: 0.72)
-        : Colors.white.withValues(alpha: 0.78);
+        ? const Color(0xFF1A2236).withValues(alpha: 0.54)
+        : Colors.white.withValues(alpha: 0.60);
     final glassStrongFill = isDark
-        ? const Color(0xFF141824).withValues(alpha: 0.88)
-        : Colors.white.withValues(alpha: 0.88);
-    final specularBorder = Colors.white.withValues(alpha: isDark ? 0.16 : 0.88);
+        ? const Color(0xFF141B2B).withValues(alpha: 0.84)
+        : Colors.white.withValues(alpha: 0.84);
+    final specularBorder = Colors.white.withValues(alpha: isDark ? 0.22 : 0.82);
 
     return base.copyWith(
       scaffoldBackgroundColor: Colors.transparent,
@@ -292,11 +297,13 @@ class LiquidGlassBackdrop extends StatelessWidget {
     required this.enabled,
     required this.seedColor,
     required this.child,
+    this.fallbackColor,
   });
 
   final bool enabled;
   final Color seedColor;
   final Widget child;
+  final Color? fallbackColor;
 
   @override
   Widget build(BuildContext context) {
@@ -389,6 +396,8 @@ class LiquidGlassBackdrop extends StatelessWidget {
               ),
             ),
           )
+        else if (fallbackColor case final color?)
+          Positioned.fill(child: ColoredBox(color: color))
         else
           const SizedBox.shrink(),
         child,
@@ -418,7 +427,7 @@ class _GlowOrb extends StatelessWidget {
   }
 }
 
-/// 干净均匀的玻璃光泽表面（无斜向暗带，轻量化绘制保证列表顺滑滚动）
+/// 轻量化液态玻璃表面：45° 对角双向高光折射边 + 顶部柔光 + 轻微底部景深，无 BackdropFilter 保证 120Hz 滑动流畅
 class _GlassFinish extends StatelessWidget {
   const _GlassFinish({required this.radius, required this.child});
 
@@ -428,19 +437,34 @@ class _GlassFinish extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final dark = Theme.of(context).brightness == Brightness.dark;
-    return DecoratedBox(
-      decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(radius),
-        gradient: LinearGradient(
-          begin: Alignment.topCenter,
-          end: Alignment.bottomCenter,
-          colors: [
-            Colors.white.withValues(alpha: dark ? 0.08 : 0.32),
-            Colors.white.withValues(alpha: dark ? 0.01 : 0.04),
-          ],
-        ),
+    return CustomPaint(
+      foregroundPainter: _LiquidCapsuleRim(
+        radius: radius,
+        isDark: dark,
+        intensity: dark ? 0.78 : 0.86,
       ),
-      child: child,
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(radius),
+          gradient: LinearGradient(
+            begin: Alignment.topLeft,
+            end: Alignment.bottomRight,
+            stops: const [0.0, 0.42, 1.0],
+            colors: dark
+                ? [
+                    Colors.white.withValues(alpha: 0.10),
+                    Colors.white.withValues(alpha: 0.02),
+                    Colors.black.withValues(alpha: 0.06),
+                  ]
+                : [
+                    Colors.white.withValues(alpha: 0.44),
+                    Colors.white.withValues(alpha: 0.10),
+                    Colors.white.withValues(alpha: 0.22),
+                  ],
+          ),
+        ),
+        child: child,
+      ),
     );
   }
 }
@@ -450,45 +474,47 @@ class LiquidGlassDock extends StatelessWidget {
   const LiquidGlassDock({super.key, required this.child});
 
   final Widget child;
-  static final _blur = ImageFilter.blur(sigmaX: 16, sigmaY: 16);
+  static final _blur = ImageFilter.blur(sigmaX: 12, sigmaY: 12);
   static const _radius = 30.0;
 
   @override
   Widget build(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     const borderRadius = BorderRadius.all(Radius.circular(_radius));
-    return SafeArea(
-      top: false,
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
-        child: DecoratedBox(
-          decoration: BoxDecoration(
-            borderRadius: borderRadius,
-            boxShadow: [
-              BoxShadow(
-                color: const Color(0xFF0E172A)
-                    .withValues(alpha: isDark ? 0.36 : 0.11),
-                blurRadius: 24,
-                spreadRadius: -2,
-                offset: const Offset(0, 8),
-              ),
-              BoxShadow(
-                color: const Color(0xFF0E172A)
-                    .withValues(alpha: isDark ? 0.18 : 0.05),
-                blurRadius: 8,
-                offset: const Offset(0, 2),
-              ),
-            ],
-          ),
-          child: ClipRRect(
-            borderRadius: borderRadius,
-            child: BackdropFilter(
-              filter: _blur,
-              child: Material(
-                color: isDark
-                    ? const Color(0xFF1A2234).withValues(alpha: 0.58)
-                    : Colors.white.withValues(alpha: 0.56),
-                child: _GlassFinish(radius: _radius, child: child),
+    return RepaintBoundary(
+      child: SafeArea(
+        top: false,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
+          child: DecoratedBox(
+            decoration: BoxDecoration(
+              borderRadius: borderRadius,
+              boxShadow: [
+                BoxShadow(
+                  color: const Color(0xFF0E172A)
+                      .withValues(alpha: isDark ? 0.34 : 0.10),
+                  blurRadius: 22,
+                  spreadRadius: -2,
+                  offset: const Offset(0, 7),
+                ),
+                BoxShadow(
+                  color: const Color(0xFF0E172A)
+                      .withValues(alpha: isDark ? 0.16 : 0.04),
+                  blurRadius: 6,
+                  offset: const Offset(0, 2),
+                ),
+              ],
+            ),
+            child: ClipRRect(
+              borderRadius: borderRadius,
+              child: BackdropFilter(
+                filter: _blur,
+                child: Material(
+                  color: isDark
+                      ? const Color(0xFF1A2234).withValues(alpha: 0.44)
+                      : Colors.white.withValues(alpha: 0.48),
+                  child: _GlassFinish(radius: _radius, child: child),
+                ),
               ),
             ),
           ),
@@ -707,18 +733,18 @@ class _LiquidGlassNavBarState extends State<LiquidGlassNavBar>
                           decoration: BoxDecoration(
                             borderRadius: BorderRadius.circular(outerRadius),
                             gradient: LinearGradient(
-                              begin: Alignment.topCenter,
-                              end: Alignment.bottomCenter,
+                              begin: Alignment.topLeft,
+                              end: Alignment.bottomRight,
                               colors: isDark
                                   ? [
-                                      const Color(0xFF1F273B)
-                                          .withValues(alpha: 0.68),
-                                      const Color(0xFF161C2B)
-                                          .withValues(alpha: 0.64),
+                                      const Color(0xFF1F2840)
+                                          .withValues(alpha: 0.48),
+                                      const Color(0xFF151C2D)
+                                          .withValues(alpha: 0.40),
                                     ]
                                   : [
-                                      Colors.white.withValues(alpha: 0.76),
-                                      Colors.white.withValues(alpha: 0.64),
+                                      Colors.white.withValues(alpha: 0.54),
+                                      Colors.white.withValues(alpha: 0.42),
                                     ],
                             ),
                           ),
@@ -950,7 +976,7 @@ class _LiquidNavTab extends StatelessWidget {
   }
 }
 
-/// 纯净细腻的 1.1px 曲面玻璃高光描边（无生硬内块截断）
+/// 45° 对角双向曲面玻璃高光描边（参考 AndroidLiquidGlass 45° specular highlight）
 class _LiquidCapsuleRim extends CustomPainter {
   const _LiquidCapsuleRim({
     required this.radius,
@@ -969,29 +995,29 @@ class _LiquidCapsuleRim extends CustomPainter {
     final bounds = Offset.zero & size;
     final clampedRadius = radius.clamp(0.0, size.height / 2);
     final rim = RRect.fromRectAndRadius(
-      bounds.deflate(0.6),
-      Radius.circular((clampedRadius - 0.6).clamp(0.0, size.height / 2)),
+      bounds.deflate(0.55),
+      Radius.circular((clampedRadius - 0.55).clamp(0.0, size.height / 2)),
     );
 
-    final topAlpha = ((isDark ? 0.34 : 0.94) * intensity).clamp(0.0, 1.0);
-    final sideAlpha = ((isDark ? 0.14 : 0.52) * intensity).clamp(0.0, 1.0);
-    final bottomAlpha = ((isDark ? 0.22 : 0.76) * intensity).clamp(0.0, 1.0);
+    final topAlpha = ((isDark ? 0.42 : 0.96) * intensity).clamp(0.0, 1.0);
+    final midAlpha = ((isDark ? 0.08 : 0.28) * intensity).clamp(0.0, 1.0);
+    final bottomAlpha = ((isDark ? 0.24 : 0.72) * intensity).clamp(0.0, 1.0);
     final sideColor = tint != null
-        ? Color.lerp(Colors.white, tint, 0.28)!
+        ? Color.lerp(Colors.white, tint, 0.32)!
         : Colors.white;
 
     canvas.drawRRect(
       rim,
       Paint()
         ..style = PaintingStyle.stroke
-        ..strokeWidth = 1.1
+        ..strokeWidth = isDark ? 0.95 : 1.05
         ..shader = LinearGradient(
-          begin: Alignment.topCenter,
-          end: Alignment.bottomCenter,
-          stops: const [0, 0.5, 1],
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          stops: const [0.0, 0.46, 1.0],
           colors: [
             Colors.white.withValues(alpha: topAlpha),
-            sideColor.withValues(alpha: sideAlpha),
+            sideColor.withValues(alpha: midAlpha),
             Colors.white.withValues(alpha: bottomAlpha),
           ],
         ).createShader(bounds),

@@ -1,4 +1,4 @@
-package com.safecode.safecode.passkey
+﻿package com.cl.safecode.passkey
 
 import android.app.Activity
 import android.content.ActivityNotFoundException
@@ -18,7 +18,7 @@ internal object PasskeyProviderSettings {
         val manager = context.getSystemService(CredentialManager::class.java) ?: return "unavailable"
         val component = ComponentName(
             context.packageName,
-            "com.safecode.safecode.passkey.SafeCodeCredentialProviderService",
+            "com.cl.safecode.passkey.SafeCodeCredentialProviderService",
         )
         val service = try {
             context.packageManager.getServiceInfo(component, PackageManager.ComponentInfoFlags.of(0L))

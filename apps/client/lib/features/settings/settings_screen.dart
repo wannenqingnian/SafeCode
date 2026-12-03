@@ -374,9 +374,7 @@ class SettingsScreen extends ConsumerWidget {
                   ],
                 ),
                 onTap: () => Navigator.of(context).push(
-                  MaterialPageRoute<void>(
-                    builder: (_) => const SyncDevicesScreen(),
-                  ),
+                  SyncDevicesScreen.route(context),
                 ),
               ),
               if (BrowserBridgeNotifier.isDesktopPlatform)

@@ -1,4 +1,4 @@
-import 'dart:convert';
+﻿import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 import 'dart:typed_data';
@@ -432,7 +432,7 @@ class CloudSyncMerger {
     List<CloudSyncFolderRecord> localFolders = const [],
     Set<String> localDeletedVaultIds = const {},
     Set<String> localDeletedFolderIds = const {},
-    bool useRust = const bool.fromEnvironment('SAFECODE_RUST_BETA'),
+    bool useRust = safecodeRustEnabled,
   }) {
     final structure = useRust
         ? _planRustStructure(
@@ -2273,7 +2273,7 @@ class CloudSyncEngine {
     bool? useRust,
   }) async {
     final useRustPlan =
-        useRust ?? const bool.fromEnvironment('SAFECODE_RUST_BETA');
+        useRust ?? safecodeRustEnabled;
     if (useRustPlan) {
       final plan = RustVaultCrypto.open().planCloudSyncFolderOrder(
         folders: [

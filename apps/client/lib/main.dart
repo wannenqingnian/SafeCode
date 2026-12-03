@@ -323,6 +323,10 @@ class _SafeCodeAppState extends ConsumerState<SafeCodeApp> {
           child: LiquidGlassBackdrop(
             enabled: liquidGlass && autofillReq == null,
             seedColor: seedColor,
+            // Cover the window while the Scaffold animates to its solid color.
+            fallbackColor: autofillReq == null
+                ? LiquidGlassTheme.standardCanvas(Theme.of(context).brightness)
+                : null,
             child: child ?? const SizedBox.shrink(),
           ),
         );

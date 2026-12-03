@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 import 'dart:typed_data';
 
 import 'package:path/path.dart' as p;
@@ -162,12 +163,29 @@ class VaultRepository {
   Future<void> _writeMetaValue(String key, String? value) async =>
       database.writeMetadata(await database.open(), key, value);
 
-  Future<String?> quickUnlockIdentity() async {
-    final meta = await _readMetaMap(await database.open());
-    final wrapped = meta[_metaWrappedUserKey];
+  Future<String?> quickUnlockIdentity() async =>
+      _quickUnlockIdentityFrom(await _readMetaValue(_metaWrappedUserKey));
+
+  Future<String?> _quickUnlockIdentityFrom(String? wrapped) async {
     if (wrapped == null) return null;
     return base64Encode(
       await crypto.sha256(Uint8List.fromList(utf8.encode(wrapped))),
+    );
+  }
+
+  Future<({
+    bool initialized,
+    String? quickUnlockIdentity,
+    String preferredMethod,
+    List<String> recentlyViewedIds,
+  })> readStartupMetadata() async {
+    final meta = await _readMetaMap(await database.open());
+    final wrapped = meta[_metaWrappedUserKey];
+    return (
+      initialized: wrapped != null,
+      quickUnlockIdentity: await _quickUnlockIdentityFrom(wrapped),
+      preferredMethod: _preferredUnlockMethod(meta[_metaPreferredUnlockMethod]),
+      recentlyViewedIds: _decodeRecentlyViewedIds(meta[_metaRecentlyViewedIds]),
     );
   }
 
@@ -226,10 +244,11 @@ class VaultRepository {
   }
 
   /// 读取上次记住的解锁方式（'password' 或 'biometric'）
-  Future<String> getPreferredUnlockMethod() async {
-    final method = await _readMetaValue(_metaPreferredUnlockMethod);
-    return method == 'prefix' || method == 'biometric' ? method! : 'password';
-  }
+  Future<String> getPreferredUnlockMethod() async =>
+      _preferredUnlockMethod(await _readMetaValue(_metaPreferredUnlockMethod));
+
+  static String _preferredUnlockMethod(String? method) =>
+      method == 'prefix' || method == 'biometric' ? method! : 'password';
 
   /// 持久化记住用户上次使用的解锁方式
   Future<void> setPreferredUnlockMethod(String method) async {
@@ -279,8 +298,10 @@ class VaultRepository {
   }
 
   /// 记录最近查看的条目 ID（用于侧边栏“历史记录”视图）
-  Future<List<String>> getRecentlyViewedIds() async {
-    final value = await _readMetaValue(_metaRecentlyViewedIds);
+  Future<List<String>> getRecentlyViewedIds() async =>
+      _decodeRecentlyViewedIds(await _readMetaValue(_metaRecentlyViewedIds));
+
+  static List<String> _decodeRecentlyViewedIds(String? value) {
     if (value == null) return const [];
     try {
       final list = jsonDecode(value) as List<dynamic>;
@@ -2605,6 +2626,24 @@ class VaultRepository {
       }
     }
 
+    if (contents.items.length >= 16 && crypto is DartCryptoEngine) {
+      final rows = contents.items
+          .map((row) => Map<String, Object?>.of(row))
+          .toList(growable: false);
+      final keyCopies = <String, Uint8List>{
+        for (final entry in _vaultKeys.entries)
+          entry.key: Uint8List.fromList(entry.value),
+      };
+      final decoded = await Isolate.run(
+        () => _decryptVaultItemsInBackground(rows, keyCopies),
+      );
+      for (final item in decoded.items) {
+        _itemsById[item.id] = item;
+      }
+      _corruptedItemIds.addAll(decoded.corruptedIds);
+      return;
+    }
+
     for (final row in contents.items) {
       final itemId = row['id'] as String;
       final vaultId = row['vault_id'] as String;
@@ -2679,4 +2718,91 @@ class VaultRepository {
       );
     }
   }
+}
+
+Future<({List<VaultItem> items, List<String> corruptedIds})>
+_decryptVaultItemsInBackground(
+  List<Map<String, Object?>> rows,
+  Map<String, Uint8List> vaultKeys,
+) async {
+  final crypto = DartCryptoEngine();
+  final items = <VaultItem>[];
+  final corruptedIds = <String>[];
+  Uint8List aad(String domain) =>
+      Uint8List.fromList(utf8.encode('safecode:v2:$domain'));
+
+  try {
+    for (final row in rows) {
+      final itemId = row['id'] as String;
+      final vaultId = row['vault_id'] as String;
+      final vaultKey = vaultKeys[vaultId];
+      if (vaultKey == null) continue;
+
+      Uint8List? itemDek;
+      Uint8List? payloadBytes;
+      try {
+        final wrappedDek = EncryptedBox.fromEncodedString(
+          row['encrypted_item_key'] as String,
+        );
+        itemDek = await crypto.unwrapKey(
+          wrappedKey: wrappedDek,
+          wrappingKey: vaultKey,
+          aad: aad('item_key:$vaultId:$itemId'),
+        );
+        final encPayload = EncryptedBox.fromEncodedString(
+          row['encrypted_payload'] as String,
+        );
+        payloadBytes = await crypto.decrypt(
+          box: encPayload,
+          key: itemDek,
+          aad: aad('item_payload:$vaultId:$itemId'),
+        );
+        final envelope =
+            jsonDecode(utf8.decode(payloadBytes)) as Map<String, dynamic>;
+        final type = VaultItemType.fromCode(envelope['type'] as int? ?? 0);
+        final isFavorite = envelope['isFavorite'] as bool? ?? false;
+        final folderId = envelope['folderId'] as String?;
+        final deletedAtMs = envelope['deletedAt'] as int?;
+        final payloadJson =
+            envelope['payload'] as Map<String, dynamic>? ?? const {};
+
+        items.add(
+          VaultItem(
+            id: itemId,
+            vaultId: vaultId,
+            type: type,
+            payload: VaultItemPayload.fromJson(payloadJson),
+            isFavorite: isFavorite,
+            folderId: folderId,
+            revision: row['revision'] as int,
+            createdAt: DateTime.fromMillisecondsSinceEpoch(
+              row['created_at'] as int,
+              isUtc: true,
+            ),
+            updatedAt: DateTime.fromMillisecondsSinceEpoch(
+              row['updated_at'] as int,
+              isUtc: true,
+            ),
+            deletedAt: deletedAtMs == null
+                ? null
+                : DateTime.fromMillisecondsSinceEpoch(
+                    deletedAtMs,
+                    isUtc: true,
+                  ),
+          ),
+        );
+      } catch (_) {
+        corruptedIds.add(itemId);
+      } finally {
+        if (itemDek != null) crypto.zeroize(itemDek);
+        if (payloadBytes != null) crypto.zeroize(payloadBytes);
+      }
+    }
+  } finally {
+    for (final key in vaultKeys.values) {
+      crypto.zeroize(key);
+    }
+  }
+
+  return (items: items, corruptedIds: corruptedIds);
 }

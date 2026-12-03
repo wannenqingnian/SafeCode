@@ -421,9 +421,7 @@ class _HomeShellState extends ConsumerState<HomeShell>
       notifier.acknowledgeRecoveryCode();
       notifier.clearPostSetupAction();
       Navigator.of(context).push(
-        MaterialPageRoute<void>(
-          builder: (_) => const SyncDevicesScreen(isRestoreFlow: true),
-        ),
+        SyncDevicesScreen.route(context, isRestoreFlow: true),
       );
       return;
     }
@@ -485,10 +483,7 @@ class _HomeShellState extends ConsumerState<HomeShell>
               Navigator.of(ctx).pop();
               if (postAction == 'cloud_restore' && mounted) {
                 Navigator.of(context).push(
-                  MaterialPageRoute<void>(
-                    builder: (_) =>
-                        const SyncDevicesScreen(isRestoreFlow: true),
-                  ),
+                  SyncDevicesScreen.route(context, isRestoreFlow: true),
                 );
               } else if (postAction == 'general_import' && mounted) {
                 Navigator.of(context).push(

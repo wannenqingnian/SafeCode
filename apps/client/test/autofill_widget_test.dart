@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+﻿import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -106,7 +106,7 @@ void main() {
   isolatedWidgetTest(
     'An unlocked picker can close without filling and select an account when reopened',
     (tester) async {
-      const channel = MethodChannel('com.safecode.safecode/security');
+      const channel = MethodChannel('com.cl.safecode/security');
       final messenger = tester.binding.defaultBinaryMessenger;
       final actions = <String>[];
       messenger.setMockMethodCallHandler(channel, (call) async {

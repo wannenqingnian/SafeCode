@@ -1,6 +1,6 @@
-<?xml version="1.0" encoding="utf-8"?>
+﻿<?xml version="1.0" encoding="utf-8"?>
 <autofill-service xmlns:android="http://schemas.android.com/apk/res/android"
-    android:settingsActivity="com.safecode.safecode.MainActivity"
+    android:settingsActivity="com.cl.safecode.MainActivity"
     android:supportsInlineSuggestions="true">
     <!-- 启用主流浏览器的 Autofill 兼容模式，确保能解析网页域名与登录表单 -->
     <compatibility-package android:name="com.android.chrome" android:maxLongVersionCode="10000000000" />

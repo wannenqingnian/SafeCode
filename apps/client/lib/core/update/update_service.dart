@@ -1,4 +1,4 @@
-import 'dart:convert';
+﻿import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
 import 'dart:typed_data';
@@ -70,7 +70,7 @@ class UpdateDownloadSource {
 class UpdateService {
   UpdateService({HttpClient? httpClient}) : _injectedClient = httpClient;
 
-  static const String currentVersion = '0.1.24';
+  static const String currentVersion = '1.0.0';
   static const projectUrl = 'https://github.com/wannenqingnian/SafeCode';
   static const String repoOwner = 'wannenqingnian';
   static const String repoName = 'SafeCode';
@@ -303,7 +303,7 @@ class UpdateService {
   }
 
   static Future<String> _hashFileSha256(File file, int expectedBytes) async {
-    if (const bool.fromEnvironment('SAFECODE_RUST_BETA')) {
+    if (safecodeRustEnabled) {
       final path = file.path;
       final bytes = await Isolate.run(
         () => RustVaultCrypto.open().sha256UpdateFile(path, expectedBytes),

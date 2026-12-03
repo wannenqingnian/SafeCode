@@ -1,4 +1,4 @@
-import 'dart:convert';
+﻿import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:uuid/uuid.dart';
@@ -18,7 +18,7 @@ class SicXmlCsvParser {
     String xmlContent, {
     SicFileFormat sourceFormat = SicFileFormat.xml,
     int? schemaVersion,
-    bool useRust = const bool.fromEnvironment('SAFECODE_RUST_BETA'),
+    bool useRust = safecodeRustEnabled,
   }) {
     if (useRust) return _readNativeXml(xmlContent, sourceFormat, schemaVersion);
     return _mapXml(_parseDartXml(xmlContent), sourceFormat, schemaVersion);
@@ -322,7 +322,7 @@ class SicXmlCsvParser {
 
   static SicParsedDatabase parseCsv(
     String csvContent, {
-    bool useRust = const bool.fromEnvironment('SAFECODE_RUST_BETA'),
+    bool useRust = safecodeRustEnabled,
   }) {
     if (useRust) return _readNativeCsv(csvContent);
     final rows = parseCsvRows(csvContent);

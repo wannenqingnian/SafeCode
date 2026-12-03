@@ -32,6 +32,14 @@
 - **导入器**：SafeInCloud、KeePass `.kdbx` 和 1Password `.1pux` 的解析、验证、字段映射与附件关联迁入 Rust；压缩包和解压边界在原生层统一校验。
 - **通行密钥与浏览器扩展**：P-256、X25519、Ed25519 和 ES256 由 Rust 提供，浏览器组件与桌面桥接继续复用兼容协议。
 
+## [v1.0.0] - 2026-12-03
+
+### Rust 原生核心正式发布，包名变更为 `com.cl.safecode`
+- **Rust 核心转为默认实现**：此前 Rust 实现仅在 `--dart-define=SAFECODE_RUST_BETA=true` 下启用，自本版本起默认开启。新增 `safecodeRustEnabled` 编译期常量（`bool.fromEnvironment('SAFECODE_RUST_BETA', defaultValue: true)`），统一替换原先分散在 15 个文件、20 处的开关判断。如需回退到纯 Dart 实现，仍可传入 `--dart-define=SAFECODE_RUST_BETA=false`。
+- **Android 包名变更**：主包名由 `com.safecode.safecode` 改为 `com.cl.safecode`，Kotlin 源码目录同步迁移至 `com/cl/safecode/`，同步更新自动填充服务、通行密钥服务、凭据提供程序与 Windows/iOS/macOS 侧的标识引用。旧版与新版可同时安装互不影响；因包名不同，保险库数据不互通，需通过导出备份（`.safecode.bak`）手动迁移。
+- **原生库随正式版发布**：Android 构建不再限制 Rust 库只能用于 debug，`SAFECODE_RUST_BETA_JNI_DIR` 更名为 `SAFECODE_RUST_JNI_DIR`，移除 `.rustbeta` 应用 ID 后缀与「SafeCode Rust Beta」应用名占位符。Windows 客户端随包更新 `safecode_core.dll`。
+- **版本号统一**：修正此前 `pubspec.yaml`、`update_service.dart` 与安装脚本三处版本号不一致的问题，统一为同一版本。
+
 ## [v0.1.22] - 2026-12-01
 
 ### 界面文案国际化重构、测试拆分与签名指纹校验

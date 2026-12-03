@@ -1,4 +1,4 @@
-package com.safecode.safecode
+﻿package com.cl.safecode
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull

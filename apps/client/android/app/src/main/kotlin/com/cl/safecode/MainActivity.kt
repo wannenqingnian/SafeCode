@@ -1,4 +1,4 @@
-package com.safecode.safecode
+﻿package com.cl.safecode
 
 import android.app.Activity
 import android.app.assist.AssistStructure
@@ -28,16 +28,19 @@ import android.view.autofill.AutofillManager
 import android.view.autofill.AutofillValue
 import android.widget.RemoteViews
 import androidx.core.content.FileProvider
-import com.safecode.safecode.passkey.PasskeyProviderSettings
-import com.safecode.safecode.passkey.PasskeyStore
-import com.safecode.safecode.passkey.SyncablePasskeyRecord
-import com.safecode.safecode.passkey.passkeyWork
+import com.cl.safecode.passkey.PasskeyProviderSettings
+import com.cl.safecode.passkey.PasskeyStore
+import com.cl.safecode.passkey.SyncablePasskeyRecord
+import com.cl.safecode.passkey.passkeyWork
 import io.flutter.embedding.android.FlutterFragmentActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
 
 open class MainActivity : FlutterFragmentActivity() {
     internal class ApkUpdateCheck(
@@ -103,11 +106,18 @@ open class MainActivity : FlutterFragmentActivity() {
     }
 
     companion object {
-        private const val SECURITY_CHANNEL = "com.safecode.safecode/security"
-        internal const val ACTION_AUTOFILL = "com.safecode.safecode.ACTION_AUTOFILL"
-        internal const val ACTION_AUTOFILL_SAVE = "com.safecode.safecode.ACTION_AUTOFILL_SAVE"
+        private const val SECURITY_CHANNEL = "com.cl.safecode/security"
+        internal const val ACTION_AUTOFILL = "com.cl.safecode.ACTION_AUTOFILL"
+        internal const val ACTION_AUTOFILL_SAVE = "com.cl.safecode.ACTION_AUTOFILL_SAVE"
         private const val WINDOW_PREFS = "safecode_window_prefs"
         private const val PREF_SCREEN_SECURE = "screen_secure"
+        private val appQueryExecutor = ThreadPoolExecutor(
+            1,
+            2,
+            15,
+            TimeUnit.SECONDS,
+            LinkedBlockingQueue(),
+        ).apply { allowCoreThreadTimeOut(true) }
     }
 
     private lateinit var bioCrypto: BiometricCryptoManager
@@ -123,11 +133,38 @@ open class MainActivity : FlutterFragmentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        requestHighRefreshRate()
         bioCrypto = BiometricCryptoManager(this)
         captureAutofillIntent(intent)
         val secure = getSharedPreferences(WINDOW_PREFS, Context.MODE_PRIVATE)
             .getBoolean(PREF_SCREEN_SECURE, true)
         applyScreenSecureFlag(secure)
+    }
+
+    @Suppress("DEPRECATION")
+    private fun requestHighRefreshRate() {
+        try {
+            val activeDisplay = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                display
+            } else {
+                windowManager.defaultDisplay
+            } ?: return
+            val currentMode = activeDisplay.mode
+            val bestMode = activeDisplay.supportedModes
+                .filter {
+                    it.physicalWidth == currentMode.physicalWidth &&
+                        it.physicalHeight == currentMode.physicalHeight
+                }
+                .maxByOrNull { it.refreshRate }
+                ?: return
+            if (bestMode.modeId != currentMode.modeId) {
+                val lp = window.attributes
+                lp.preferredDisplayModeId = bestMode.modeId
+                window.attributes = lp
+            }
+        } catch (_: Exception) {
+            // 部分模拟器或 ROM 不支持动态切换显示模式时静默回退默认刷新率
+        }
     }
 
     private fun applyScreenSecureFlag(enabled: Boolean) {
@@ -521,7 +558,7 @@ open class MainActivity : FlutterFragmentActivity() {
                             result.success(emptyList<Map<String, Any?>>())
                             return@setMethodCallHandler
                         }
-                        Thread {
+                        appQueryExecutor.execute {
                             try {
                                 val pm = packageManager
                                 val out = ArrayList<Map<String, Any?>>(packages.size)
@@ -552,7 +589,7 @@ open class MainActivity : FlutterFragmentActivity() {
                                     result.error("APP_ICON_ERR", e.message, null)
                                 }
                             }
-                        }.start()
+                        }
                     }
                     "getInstalledApps" -> {
                         val force = call.argument<Boolean>("forceRefresh") ?: false
@@ -561,7 +598,7 @@ open class MainActivity : FlutterFragmentActivity() {
                             result.success(existing)
                             return@setMethodCallHandler
                         }
-                        Thread {
+                        appQueryExecutor.execute {
                             try {
                                 val pm = packageManager
                                 val mainIntent = Intent(Intent.ACTION_MAIN, null).apply {
@@ -599,7 +636,7 @@ open class MainActivity : FlutterFragmentActivity() {
                                     result.error("APP_LIST_ERR", e.message, null)
                                 }
                             }
-                        }.start()
+                        }
                     }
                     "getPendingAutofillRequest" -> {
                         if (pendingUsernameId != null || pendingPasswordId != null) {

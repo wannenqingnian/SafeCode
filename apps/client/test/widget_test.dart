@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+﻿import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -205,7 +205,7 @@ void main() {
   isolatedWidgetTest('Passkey setup stays available when the key list fails', (
     tester,
   ) async {
-    const channel = MethodChannel('com.safecode.safecode/security');
+    const channel = MethodChannel('com.cl.safecode/security');
     final messenger = tester.binding.defaultBinaryMessenger;
     var status = 'disabled';
     var settingsOpened = 0;

@@ -1,4 +1,4 @@
-import 'dart:convert';
+﻿import 'dart:convert';
 import 'dart:isolate';
 import 'dart:typed_data';
 
@@ -110,7 +110,7 @@ class KdbxImporter {
   static final _sha256 = crypto.Sha256();
   static final _sha512 = crypto.Sha512();
   static final _hmacSha256 = crypto.Hmac.sha256();
-  static final _rust = const bool.fromEnvironment('SAFECODE_RUST_BETA')
+  static final _rust = safecodeRustEnabled
       ? RustVaultCrypto.open()
       : null;
   static final _aesCbc = crypto.AesCbc.with256bits(

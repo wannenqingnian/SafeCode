@@ -1,4 +1,4 @@
-import 'dart:async';
+﻿import 'dart:async';
 
 import 'package:flutter/services.dart';
 
@@ -175,7 +175,7 @@ class InstalledAppInfo {
 
 /// Android 原生安全能力封装（防截屏、敏感剪贴板自动清除、Keystore 绑定生物识别、系统自动填充设置、已安装应用列表）
 class AndroidSecurityService {
-  static const _channel = MethodChannel('com.safecode.safecode/security');
+  static const _channel = MethodChannel('com.cl.safecode/security');
 
   Timer? _clipboardClearTimer;
   List<InstalledAppInfo>? _cachedApps;

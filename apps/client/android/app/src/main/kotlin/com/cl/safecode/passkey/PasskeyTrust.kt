@@ -1,10 +1,10 @@
-package com.safecode.safecode.passkey
+﻿package com.cl.safecode.passkey
 
 import android.content.Context
 import android.net.Uri
 import android.os.SystemClock
 import androidx.credentials.provider.CallingAppInfo
-import com.safecode.safecode.R
+import com.cl.safecode.R
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.net.URL

@@ -1,4 +1,4 @@
-package com.safecode.safecode
+﻿package com.cl.safecode
 
 import android.app.assist.AssistStructure
 import android.content.Context

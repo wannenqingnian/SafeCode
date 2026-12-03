@@ -1,16 +1,16 @@
-import Foundation
+﻿import Foundation
 import LocalAuthentication
 import Security
 import FlutterMacOS
 
-/// macOS Touch ID 硬件绑定 Keychain 封装（对应 com.safecode.safecode/security 通道）。
+/// macOS Touch ID 硬件绑定 Keychain 封装（对应 com.cl.safecode/security 通道）。
 final class MacOSBiometricBridge {
-  private static let service = "com.safecode.safecode.biometric"
+  private static let service = "com.cl.safecode.biometric"
   private static let account = "master_user_key_v1"
 
   static func register(with messenger: FlutterBinaryMessenger) {
     let channel = FlutterMethodChannel(
-      name: "com.safecode.safecode/security",
+      name: "com.cl.safecode/security",
       binaryMessenger: messenger
     )
     channel.setMethodCallHandler { call, result in

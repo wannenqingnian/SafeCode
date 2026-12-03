@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+﻿import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -9,6 +9,7 @@ import 'package:safecode/core/vault/vault_models.dart';
 import 'package:safecode/core/vault/vault_repository.dart';
 import 'package:safecode/core/theme/liquid_glass.dart';
 import 'package:safecode/features/home/home_shell.dart';
+import 'package:safecode/features/sync/sync_devices_screen.dart';
 import 'package:safecode/features/vault/item_detail_screen.dart';
 import 'package:safecode/features/vault/vault_list_screen.dart';
 
@@ -197,7 +198,7 @@ void main() {
   isolatedWidgetTest(
     'Glass card routes switch from the first frame in both directions',
     (tester) async {
-      const channel = MethodChannel('com.safecode.safecode/security');
+      const channel = MethodChannel('com.cl.safecode/security');
       final messenger = tester.binding.defaultBinaryMessenger;
       var appScans = 0;
       messenger.setMockMethodCallHandler(channel, (call) async {
@@ -261,11 +262,19 @@ void main() {
                     ),
                   ],
                 ),
-                body: TextButton(
-                  onPressed: () =>
-                      Navigator.of(context)
+                body: Column(
+                  children: [
+                    TextButton(
+                      onPressed: () => Navigator.of(context)
                           .push(ItemDetailScreen.route(context, item.id)),
-                  child: const Text('Open vault item'),
+                      child: const Text('Open vault item'),
+                    ),
+                    TextButton(
+                      onPressed: () => Navigator.of(context)
+                          .push(SyncDevicesScreen.route(context)),
+                      child: const Text('Open sync'),
+                    ),
+                  ],
                 ),
               ),
             ),
@@ -313,6 +322,18 @@ void main() {
       expectGlassScaffold();
       expect(find.byType(ItemDetailScreen), findsNothing);
       expect(tester.element(find.byType(LiquidGlassBackdrop)), same(backdrop));
+
+      await tester.tap(find.text('Open sync'));
+      await tester.pump();
+      expect(find.byType(SyncDevicesScreen), findsOneWidget);
+      expect(find.text('Open sync'), findsNothing);
+      expectGlassScaffold();
+      nav.currentState!.pop();
+      await tester.pump();
+      expect(find.byType(SyncDevicesScreen), findsNothing);
+      expect(find.byType(LiquidGlassNavBar), findsOneWidget);
+      expectGlassScaffold();
+      expect(tester.element(find.byType(LiquidGlassBackdrop)), same(backdrop));
     },
   );
 
@@ -327,9 +348,15 @@ void main() {
           valueListenable: enabled,
           builder: (context, isGlass, _) {
             return MaterialApp(
+              theme: LiquidGlassTheme.buildTheme(
+                seedColor: Colors.blue,
+                brightness: Brightness.light,
+                liquidGlass: isGlass,
+              ),
               builder: (context, child) => LiquidGlassBackdrop(
                 enabled: isGlass,
                 seedColor: Colors.blue,
+                fallbackColor: LiquidGlassTheme.standardCanvas(Brightness.light),
                 child: child ?? const SizedBox.shrink(),
               ),
               home: const Scaffold(body: Center(child: Text('Root'))),
@@ -346,6 +373,15 @@ void main() {
       expect(find.text('Root'), findsOneWidget);
 
       enabled.value = false;
+      await tester.pump();
+      final backdrop = tester.widget<Stack>(
+        find.descendant(
+          of: find.byType(LiquidGlassBackdrop),
+          matching: find.byType(Stack),
+        ).first,
+      );
+      final background = (backdrop.children.first as Positioned).child as ColoredBox;
+      expect(background.color, LiquidGlassTheme.standardCanvas(Brightness.light));
       await tester.pumpAndSettle();
       expect(tester.takeException(), isNull);
       expect(find.text('Root'), findsOneWidget);

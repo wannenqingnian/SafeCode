@@ -1,4 +1,4 @@
-import 'dart:async';
+﻿import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
@@ -99,7 +99,7 @@ class CloudOAuthService {
   /// 生成 PKCE code_verifier 与 S256 code_challenge
   static Future<({String verifier, String challenge, String state})>
       generatePkce() async {
-    if (const bool.fromEnvironment('SAFECODE_RUST_BETA') &&
+    if (safecodeRustEnabled &&
         RustArgon2Ffi.isAvailable) {
       final rust = RustVaultCrypto.open();
       final verifier = base64UrlEncode(rust.randomBytes(32))

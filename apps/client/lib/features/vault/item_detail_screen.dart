@@ -20,7 +20,7 @@ class ItemDetailScreen extends ConsumerStatefulWidget {
   final String itemId;
 
   static Route<void> route(BuildContext context, String itemId) =>
-      LiquidGlassTheme.vaultPageRoute(
+      LiquidGlassTheme.glassPageRoute(
         context,
         (_) => ItemDetailScreen(itemId: itemId),
       );

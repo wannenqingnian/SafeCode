@@ -1,4 +1,4 @@
-import 'dart:convert';
+﻿import 'dart:convert';
 import 'dart:isolate';
 import 'dart:math';
 import 'dart:typed_data';
@@ -103,7 +103,7 @@ class DartCryptoEngine implements CryptoEngine {
     : _randomOverride = secureRandom;
 
   factory DartCryptoEngine.appDefault() => DartCryptoEngine(
-    rustVault: const bool.fromEnvironment('SAFECODE_RUST_BETA')
+    rustVault: safecodeRustEnabled
         ? RustVaultCrypto.open()
         : null,
   );

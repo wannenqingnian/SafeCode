@@ -1,4 +1,4 @@
-import 'dart:convert';
+﻿import 'dart:convert';
 import 'dart:isolate';
 import 'dart:math';
 import 'dart:typed_data';
@@ -24,7 +24,7 @@ class SicDbCodec {
   static final _aesCbc = crypto.AesCbc.with256bits(
     macAlgorithm: crypto.MacAlgorithm.empty,
   );
-  static final _rust = const bool.fromEnvironment('SAFECODE_RUST_BETA')
+  static final _rust = safecodeRustEnabled
       ? RustVaultCrypto.open()
       : null;
 
@@ -100,7 +100,7 @@ class SicDbCodec {
     required String masterPassword,
     int maxDecompressedBytes = defaultMaxDecompressedBytes,
   }) async {
-    if (const bool.fromEnvironment('SAFECODE_RUST_BETA')) {
+    if (safecodeRustEnabled) {
       if (maxDecompressedBytes < 0) {
         throw ArgumentError.value(maxDecompressedBytes, 'maxDecompressedBytes');
       }

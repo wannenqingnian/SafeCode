@@ -1,8 +1,8 @@
-import AuthenticationServices
+﻿import AuthenticationServices
 import LocalAuthentication
 
 /// iOS 系统级自动填充扩展（ASCredentialProviderViewController）骨架实现。
-/// 在 Xcode 中添加 Credential Provider Extension Target、配置 App Group（group.com.safecode.safecode）
+/// 在 Xcode 中添加 Credential Provider Extension Target、配置 App Group（group.com.cl.safecode）
 /// 与 Keychain Access Group 后即可直接启用系统级密码自动填充。
 @available(iOS 12.0, *)
 final class SafeCodeCredentialProviderViewController: ASCredentialProviderViewController {

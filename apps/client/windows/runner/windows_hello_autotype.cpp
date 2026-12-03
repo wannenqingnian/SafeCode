@@ -1,4 +1,4 @@
-#include "windows_hello_autotype.h"
+﻿#include "windows_hello_autotype.h"
 
 #include "windows_hello_key.h"
 #include <flutter/standard_method_codec.h>
@@ -90,7 +90,7 @@ WindowsHelloAndAutoType::WindowsHelloAndAutoType(
   windows_hello_key::RemoveLegacyKey();
   security_channel_ =
       std::make_unique<flutter::MethodChannel<flutter::EncodableValue>>(
-          messenger, "com.safecode.safecode/security",
+          messenger, "com.cl.safecode/security",
           &flutter::StandardMethodCodec::GetInstance());
   security_channel_->SetMethodCallHandler(
       [this](const auto& call, auto result) {
@@ -99,7 +99,7 @@ WindowsHelloAndAutoType::WindowsHelloAndAutoType(
 
   autotype_channel_ =
       std::make_unique<flutter::MethodChannel<flutter::EncodableValue>>(
-          messenger, "com.safecode.safecode/autotype",
+          messenger, "com.cl.safecode/autotype",
           &flutter::StandardMethodCodec::GetInstance());
   autotype_channel_->SetMethodCallHandler(
       [this](const auto& call, auto result) {

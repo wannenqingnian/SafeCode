@@ -1,4 +1,4 @@
-import 'dart:async';
+﻿import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
@@ -68,7 +68,7 @@ class BrowserBridgeServer {
   final _aesGcm = AesGcm.with256bits();
   final _rng = Random.secure();
   late final _rust =
-      const bool.fromEnvironment('SAFECODE_RUST_BETA') &&
+      safecodeRustEnabled &&
           RustArgon2Ffi.isAvailable
       ? RustVaultCrypto.open()
       : null;

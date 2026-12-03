@@ -1,4 +1,4 @@
-# SafeCode Rust 测试版
+﻿# SafeCode Rust 测试版
 
 Flutter 界面保留。测试版通过 `--dart-define=SAFECODE_RUST_BETA=true` 启用 Rust AEAD、HKDF、SHA-256、Ed25519 签名和验签，以及 Ed25519、X25519 身份公钥派生。原有密文封装和数据库格式继续使用。恢复码格式化与解析由 Rust 完成，Dart 仅保留无原生库环境的纯 Dart 回退。SafeInCloud v1 `.db` 的文件识别、解密、解压、XML/CSV 解析和卡片字段映射在后台交由 Rust 完成。Rust 也处理附件校验、标签和密码历史提取、重复条目匹配及字段合并。完整 KeePass KDBX 3.1/4.x 导入链路在 Rust 中完成；1Password `.1pux` 的 ZIP 解压、JSON 字段映射和附件关联也由 Rust 完成。Dart 为导入结果补齐客户端 ID、日期对象和平台存储。
 
@@ -80,7 +80,7 @@ wasm-bindgen --target web --out-dir dist/safecode-wasm crates/safecode-wasm/targ
 
 运行 Flutter 兼容测试前，用 `--features vault-sqlite` 构建本机动态库，将 `SAFECODE_RUST_TEST_LIBRARY` 设为库的绝对路径，并将库所在目录加入系统的动态库搜索路径（Windows 为 `PATH`，Linux 为 `LD_LIBRARY_PATH`）。再从 Flutter 客户端目录运行 `flutter test test/rust_beta_test.dart`。
 
-Android Rust 测试版固定使用 `com.safecode.safecode.rustbeta`，与正式版保有独立数据。使用相同调试签名可以覆盖同包名测试版。Beta 6 的 `com.safecode.safecode.rustbeta6` 数据可通过备份导入。使用 Android NDK 和 `--features vault-sqlite --target aarch64-linux-android` 编译 Rust 核心，将 `SAFECODE_RUST_BETA_JNI_DIR` 指向包含 `arm64-v8a/libsafecode_core.so` 的目录，再从 Flutter 客户端目录执行以下命令。
+Android Rust 测试版固定使用 `com.cl.safecode.rustbeta`，与正式版保有独立数据。使用相同调试签名可以覆盖同包名测试版。Beta 6 的 `com.cl.safecode.rustbeta6` 数据可通过备份导入。使用 Android NDK 和 `--features vault-sqlite --target aarch64-linux-android` 编译 Rust 核心，将 `SAFECODE_RUST_BETA_JNI_DIR` 指向包含 `arm64-v8a/libsafecode_core.so` 的目录，再从 Flutter 客户端目录执行以下命令。
 
 ```powershell
 flutter build apk --debug --target-platform android-arm64 --split-per-abi --dart-define=SAFECODE_RUST_BETA=true

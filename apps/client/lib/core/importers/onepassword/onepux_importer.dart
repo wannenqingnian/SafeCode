@@ -1,4 +1,4 @@
-import 'dart:convert';
+﻿import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:archive/archive.dart';
@@ -73,7 +73,7 @@ class OnePuxImporter {
 
   final VaultRepository _repo;
   static const _uuid = Uuid();
-  static final _rust = const bool.fromEnvironment('SAFECODE_RUST_BETA')
+  static final _rust = safecodeRustEnabled
       ? RustVaultCrypto.open()
       : null;
 

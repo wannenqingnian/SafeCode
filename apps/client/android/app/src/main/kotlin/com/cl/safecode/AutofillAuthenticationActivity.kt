@@ -1,4 +1,4 @@
-package com.safecode.safecode
+﻿package com.cl.safecode
 
 import android.os.Bundle
 import io.flutter.embedding.android.FlutterActivityLaunchConfigs

@@ -145,6 +145,13 @@ void main() {
       expect(await repo.getPreferredUnlockMethod(), 'password');
       await repo.setPreferredUnlockMethod('biometric');
       expect(await repo.getPreferredUnlockMethod(), 'biometric');
+      await repo.recordItemViewed(created.id);
+      final startup = await repo.readStartupMetadata();
+      expect(startup.initialized, isTrue);
+      expect(startup.preferredMethod, 'biometric');
+      expect(startup.quickUnlockIdentity, await repo.quickUnlockIdentity());
+      expect(startup.quickUnlockIdentity, isNotNull);
+      expect(startup.recentlyViewedIds, [created.id]);
 
       // 软删除 -> 回收站 -> 恢复 -> 永久删除
       await repo.softDeleteItem(created.id);

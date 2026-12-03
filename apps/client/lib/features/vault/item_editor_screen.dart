@@ -55,7 +55,7 @@ class ItemEditorScreen extends ConsumerStatefulWidget {
     VaultItem? existingItem,
     CardTemplate? template,
     Map<String, dynamic>? draft,
-  }) => LiquidGlassTheme.vaultPageRoute(
+  }) => LiquidGlassTheme.glassPageRoute(
     context,
     (_) => ItemEditorScreen(
       existingItem: existingItem,

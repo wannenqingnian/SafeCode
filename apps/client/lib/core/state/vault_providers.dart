@@ -1,4 +1,4 @@
-import 'dart:async';
+﻿import 'dart:async';
 import 'dart:convert';
 import 'dart:io' show Platform;
 import 'dart:typed_data';
@@ -10,6 +10,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../crypto/crypto_engine.dart';
 import '../crypto/crypto_models.dart';
+import '../crypto/rust_argon2_ffi.dart';
 import '../crypto/password_generator.dart';
 import '../importers/general_importer_exporter.dart';
 import '../importers/safeincloud/sic_importer_service.dart';
@@ -28,7 +29,7 @@ final cryptoEngineProvider = Provider<CryptoEngine>(
 );
 final vaultDatabaseProvider = Provider<VaultDatabase>(
   (ref) => VaultDatabase(
-    useRustItems: const bool.fromEnvironment('SAFECODE_RUST_BETA'),
+    useRustItems: safecodeRustEnabled,
   ),
 );
 
@@ -208,21 +209,20 @@ class VaultSessionNotifier extends StateNotifier<VaultSessionState> {
   DateTime? _backgroundedAt;
 
   Future<void> checkStatus() async {
-    final results = await Future.wait<dynamic>([
-      _repo.isInitialized(),
+    final (startup, bioAvail, bioEnrolled) = await (
+      _repo.readStartupMetadata().then((startup) async {
+        if (startup.initialized) {
+          await _quickUnlock.load(startup.quickUnlockIdentity);
+        }
+        return startup;
+      }),
       _security.isBiometricAvailable(),
       _security.isBiometricEnrolled(),
-      _repo.getPreferredUnlockMethod(),
-      _repo.getRecentlyViewedIds(),
-    ]);
-    final initialized = results[0] as bool;
-    if (initialized) await _quickUnlock.load(await _repo.quickUnlockIdentity());
+    ).wait;
     if (!mounted) return;
-    final bioAvail = results[1] as bool;
-    final bioEnrolled = results[2] as bool;
-    final preferred = results[3] as String;
-    final recentIds = results[4] as List<String>;
-    if (!initialized) {
+    final preferred = startup.preferredMethod;
+    final recentIds = startup.recentlyViewedIds;
+    if (!startup.initialized) {
       state = VaultSessionState(
         status: VaultAuthStatus.uninitialized,
         preferredUnlockMethod: preferred,

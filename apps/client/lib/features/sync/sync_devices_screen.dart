@@ -9,12 +9,19 @@ import '../../core/state/vault_providers.dart';
 import '../../core/sync/cloud_oauth_service.dart';
 import '../../core/sync/cloud_sync_engine.dart';
 import '../../core/sync/sync_client.dart';
+import '../../core/theme/liquid_glass.dart';
 
 /// 多云端零知识同步与恢复页面：支持 WebDAV 以及 Google Drive / OneDrive / Dropbox 一键 OAuth PKCE 登录
 class SyncDevicesScreen extends ConsumerStatefulWidget {
   const SyncDevicesScreen({super.key, this.isRestoreFlow = false});
 
   final bool isRestoreFlow;
+
+  static Route<void> route(BuildContext context, {bool isRestoreFlow = false}) =>
+      LiquidGlassTheme.glassPageRoute(
+        context,
+        (_) => SyncDevicesScreen(isRestoreFlow: isRestoreFlow),
+      );
 
   @override
   ConsumerState<SyncDevicesScreen> createState() => _SyncDevicesScreenState();
@@ -543,7 +550,7 @@ class _SyncDevicesScreenState extends ConsumerState<SyncDevicesScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final cfg = ref.watch(appThemeProvider).syncConfig;
+    final cfg = ref.watch(appThemeProvider.select((state) => state.syncConfig));
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
     final isOAuthProvider =

@@ -1,4 +1,4 @@
-import 'package:flutter/services.dart';
+﻿import 'package:flutter/services.dart';
 
 import '../vault/vault_models.dart';
 
@@ -15,7 +15,7 @@ class AutoTypeTriggerEvent {
 /// 桌面端 KeePassXC 风格全局快捷键 Auto-Type 服务（默认 Ctrl+Shift+A）。
 class AutoTypeService {
   static const MethodChannel channel = MethodChannel(
-    'com.safecode.safecode/autotype',
+    'com.cl.safecode/autotype',
   );
 
   static const String defaultSequence = '{USERNAME}{TAB}{PASSWORD}{ENTER}';

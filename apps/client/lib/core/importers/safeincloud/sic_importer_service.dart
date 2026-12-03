@@ -1,4 +1,4 @@
-import 'dart:convert';
+﻿import 'dart:convert';
 import 'dart:isolate';
 import 'dart:typed_data';
 
@@ -15,7 +15,7 @@ import 'sic_xml_csv_parser.dart';
 class SicImporterService {
   SicImporterService(
     this._repo, {
-    this._useRust = const bool.fromEnvironment('SAFECODE_RUST_BETA'),
+    this._useRust = safecodeRustEnabled,
   });
 
   final VaultRepository _repo;
@@ -72,7 +72,7 @@ class SicImporterService {
 
   static Future<SicParsedDatabase> _parseExport(
     SicParsedDatabase Function() parse,
-  ) => const bool.fromEnvironment('SAFECODE_RUST_BETA')
+  ) => safecodeRustEnabled
       ? Isolate.run(parse)
       : Future.sync(parse);
 

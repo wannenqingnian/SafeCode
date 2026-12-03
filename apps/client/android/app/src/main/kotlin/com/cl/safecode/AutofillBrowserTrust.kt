@@ -1,4 +1,4 @@
-package com.safecode.safecode
+﻿package com.cl.safecode
 
 import android.app.AlertDialog
 import android.content.Context

@@ -5,6 +5,16 @@ import 'dart:typed_data';
 
 import 'crypto_models.dart';
 
+/// SafeCode v1.0.0 起，Rust 原生核心是默认实现。
+///
+/// 之前的 `SAFECODE_RUST_BETA` 开关把 Rust 实现作为可选测试版；
+/// 现在默认启用 Rust，若需要回退到纯 Dart 实现可显式传入
+/// `--dart-define=SAFECODE_RUST_BETA=false` 构建。
+const bool safecodeRustEnabled = bool.fromEnvironment(
+  'SAFECODE_RUST_BETA',
+  defaultValue: true,
+);
+
 typedef _NativeArgon2Derive = ffi.Int32 Function(
   ffi.Pointer<ffi.Uint8> passwordPtr,
   ffi.IntPtr passwordLen,
@@ -77,7 +87,12 @@ class RustArgon2Ffi {
     if (_loadAttempted) return _lib;
     _loadAttempted = true;
     try {
-      if (Platform.isAndroid || Platform.isLinux) {
+      // Tests and tooling can point at an explicit build output instead of
+      // relying on the process PATH search.
+      final override = Platform.environment['SAFECODE_RUST_TEST_LIBRARY'];
+      if (override != null && override.isNotEmpty) {
+        _lib = ffi.DynamicLibrary.open(override);
+      } else if (Platform.isAndroid || Platform.isLinux) {
         _lib = ffi.DynamicLibrary.open('libsafecode_core.so');
       } else if (Platform.isWindows) {
         _lib = ffi.DynamicLibrary.open('safecode_core.dll');

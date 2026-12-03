@@ -1,4 +1,4 @@
-import 'dart:math';
+﻿import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:cryptography/cryptography.dart' as crypto;
@@ -100,7 +100,7 @@ class TotpEngine {
 
   /// Rust 原生库可用时优先使用原生实现，无原生库时回退到纯 Dart。
   static bool get _rustAvailable =>
-      const bool.fromEnvironment('SAFECODE_RUST_BETA') &&
+      safecodeRustEnabled &&
       RustArgon2Ffi.isAvailable;
 
   static Uint8List decodeBase32(String input) {

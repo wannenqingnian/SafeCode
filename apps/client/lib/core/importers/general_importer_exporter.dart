@@ -1,4 +1,4 @@
-import 'dart:convert';
+﻿import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:uuid/uuid.dart';
@@ -38,7 +38,7 @@ class GeneralImporterExporter {
   final CryptoEngine crypto;
   static const _uuid = Uuid();
   static bool get _useRust =>
-      const bool.fromEnvironment('SAFECODE_RUST_BETA') &&
+      safecodeRustEnabled &&
       RustArgon2Ffi.isAvailable;
 
   /// 创建本地端到端加密备份 (.safecode.bak)

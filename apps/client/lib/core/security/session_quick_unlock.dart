@@ -1,4 +1,4 @@
-import 'dart:convert';
+﻿import 'dart:convert';
 
 import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
@@ -52,7 +52,7 @@ class ClientSecuritySettings {
 
 class WindowsSecurity {
   static const channel = MethodChannel(
-    'com.safecode.safecode/windows_security',
+    'com.cl.safecode/windows_security',
   );
 }
 

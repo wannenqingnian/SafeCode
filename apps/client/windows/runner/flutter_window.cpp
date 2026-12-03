@@ -1,4 +1,4 @@
-#include "flutter_window.h"
+﻿#include "flutter_window.h"
 
 #include <optional>
 
@@ -32,7 +32,7 @@ bool FlutterWindow::OnCreate() {
   windows_security_channel_ =
       std::make_unique<flutter::MethodChannel<flutter::EncodableValue>>(
           flutter_controller_->engine()->messenger(),
-          "com.safecode.safecode/windows_security",
+          "com.cl.safecode/windows_security",
           &flutter::StandardMethodCodec::GetInstance());
   hello_and_autotype_ = std::make_unique<WindowsHelloAndAutoType>(
       GetHandle(), flutter_controller_->engine()->messenger());

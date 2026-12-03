@@ -1,4 +1,4 @@
-import 'dart:convert';
+﻿import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -54,7 +54,7 @@ class SecurityCenterService {
     Map<String, int> breachedCounts = const {},
   }) {
     final current = now ?? DateTime.now().toUtc();
-    if (const bool.fromEnvironment('SAFECODE_RUST_BETA') &&
+    if (safecodeRustEnabled &&
         RustArgon2Ffi.isAvailable) {
       try {
         final result = RustVaultCrypto.open().analyzeSecurity({
@@ -177,7 +177,7 @@ class SecurityCenterService {
 
   /// SHA-1 十六进制大写摘要。原生库可用时由 Rust 计算。
   static Future<String> _sha1Hex(String password) async {
-    if (const bool.fromEnvironment('SAFECODE_RUST_BETA') &&
+    if (safecodeRustEnabled &&
         RustArgon2Ffi.isAvailable) {
       final digest = RustVaultCrypto.open().hash(
         1,

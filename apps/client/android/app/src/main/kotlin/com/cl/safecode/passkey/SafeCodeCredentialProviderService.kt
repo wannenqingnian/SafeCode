@@ -1,4 +1,4 @@
-package com.safecode.safecode.passkey
+﻿package com.cl.safecode.passkey
 
 import android.app.PendingIntent
 import android.content.Context
@@ -30,8 +30,8 @@ import java.util.concurrent.TimeUnit
 internal val passkeyWork = ThreadPoolExecutor(1, 2, 15, TimeUnit.SECONDS, ArrayBlockingQueue(8))
     .apply { allowCoreThreadTimeOut(true) }
 
-internal const val CREATE_PASSKEY = "com.safecode.safecode.passkey.CREATE"
-internal const val GET_PASSKEY = "com.safecode.safecode.passkey.GET"
+internal const val CREATE_PASSKEY = "com.cl.safecode.passkey.CREATE"
+internal const val GET_PASSKEY = "com.cl.safecode.passkey.GET"
 internal const val EXPECTED_RP = "rp"
 internal const val EXPECTED_ORIGIN = "origin"
 internal const val EXPECTED_CHALLENGE = "challenge"

@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/material.dart';
 
@@ -50,6 +52,152 @@ final _vaultListAuditProvider = Provider.autoDispose((ref) {
   return ref.watch(securityCenterProvider).analyzeLocal(items);
 });
 
+bool _isImageAttachmentMeta(AttachmentMeta a) {
+  final mime = a.mimeType.toLowerCase();
+  final name = a.fileName.toLowerCase();
+  return mime.startsWith('image/') ||
+      name.endsWith('.png') ||
+      name.endsWith('.jpg') ||
+      name.endsWith('.jpeg') ||
+      name.endsWith('.webp');
+}
+
+class _VaultSidebarStats {
+  const _VaultSidebarStats({
+    required this.weakIds,
+    required this.reusedIds,
+    required this.expiredIds,
+    required this.expiringSoonIds,
+    required this.activeById,
+    required this.favCount,
+    required this.pwdCount,
+    required this.cardCount,
+    required this.noteCount,
+    required this.imgCount,
+    required this.fileCount,
+    required this.archivedCount,
+    required this.trashCount,
+    required this.tagCounts,
+    required this.sortedTags,
+  });
+
+  final Set<String> weakIds;
+  final Set<String> reusedIds;
+  final Set<String> expiredIds;
+  final Set<String> expiringSoonIds;
+  final Map<String, VaultItem> activeById;
+  final int favCount;
+  final int pwdCount;
+  final int cardCount;
+  final int noteCount;
+  final int imgCount;
+  final int fileCount;
+  final int archivedCount;
+  final int trashCount;
+  final Map<String, int> tagCounts;
+  final List<String> sortedTags;
+
+  int get expiringCount => expiringSoonIds.length;
+  int get expiredCount => expiredIds.length;
+}
+
+final _vaultSidebarStatsProvider = Provider.autoDispose<_VaultSidebarStats>((
+  ref,
+) {
+  final allItems = ref.watch(vaultSessionProvider.select((s) => s.items));
+  final active = ref.watch(_activeVaultItemsProvider);
+  final auditReport = ref.watch(_vaultListAuditProvider);
+  final expiryWarningDays = ref.watch(
+    appThemeProvider.select((t) => t.expiryWarningDays),
+  );
+
+  final weakIds = {for (final item in auditReport.weakItems) item.id};
+  final reusedIds = {
+    for (final group in auditReport.reusedGroups)
+      for (final item in group) item.id,
+  };
+
+  final now = DateTime.now();
+  final warnLimit = now.add(Duration(days: expiryWarningDays));
+  final expiredIds = <String>{};
+  final expiringSoonIds = <String>{};
+  final activeById = <String, VaultItem>{};
+  final tagCounts = <String, int>{};
+
+  var favCount = 0;
+  var pwdCount = 0;
+  var cardCount = 0;
+  var noteCount = 0;
+  var imgCount = 0;
+  var fileCount = 0;
+
+  for (final item in active) {
+    activeById[item.id] = item;
+    if (item.isFavorite) favCount++;
+    if (item.type == VaultItemType.websiteLogin ||
+        item.payload.password.isNotEmpty) {
+      pwdCount++;
+    }
+    if (item.type == VaultItemType.bankCard) cardCount++;
+    if (item.type == VaultItemType.secureNote) noteCount++;
+
+    var hasImage = false;
+    var hasFile = false;
+    for (final a in item.payload.attachments) {
+      if (_isImageAttachmentMeta(a)) {
+        hasImage = true;
+      } else {
+        hasFile = true;
+      }
+      if (hasImage && hasFile) break;
+    }
+    if (hasImage) imgCount++;
+    if (hasFile) fileCount++;
+
+    final expiry = item.payload.parsedExpiryDate();
+    if (expiry != null) {
+      if (expiry.isBefore(now)) {
+        expiredIds.add(item.id);
+      } else if (!expiry.isAfter(warnLimit)) {
+        expiringSoonIds.add(item.id);
+      }
+    }
+
+    for (final tag in item.payload.tags) {
+      tagCounts[tag] = (tagCounts[tag] ?? 0) + 1;
+    }
+  }
+
+  var archivedCount = 0;
+  var trashCount = 0;
+  for (final item in allItems) {
+    if (item.isDeleted) {
+      trashCount++;
+    } else if (item.payload.isArchived) {
+      archivedCount++;
+    }
+  }
+
+  final sortedTags = tagCounts.keys.toList()..sort();
+  return _VaultSidebarStats(
+    weakIds: weakIds,
+    reusedIds: reusedIds,
+    expiredIds: expiredIds,
+    expiringSoonIds: expiringSoonIds,
+    activeById: activeById,
+    favCount: favCount,
+    pwdCount: pwdCount,
+    cardCount: cardCount,
+    noteCount: noteCount,
+    imgCount: imgCount,
+    fileCount: fileCount,
+    archivedCount: archivedCount,
+    trashCount: trashCount,
+    tagCounts: tagCounts,
+    sortedTags: sortedTags,
+  );
+});
+
 class VaultListScreen extends ConsumerStatefulWidget {
   const VaultListScreen({super.key, this.topRequest});
 
@@ -61,6 +209,9 @@ class VaultListScreen extends ConsumerStatefulWidget {
 
 class _VaultListScreenState extends ConsumerState<VaultListScreen> {
   final _searchController = TextEditingController();
+  Timer? _searchDebounce;
+  String _searchQuery = '';
+  List<VaultItem>? _lastPrefetchedItems;
   final _itemScroll = ItemScrollController();
   final _listColumnKey = GlobalKey();
   _VaultViewFilter _viewFilter = _VaultViewFilter.all;
@@ -92,6 +243,8 @@ class _VaultListScreenState extends ConsumerState<VaultListScreen> {
   }
 
   void _prefetchItemAppIcons(List<VaultItem> items) {
+    if (identical(_lastPrefetchedItems, items)) return;
+    _lastPrefetchedItems = items;
     final pkgs = <String>[];
     for (final item in items) {
       for (final cf in item.payload.customFields) {
@@ -108,6 +261,7 @@ class _VaultListScreenState extends ConsumerState<VaultListScreen> {
 
   @override
   void dispose() {
+    _searchDebounce?.cancel();
     widget.topRequest?.removeListener(_scrollToTop);
     _searchController.dispose();
     super.dispose();
@@ -124,15 +278,7 @@ class _VaultListScreenState extends ConsumerState<VaultListScreen> {
     return null;
   }
 
-  bool _isImageAttachment(AttachmentMeta a) {
-    final mime = a.mimeType.toLowerCase();
-    final name = a.fileName.toLowerCase();
-    return mime.startsWith('image/') ||
-        name.endsWith('.png') ||
-        name.endsWith('.jpg') ||
-        name.endsWith('.jpeg') ||
-        name.endsWith('.webp');
-  }
+  bool _isImageAttachment(AttachmentMeta a) => _isImageAttachmentMeta(a);
 
   Future<void> _openTemplatePickerDialog() async {
     setState(() => _speedDialOpen = false);
@@ -230,7 +376,7 @@ class _VaultListScreenState extends ConsumerState<VaultListScreen> {
     final cfg = ref.read(appThemeProvider).syncConfig;
     if (cfg.provider == CloudSyncProvider.none || !cfg.isConfigured) {
       Navigator.of(context).push(
-        MaterialPageRoute<void>(builder: (_) => const SyncDevicesScreen()),
+        SyncDevicesScreen.route(context),
       );
       return;
     }
@@ -451,64 +597,27 @@ class _VaultListScreenState extends ConsumerState<VaultListScreen> {
     final allItems = session.items;
     _prefetchItemAppIcons(allItems);
     final active = ref.watch(_activeVaultItemsProvider);
-    final auditReport = ref.watch(_vaultListAuditProvider);
-    final weakIds = auditReport.weakItems.map((i) => i.id).toSet();
-    final reusedIds = auditReport.reusedGroups
-        .expand((g) => g.map((i) => i.id))
-        .toSet();
+    final stats = ref.watch(_vaultSidebarStatsProvider);
+    final weakIds = stats.weakIds;
+    final reusedIds = stats.reusedIds;
 
-    final now = DateTime.now();
-    final warnLimit = now.add(Duration(days: themeState.expiryWarningDays));
-    bool isExpired(VaultItem i) {
-      final d = i.payload.parsedExpiryDate();
-      return d != null && d.isBefore(now);
-    }
-
-    bool isExpiringSoon(VaultItem i) {
-      final d = i.payload.parsedExpiryDate();
-      return d != null && !d.isBefore(now) && !d.isAfter(warnLimit);
-    }
-
-    // 侧边栏统计数量
-    final favCount = active.where((i) => i.isFavorite).length;
-    final activeById = {for (final item in active) item.id: item};
+    // 侧边栏统计数量（由 _vaultSidebarStatsProvider 缓存，避免交互/搜索时重复全量扫描）
+    final favCount = stats.favCount;
     final historyItems = session.recentlyViewedIds
-        .map((id) => activeById[id])
+        .map((id) => stats.activeById[id])
         .whereType<VaultItem>()
         .toList();
-    final pwdCount = active
-        .where(
-          (i) =>
-              i.type == VaultItemType.websiteLogin ||
-              i.payload.password.isNotEmpty,
-        )
-        .length;
-    final cardCount = active
-        .where((i) => i.type == VaultItemType.bankCard)
-        .length;
-    final noteCount = active
-        .where((i) => i.type == VaultItemType.secureNote)
-        .length;
-    final imgCount = active
-        .where((i) => i.payload.attachments.any(_isImageAttachment))
-        .length;
-    final fileCount = active
-        .where((i) => i.payload.attachments.any((a) => !_isImageAttachment(a)))
-        .length;
-    final expiringCount = active.where(isExpiringSoon).length;
-    final expiredCount = active.where(isExpired).length;
-    final archivedCount = allItems
-        .where((i) => !i.isDeleted && i.payload.isArchived)
-        .length;
-    final trashCount = allItems.where((i) => i.isDeleted).length;
-
-    final tagCounts = <String, int>{};
-    for (final item in active) {
-      for (final tag in item.payload.tags) {
-        tagCounts[tag] = (tagCounts[tag] ?? 0) + 1;
-      }
-    }
-    final sortedTags = tagCounts.keys.toList()..sort();
+    final pwdCount = stats.pwdCount;
+    final cardCount = stats.cardCount;
+    final noteCount = stats.noteCount;
+    final imgCount = stats.imgCount;
+    final fileCount = stats.fileCount;
+    final expiringCount = stats.expiringCount;
+    final expiredCount = stats.expiredCount;
+    final archivedCount = stats.archivedCount;
+    final trashCount = stats.trashCount;
+    final tagCounts = stats.tagCounts;
+    final sortedTags = stats.sortedTags;
 
     // 根据当前视图过滤
     List<VaultItem> filtered = switch (_viewFilter) {
@@ -543,8 +652,10 @@ class _VaultListScreenState extends ConsumerState<VaultListScreen> {
         active.where((i) => weakIds.contains(i.id)).toList(),
       _VaultViewFilter.reusedPasswords =>
         active.where((i) => reusedIds.contains(i.id)).toList(),
-      _VaultViewFilter.expiringSoon => active.where(isExpiringSoon).toList(),
-      _VaultViewFilter.expired => active.where(isExpired).toList(),
+      _VaultViewFilter.expiringSoon =>
+        active.where((i) => stats.expiringSoonIds.contains(i.id)).toList(),
+      _VaultViewFilter.expired =>
+        active.where((i) => stats.expiredIds.contains(i.id)).toList(),
       _VaultViewFilter.archived =>
         allItems.where((i) => !i.isDeleted && i.payload.isArchived).toList(),
       _VaultViewFilter.trash => allItems.where((i) => i.isDeleted).toList(),
@@ -565,7 +676,7 @@ class _VaultListScreenState extends ConsumerState<VaultListScreen> {
     };
 
     // 搜索过滤（支持按偏好开关决定是否搜索密码内容）
-    final q = _searchController.text.trim().toLowerCase();
+    final q = _searchQuery;
     if (q.isNotEmpty) {
       filtered = filtered.where((item) {
         final p = item.payload;
@@ -683,9 +794,7 @@ class _VaultListScreenState extends ConsumerState<VaultListScreen> {
                   onTap: () {
                     if (isDrawer) Navigator.of(context).pop();
                     Navigator.of(context).push(
-                      MaterialPageRoute<void>(
-                        builder: (_) => const SyncDevicesScreen(),
-                      ),
+                      SyncDevicesScreen.route(context),
                     );
                   },
                   child: Padding(
@@ -1242,7 +1351,23 @@ class _VaultListScreenState extends ConsumerState<VaultListScreen> {
                 child: Card(
                   child: TextField(
                     controller: _searchController,
-                    onChanged: (_) => setState(() {}),
+                    onChanged: (value) {
+                      _searchDebounce?.cancel();
+                      final next = value.trim().toLowerCase();
+                      if (next.isEmpty && _searchQuery.isNotEmpty) {
+                        setState(() => _searchQuery = '');
+                        return;
+                      }
+                      _searchDebounce = Timer(
+                        const Duration(milliseconds: 150),
+                        () {
+                          if (!mounted) return;
+                          if (_searchQuery != next) {
+                            setState(() => _searchQuery = next);
+                          }
+                        },
+                      );
+                    },
                     decoration: InputDecoration(
                       hintText: ui(context, "搜索密码、账号、标签..."),
                       prefixIcon: const Icon(Icons.search_rounded, size: 20),
@@ -1250,8 +1375,9 @@ class _VaultListScreenState extends ConsumerState<VaultListScreen> {
                           ? IconButton(
                               icon: const Icon(Icons.clear_rounded, size: 18),
                               onPressed: () {
+                                _searchDebounce?.cancel();
                                 _searchController.clear();
-                                setState(() {});
+                                setState(() => _searchQuery = '');
                               },
                             )
                           : null,
@@ -1370,6 +1496,20 @@ class _VaultListScreenState extends ConsumerState<VaultListScreen> {
                                                   boundApp.iconBytes!,
                                                   width: 42,
                                                   height: 42,
+                                                  cacheWidth:
+                                                      (42 *
+                                                              MediaQuery.devicePixelRatioOf(
+                                                                context,
+                                                              ))
+                                                          .round()
+                                                          .clamp(42, 168),
+                                                  cacheHeight:
+                                                      (42 *
+                                                              MediaQuery.devicePixelRatioOf(
+                                                                context,
+                                                              ))
+                                                          .round()
+                                                          .clamp(42, 168),
                                                   fit: BoxFit.cover,
                                                   gaplessPlayback: true,
                                                 ),

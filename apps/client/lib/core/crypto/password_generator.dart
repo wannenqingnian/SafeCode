@@ -1,4 +1,4 @@
-import 'dart:math';
+﻿import 'dart:math';
 
 import 'rust_argon2_ffi.dart';
 
@@ -63,7 +63,7 @@ class PasswordGenerator {
   final Random? _randomOverride;
   late final Random _random = _randomOverride ?? Random.secure();
   late final _rust = _randomOverride == null &&
-          const bool.fromEnvironment('SAFECODE_RUST_BETA') &&
+          safecodeRustEnabled &&
           RustArgon2Ffi.isAvailable
       ? RustVaultCrypto.open()
       : null;

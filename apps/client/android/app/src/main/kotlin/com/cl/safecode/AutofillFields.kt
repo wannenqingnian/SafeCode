@@ -1,4 +1,4 @@
-package com.safecode.safecode
+﻿package com.cl.safecode
 
 internal enum class AutofillRole { USERNAME, PASSWORD, TEXT, EXCLUDED }
 
