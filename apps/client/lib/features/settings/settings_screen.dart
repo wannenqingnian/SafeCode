@@ -1815,6 +1815,20 @@ class SettingsScreen extends ConsumerWidget {
         actions: r.hasUpdate
             ? [
                 TextButton(
+                  onPressed: () {
+                    ref
+                        .read(appThemeProvider.notifier)
+                        .dismissUpdateAlerts(r.latestVersion);
+                    Navigator.of(ctx).pop();
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      SnackBar(
+                        content: Text(ui(context, "已关闭自动更新提示，可随时在设置中手动检查")),
+                      ),
+                    );
+                  },
+                  child: Text(ui(ctx, "不再显示")),
+                ),
+                TextButton(
                   onPressed: () => Navigator.of(ctx).pop(),
                   child: Text(ui(ctx, "暂不更新")),
                 ),

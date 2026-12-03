@@ -41,9 +41,11 @@ class GeneralImporterExporter {
       safecodeRustEnabled &&
       RustArgon2Ffi.isAvailable;
 
-  /// 创建本地端到端加密备份 (.safecode.bak)
+  /// 创建本地端到端加密备份 (.safecode.bak)。
+  /// 当 [appData] 非空时，将云同步配置与软件设置一并纳入同一个加密快照中。
   Future<Uint8List> createEncryptedBackup({
     required String backupPassword,
+    Map<String, dynamic>? appData,
     KdfParams? kdfParamsOverride,
     bool enforceMinKdfParams = true,
   }) async {
@@ -57,9 +59,13 @@ class GeneralImporterExporter {
     Uint8List? plainBytes;
     MasterKeyMaterial? material;
     try {
-      plainBytes = Uint8List.fromList(
-        utf8.encode(jsonEncode(await repo.exportBackupSnapshot())),
+      final snapshot = Map<String, dynamic>.of(
+        await repo.exportBackupSnapshot(),
       );
+      if (appData != null && appData.isNotEmpty) {
+        snapshot['appData'] = appData;
+      }
+      plainBytes = Uint8List.fromList(utf8.encode(jsonEncode(snapshot)));
       final native = crypto is DartCryptoEngine
           ? (crypto as DartCryptoEngine).nativeCore
           : null;
@@ -112,10 +118,12 @@ class GeneralImporterExporter {
   }
 
   /// 原子恢复新备份中的保险库，或向指定保险库导入旧备份的条目。
+  /// 若备份中包含软件数据（云同步配置与设置）且提供了 [onRestoreAppData]，在保险库恢复成功后回调应用。
   Future<int> restoreEncryptedBackup({
     required Uint8List backupBytes,
     required String backupPassword,
     required String targetVaultId,
+    Future<void> Function(Map<String, dynamic> appData)? onRestoreAppData,
     bool enforceMinKdfParams = true,
   }) async {
     if (backupBytes.length > maxEncryptedBackupBytes) {
@@ -170,7 +178,12 @@ class GeneralImporterExporter {
         );
       }
       if (!legacyAuto && snapshot['version'] == 3) {
-        return await repo.restoreBackupSnapshot(snapshot);
+        final restoredCount = await repo.restoreBackupSnapshot(snapshot);
+        final appData = snapshot['appData'];
+        if (appData is Map<String, dynamic> && onRestoreAppData != null) {
+          await onRestoreAppData(appData);
+        }
+        return restoredCount;
       }
       if (snapshot['version'] != (legacyAuto ? 1 : 2)) {
         throw const FormatException('不支持此备份版本');

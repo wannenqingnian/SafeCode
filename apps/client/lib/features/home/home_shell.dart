@@ -76,7 +76,9 @@ class _HomeShellState extends ConsumerState<HomeShell>
     }
     if (!mounted ||
         !result.hasUpdate ||
-        !ref.read(appThemeProvider).autoCheckUpdates) {
+        !ref.read(appThemeProvider).autoCheckUpdates ||
+        ref.read(appThemeProvider).dismissedUpdateVersion ==
+            result.latestVersion) {
       return;
     }
     await const SettingsScreen().showUpdateResult(context, ref, result);
@@ -415,13 +417,24 @@ class _HomeShellState extends ConsumerState<HomeShell>
     final postAction = session.pendingPostSetupAction;
     if (code == null || !mounted) return;
 
-    // 从云端恢复流程中，直接进入云端恢复页面，避免用空库的新恢复码弹窗打断用户。
+    // 从云端或本地备份恢复流程中，直接进入对应恢复页面，避免用空库的新恢复码弹窗打断用户。
     if (postAction == 'cloud_restore') {
       final notifier = ref.read(vaultSessionProvider.notifier);
       notifier.acknowledgeRecoveryCode();
       notifier.clearPostSetupAction();
       Navigator.of(context).push(
         SyncDevicesScreen.route(context, isRestoreFlow: true),
+      );
+      return;
+    }
+    if (postAction == 'local_restore') {
+      final notifier = ref.read(vaultSessionProvider.notifier);
+      notifier.acknowledgeRecoveryCode();
+      notifier.clearPostSetupAction();
+      Navigator.of(context).push(
+        MaterialPageRoute<void>(
+          builder: (_) => const ImportExportScreen(autoOpenLocalRestore: true),
+        ),
       );
       return;
     }

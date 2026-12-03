@@ -1231,6 +1231,7 @@ class AppThemeState {
     this.expiryWarningDays = 30,
     this.sortMode = VaultSortMode.updatedDesc,
     this.autoCheckUpdates = false,
+    this.dismissedUpdateVersion,
     this.autoBackupFrequency = AutoBackupFrequency.never,
     this.lastAutoBackupAt,
     this.autoClearClipboard = true,
@@ -1257,6 +1258,7 @@ class AppThemeState {
   final int expiryWarningDays;
   final VaultSortMode sortMode;
   final bool autoCheckUpdates;
+  final String? dismissedUpdateVersion;
   final AutoBackupFrequency autoBackupFrequency;
   final DateTime? lastAutoBackupAt;
   final bool autoClearClipboard;
@@ -1283,6 +1285,8 @@ class AppThemeState {
     int? expiryWarningDays,
     VaultSortMode? sortMode,
     bool? autoCheckUpdates,
+    String? dismissedUpdateVersion,
+    bool clearDismissedUpdateVersion = false,
     AutoBackupFrequency? autoBackupFrequency,
     DateTime? lastAutoBackupAt,
     bool? autoClearClipboard,
@@ -1312,6 +1316,9 @@ class AppThemeState {
       expiryWarningDays: expiryWarningDays ?? this.expiryWarningDays,
       sortMode: sortMode ?? this.sortMode,
       autoCheckUpdates: autoCheckUpdates ?? this.autoCheckUpdates,
+      dismissedUpdateVersion: clearDismissedUpdateVersion
+          ? null
+          : (dismissedUpdateVersion ?? this.dismissedUpdateVersion),
       autoBackupFrequency: autoBackupFrequency ?? this.autoBackupFrequency,
       lastAutoBackupAt: lastAutoBackupAt ?? this.lastAutoBackupAt,
       autoClearClipboard: autoClearClipboard ?? this.autoClearClipboard,
@@ -1391,6 +1398,7 @@ class AppThemeNotifier extends StateNotifier<AppThemeState> {
               m['expiryWarningDays'] as int? ?? state.expiryWarningDays,
           sortMode: VaultSortMode.fromName(m['sortMode'] as String?),
           autoCheckUpdates: m['autoCheckUpdates'] == true,
+          dismissedUpdateVersion: m['dismissedUpdateVersion'] as String?,
           autoBackupFrequency: AutoBackupFrequency.fromName(
             m['autoBackupFrequency'] as String?,
           ),
@@ -1456,6 +1464,7 @@ class AppThemeNotifier extends StateNotifier<AppThemeState> {
         'expiryWarningDays': state.expiryWarningDays,
         'sortMode': state.sortMode.name,
         'autoCheckUpdates': state.autoCheckUpdates,
+        'dismissedUpdateVersion': state.dismissedUpdateVersion,
         'collapsedVaultPanels': state.collapsedVaultPanels.toList(),
         'autoBackupFrequency': state.autoBackupFrequency.name,
         'lastAutoBackupAt': state.lastAutoBackupAt?.toUtc().toIso8601String(),
@@ -1549,8 +1558,151 @@ class AppThemeNotifier extends StateNotifier<AppThemeState> {
   }
 
   void setAutoCheckUpdates(bool enabled) {
-    state = state.copyWith(autoCheckUpdates: enabled);
+    state = state.copyWith(
+      autoCheckUpdates: enabled,
+      clearDismissedUpdateVersion: enabled,
+    );
     _savePrefs();
+  }
+
+  void dismissUpdateAlerts(String version) {
+    state = state.copyWith(
+      autoCheckUpdates: false,
+      dismissedUpdateVersion: version,
+    );
+    _savePrefs();
+  }
+
+  /// 导出当前软件设置与云同步配置，用于「完整软件数据本地备份」。
+  Future<Map<String, dynamic>> exportAppBackupData() async {
+    await _settingsLoaded;
+    return {
+      'version': 1,
+      'preferences': {
+        'themeMode': state.mode.name,
+        'locale': state.locale.toString(),
+        'seedColorArgb': state.seedColor.toARGB32(),
+        'liquidGlass': state.liquidGlass,
+        'screenSecure': state.screenSecure,
+        'idleLockMinutes': state.idleLockMinutes,
+        'lockOnExit': state.lockOnExit,
+        'clientSecurity': state.clientSecurity.toJson(),
+        'maxFailedAttemptsBeforeWipe': state.maxFailedAttemptsBeforeWipe,
+        'autofillCopyTotp': state.autofillCopyTotp,
+        'autofillInlineSuggestions': state.autofillInlineSuggestions,
+        'autofillAccessibilityFallback': state.autofillAccessibilityFallback,
+        'useBuiltInBrowser': state.useBuiltInBrowser,
+        'favoritesOnTop': state.favoritesOnTop,
+        'searchByPassword': state.searchByPassword,
+        'expiryWarningDays': state.expiryWarningDays,
+        'sortMode': state.sortMode.name,
+        'autoCheckUpdates': state.autoCheckUpdates,
+        'dismissedUpdateVersion': state.dismissedUpdateVersion,
+        'collapsedVaultPanels': state.collapsedVaultPanels.toList(),
+        'autoBackupFrequency': state.autoBackupFrequency.name,
+        'autoClearClipboard': state.autoClearClipboard,
+        'clipboardClearSeconds': state.clipboardClearSeconds,
+      },
+      'syncConfig': state.syncConfig.toJson(),
+    };
+  }
+
+  /// 从「完整软件数据本地备份」中恢复软件设置与云同步配置。
+  Future<void> importAppBackupData(Map<String, dynamic> appData) async {
+    await _settingsLoaded;
+    if (!mounted) return;
+    final prefs = appData['preferences'];
+    if (prefs is Map<String, dynamic>) {
+      final modeName = prefs['themeMode'] as String?;
+      final mode = ThemeMode.values.firstWhere(
+        (e) => e.name == modeName,
+        orElse: () => state.mode,
+      );
+      final rawLocale = prefs['locale'] as String?;
+      Locale locale = state.locale;
+      if (rawLocale != null && rawLocale.isNotEmpty) {
+        final parts = rawLocale.split(RegExp(r'[_-]'));
+        locale = parts.length >= 2
+            ? Locale(parts[0], parts[1])
+            : Locale(parts[0]);
+      }
+      final seedArgb = prefs['seedColorArgb'] as int?;
+      final collapsed = (prefs['collapsedVaultPanels'] as List<dynamic>?)
+          ?.whereType<String>()
+          .toSet();
+      state = state.copyWith(
+        mode: mode,
+        locale: locale,
+        seedColor: seedArgb != null ? Color(seedArgb) : state.seedColor,
+        liquidGlass: prefs['liquidGlass'] as bool? ?? state.liquidGlass,
+        screenSecure: prefs['screenSecure'] as bool? ?? state.screenSecure,
+        idleLockMinutes:
+            prefs['idleLockMinutes'] as int? ?? state.idleLockMinutes,
+        lockOnExit: prefs['lockOnExit'] as bool? ?? state.lockOnExit,
+        clientSecurity: prefs['clientSecurity'] is Map<String, dynamic>
+            ? ClientSecuritySettings.fromJson(
+                prefs['clientSecurity'] as Map<String, dynamic>,
+              )
+            : state.clientSecurity,
+        maxFailedAttemptsBeforeWipe:
+            prefs['maxFailedAttemptsBeforeWipe'] as int? ??
+            state.maxFailedAttemptsBeforeWipe,
+        autofillCopyTotp:
+            prefs['autofillCopyTotp'] as bool? ?? state.autofillCopyTotp,
+        autofillInlineSuggestions:
+            prefs['autofillInlineSuggestions'] as bool? ??
+            state.autofillInlineSuggestions,
+        autofillAccessibilityFallback:
+            prefs['autofillAccessibilityFallback'] as bool? ??
+            state.autofillAccessibilityFallback,
+        useBuiltInBrowser:
+            prefs['useBuiltInBrowser'] as bool? ?? state.useBuiltInBrowser,
+        favoritesOnTop:
+            prefs['favoritesOnTop'] as bool? ?? state.favoritesOnTop,
+        searchByPassword:
+            prefs['searchByPassword'] as bool? ?? state.searchByPassword,
+        expiryWarningDays:
+            prefs['expiryWarningDays'] as int? ?? state.expiryWarningDays,
+        sortMode: prefs['sortMode'] is String
+            ? VaultSortMode.fromName(prefs['sortMode'] as String)
+            : state.sortMode,
+        autoCheckUpdates:
+            prefs['autoCheckUpdates'] as bool? ?? state.autoCheckUpdates,
+        dismissedUpdateVersion: prefs['dismissedUpdateVersion'] as String?,
+        clearDismissedUpdateVersion: prefs['dismissedUpdateVersion'] == null,
+        collapsedVaultPanels: collapsed != null
+            ? Set.unmodifiable(collapsed)
+            : state.collapsedVaultPanels,
+        autoBackupFrequency: prefs['autoBackupFrequency'] is String
+            ? AutoBackupFrequency.fromName(
+                prefs['autoBackupFrequency'] as String,
+              )
+            : state.autoBackupFrequency,
+        autoClearClipboard:
+            prefs['autoClearClipboard'] as bool? ?? state.autoClearClipboard,
+        clipboardClearSeconds:
+            prefs['clipboardClearSeconds'] as int? ??
+            state.clipboardClearSeconds,
+      );
+      _security.autoClearClipboard = state.autoClearClipboard;
+      _security.defaultClearAfter = Duration(
+        seconds: state.clipboardClearSeconds,
+      );
+      await _savePrefs();
+      await _security.setAutofillInlineSuggestions(
+        state.autofillInlineSuggestions,
+      );
+      await _security.setAutofillAccessibilityFallback(
+        state.autofillAccessibilityFallback,
+      );
+      await _security.setScreenSecure(state.screenSecure);
+    }
+
+    final syncRaw = appData['syncConfig'];
+    if (syncRaw is Map<String, dynamic>) {
+      final restoredSync = SyncConfig.fromJson(syncRaw);
+      await setSyncConfig(restoredSync);
+    }
   }
 
   void setSortMode(VaultSortMode mode) {

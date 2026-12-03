@@ -18,7 +18,9 @@ import '../../core/state/vault_providers.dart';
 import '../sic_import/sic_import_wizard_screen.dart';
 
 class ImportExportScreen extends ConsumerStatefulWidget {
-  const ImportExportScreen({super.key});
+  const ImportExportScreen({super.key, this.autoOpenLocalRestore = false});
+
+  final bool autoOpenLocalRestore;
 
   @override
   ConsumerState<ImportExportScreen> createState() => _ImportExportScreenState();
@@ -28,24 +30,49 @@ class _ImportExportScreenState extends ConsumerState<ImportExportScreen> {
   bool _busy = false;
   String? _statusMessage;
 
-  Future<void> _createEncryptedBackup() async {
-    final pwd = await _promptPassword(ui(context, "设置加密备份密码（至少 8 位）"));
+  @override
+  void initState() {
+    super.initState();
+    if (widget.autoOpenLocalRestore) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && !_busy) {
+          _restoreEncryptedBackup();
+        }
+      });
+    }
+  }
+
+  Future<void> _createEncryptedBackup({bool includeAppData = false}) async {
+    final pwd = await _promptPassword(
+      includeAppData
+          ? ui(context, "设置完整软件备份密码（至少 8 位）")
+          : ui(context, "设置密码库备份密码（至少 8 位）"),
+    );
     if (pwd == null || pwd.length < 8) return;
 
     setState(() => _busy = true);
     try {
+      final appData = includeAppData
+          ? await ref.read(appThemeProvider.notifier).exportAppBackupData()
+          : null;
       final bytes = await ref
           .read(generalImporterExporterProvider)
-          .createEncryptedBackup(backupPassword: pwd);
+          .createEncryptedBackup(backupPassword: pwd, appData: appData);
       final ts = DateTime.now().millisecondsSinceEpoch;
       final saved = await FilePicker.saveFile(
-        fileName: 'safecode_backup_$ts.safecode.bak',
+        fileName: includeAppData
+            ? 'safecode_full_backup_$ts.safecode.bak'
+            : 'safecode_vault_backup_$ts.safecode.bak',
         bytes: bytes,
       );
       if (mounted) {
         setState(() {
           _busy = false;
-          if (saved != null) _statusMessage = ui(context, "已保存加密备份");
+          if (saved != null) {
+            _statusMessage = includeAppData
+                ? ui(context, "已保存完整软件数据本地备份（含密码库、云同步与设置）")
+                : ui(context, "已保存密码库本地加密备份");
+          }
         });
       }
     } catch (e) {
@@ -87,12 +114,19 @@ class _ImportExportScreenState extends ConsumerState<ImportExportScreen> {
       if (pwd == null || (!legacyAuto && pwd.isEmpty) || !mounted) return;
       final target = ref.read(vaultRepositoryProvider).defaultVault;
       if (target == null) return;
+      var restoredAppData = false;
       final count = await ref
           .read(generalImporterExporterProvider)
           .restoreEncryptedBackup(
             backupBytes: bytes,
             backupPassword: pwd,
             targetVaultId: target.id,
+            onRestoreAppData: (appData) async {
+              await ref
+                  .read(appThemeProvider.notifier)
+                  .importAppBackupData(appData);
+              restoredAppData = true;
+            },
           );
       if (!mounted) return;
       ref.read(vaultSessionProvider.notifier).refreshAll();
@@ -101,6 +135,8 @@ class _ImportExportScreenState extends ConsumerState<ImportExportScreen> {
       setState(() {
         _statusMessage = legacy
             ? ui(context, "已恢复 {0} 条记录。旧版备份不含附件文件或保险库结构。", [count])
+            : restoredAppData
+            ? ui(context, "已恢复 {0} 条记录，并还原云同步配置与软件设置", [count])
             : ui(context, "已恢复 {0} 条记录以及备份中的保险库和文件夹", [count]);
       });
     } catch (e) {
@@ -619,19 +655,34 @@ class _ImportExportScreenState extends ConsumerState<ImportExportScreen> {
           const SizedBox(height: 8),
           ListTile(
             leading: const Icon(Icons.backup_rounded),
-            title: Text(ui(context, "创建本地加密备份 (.safecode.bak)")),
-            subtitle: Text(ui(context, "Argon2id + XChaCha20-Poly1305 端到端加密")),
-            onTap: _busy ? null : _createEncryptedBackup,
+            title: Text(ui(context, "本地备份密码库 (.safecode.bak)")),
+            subtitle: Text(
+              ui(context, "仅加密备份全部保险库、文件夹、密码条目与附件（Argon2id + XChaCha20）"),
+            ),
+            onTap: _busy ? null : () => _createEncryptedBackup(includeAppData: false),
+          ),
+          ListTile(
+            leading: const Icon(Icons.settings_backup_restore_rounded),
+            title: Text(ui(context, "本地备份完整软件数据 (.safecode.bak)")),
+            subtitle: Text(
+              ui(context, "加密备份密码库 + 云同步配置 + 全部软件设置与外观偏好"),
+            ),
+            onTap: _busy ? null : () => _createEncryptedBackup(includeAppData: true),
           ),
           ListTile(
             leading: const Icon(Icons.restore_rounded),
             title: Text(ui(context, "从本地加密备份恢复")),
-            subtitle: Text(ui(context, "支持手动备份和自动备份（.safecode.bak / .scbak）")),
+            subtitle: Text(
+              ui(context, "自动识别密码库备份、完整软件数据备份与自动备份（.safecode.bak / .scbak）"),
+            ),
             onTap: _busy ? null : _restoreEncryptedBackup,
           ),
           ListTile(
             leading: const Icon(Icons.download_rounded),
             title: Text(ui(context, "导出最近的自动备份")),
+            subtitle: Text(
+              ui(context, "自动备份保存在本机 SafeCodeAutoBackups 目录（仅含密码库，最多保留 5 份）"),
+            ),
             onTap: _busy ? null : _exportLatestAutoBackup,
           ),
           const Divider(height: 28),

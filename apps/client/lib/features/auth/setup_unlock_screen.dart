@@ -7,7 +7,12 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../core/state/vault_providers.dart';
 import '../../core/sync/sync_client.dart';
 
-enum _SetupEntryMode { createFresh, restoreFromCloud, importFromOther }
+enum _SetupEntryMode {
+  createFresh,
+  restoreFromCloud,
+  restoreFromLocal,
+  importFromOther,
+}
 
 class SetupUnlockScreen extends ConsumerStatefulWidget {
   const SetupUnlockScreen({super.key, required this.isSetupMode});
@@ -81,6 +86,7 @@ class _SetupUnlockScreenState extends ConsumerState<SetupUnlockScreen> {
       final postAction = switch (mode) {
         _SetupEntryMode.createFresh => null,
         _SetupEntryMode.restoreFromCloud => 'cloud_restore',
+        _SetupEntryMode.restoreFromLocal => 'local_restore',
         _SetupEntryMode.importFromOther => 'general_import',
       };
       final ok = await ref
@@ -114,11 +120,22 @@ class _SetupUnlockScreenState extends ConsumerState<SetupUnlockScreen> {
   }
 
   Future<void> _unlockPrefix() async {
-    if (_submitting || _passwordController.text.runes.length != 4) return;
+    if (_submitting) return;
+    final input = _passwordController.text;
+    final runeCount = input.runes.length;
+    if (runeCount == 0) return;
+    // 若用户在快捷解锁页直接输入了完整主密码（超过 4 位），自动转为完整主密码解锁，避免点击无反应。
+    if (runeCount > 4) {
+      await _submit();
+      return;
+    }
+    if (runeCount < 4) {
+      _showSnack(ui(context, "请输入主密码前 4 位，或直接输入完整主密码"));
+      return;
+    }
     setState(() => _submitting = true);
-    final prefix = _passwordController.text;
     _passwordController.clear();
-    await ref.read(vaultSessionProvider.notifier).unlockWithQuickPrefix(prefix);
+    await ref.read(vaultSessionProvider.notifier).unlockWithQuickPrefix(input);
     if (mounted) setState(() => _submitting = false);
   }
 
@@ -439,6 +456,17 @@ class _SetupUnlockScreenState extends ConsumerState<SetupUnlockScreen> {
         const SizedBox(height: 12),
         _buildModeOptionCard(
           theme: theme,
+          icon: Icons.restore_page_rounded,
+          title: ui(context, "从本地备份恢复"),
+          subtitle: ui(
+            context,
+            "导入本地加密备份（仅密码库或含云同步/设置的完整软件备份）",
+          ),
+          onTap: () => _selectSetupMode(_SetupEntryMode.restoreFromLocal),
+        ),
+        const SizedBox(height: 12),
+        _buildModeOptionCard(
+          theme: theme,
           icon: Icons.drive_file_move_rounded,
           title: ui(context, "从其他密码库导入"),
           subtitle: ui(
@@ -497,6 +525,12 @@ class _SetupUnlockScreenState extends ConsumerState<SetupUnlockScreen> {
         ui(context, "请输入原设备的 SafeCode 主密码。下一步将连接您的云盘，自动拉取并解密所有数据。"),
         Icons.cloud_download_rounded,
         ui(context, "下一步：连接云端"),
+      ),
+      _SetupEntryMode.restoreFromLocal => (
+        ui(context, "从本地备份恢复"),
+        ui(context, "先为本机设置主密码（至少 8 位），下一步即可选择本地加密备份文件恢复密码库或完整软件数据。"),
+        Icons.restore_page_rounded,
+        ui(context, "下一步：选择本地备份"),
       ),
       _SetupEntryMode.importFromOther => (
         ui(context, "从其他密码库导入"),
@@ -733,6 +767,8 @@ class _SetupUnlockScreenState extends ConsumerState<SetupUnlockScreen> {
           TextField(
             controller: _passwordController,
             obscureText: _obscure,
+            autocorrect: false,
+            enableSuggestions: false,
             enabled: !_submitting,
             onSubmitted: (_) => submit(),
             decoration: InputDecoration(
