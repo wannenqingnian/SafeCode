@@ -42,6 +42,14 @@ android {
         manifestPlaceholders["safecodeAppName"] = "SafeCode"
     }
 
+    // Native libraries are shipped uncompressed so the loader can map them
+    // directly from the APK instead of extracting them on first use.
+    packaging {
+        jniLibs {
+            useLegacyPackaging = true
+        }
+    }
+
     if (rustJniDir.isPresent) {
         val rustJniDirectory = file(rustJniDir.get())
         check(rustJniDirectory.resolve("arm64-v8a/libsafecode_core.so").isFile) {

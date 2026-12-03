@@ -380,6 +380,9 @@ class _ItemDetailScreenState extends ConsumerState<ItemDetailScreen> {
                 value: field.isProtected && !_showPassword
                     ? '••••••••'
                     : field.value,
+                isParagraph:
+                    key == 'notes' ||
+                    (field.fieldType == 'text' && !field.isProtected),
                 onCopy: () => _copySensitive(field.label, field.value),
               ),
           ],
@@ -631,22 +634,67 @@ class _FieldCard extends StatelessWidget {
     required this.label,
     required this.value,
     required this.onCopy,
+    this.isParagraph = false,
   });
 
   final String label;
   final String value;
   final VoidCallback onCopy;
+  final bool isParagraph;
 
   @override
   Widget build(BuildContext context) {
+    if (!isParagraph) {
+      return Card(
+        clipBehavior: Clip.antiAlias,
+        child: ListTile(
+          onTap: onCopy,
+          title: Text(label, style: const TextStyle(fontSize: 12)),
+          subtitle: Padding(
+            padding: const EdgeInsets.only(top: 4),
+            child: Text(value, style: const TextStyle(fontSize: 15)),
+          ),
+        ),
+      );
+    }
+
+    final theme = Theme.of(context);
+    final lines = value.replaceAll('\r\n', '\n').split('\n');
     return Card(
       clipBehavior: Clip.antiAlias,
-      child: ListTile(
+      child: InkWell(
         onTap: onCopy,
-        title: Text(label, style: const TextStyle(fontSize: 12)),
-        subtitle: Padding(
-          padding: const EdgeInsets.only(top: 4),
-          child: Text(value, style: const TextStyle(fontSize: 15)),
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 12, 16, 14),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                label,
+                style: TextStyle(
+                  fontSize: 12,
+                  color: theme.colorScheme.onSurfaceVariant,
+                ),
+              ),
+              const SizedBox(height: 6),
+              for (var i = 0; i < lines.length; i++) ...[
+                if (lines[i].isEmpty)
+                  const SizedBox(height: 8)
+                else
+                  Text(
+                    lines[i],
+                    softWrap: true,
+                    style: TextStyle(
+                      fontSize: 15,
+                      height: 1.5,
+                      color: theme.colorScheme.onSurface,
+                    ),
+                  ),
+                if (i < lines.length - 1 && lines[i].isNotEmpty)
+                  const SizedBox(height: 6),
+              ],
+            ],
+          ),
         ),
       ),
     );

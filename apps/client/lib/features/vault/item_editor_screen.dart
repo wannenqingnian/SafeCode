@@ -1464,8 +1464,9 @@ class _ItemEditorScreenState extends ConsumerState<ItemEditorScreen> {
           TextField(
             controller: _notesController,
             onChanged: (_) => _session.recordUserActivity(),
-            maxLines: 4,
-            minLines: 2,
+            keyboardType: TextInputType.multiline,
+            maxLines: null,
+            minLines: 3,
             decoration: InputDecoration(
               labelText: ui(context, "笔记"),
               hintText: ui(context, "输入备注或安全笔记..."),
@@ -1610,11 +1611,13 @@ class _ItemEditorScreenState extends ConsumerState<ItemEditorScreen> {
       );
     }
 
+    final isMultilineText = field.fieldType == 'text' && !field.obscure;
     final keyboardType = switch (field.fieldType) {
       'number' || 'pin' => TextInputType.number,
       'phone' => TextInputType.phone,
       'email' => TextInputType.emailAddress,
       'url' => TextInputType.url,
+      'text' => isMultilineText ? TextInputType.multiline : TextInputType.text,
       _ => TextInputType.text,
     };
 
@@ -1625,6 +1628,8 @@ class _ItemEditorScreenState extends ConsumerState<ItemEditorScreen> {
           controller: field.controller,
           keyboardType: keyboardType,
           obscureText: field.obscure,
+          minLines: 1,
+          maxLines: isMultilineText ? null : 1,
           readOnly: isApp,
           onTap: isApp ? () => _openInstalledAppPicker(field) : null,
           onChanged: (_) {
