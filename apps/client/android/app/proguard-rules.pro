@@ -9,7 +9,10 @@
 # Keep SafeCode Android components (Activities, Autofill, Passkey CredentialProvider, Accessibility)
 -keep class com.cl.safecode.** { *; }
 
-# Keep AndroidX Biometric & Credential Manager entry points
+# Keep AndroidX Autofill (Inline Suggestions), Biometric & Credential Manager entry points
+-keep class androidx.autofill.** { *; }
+-keep class androidx.slice.** { *; }
+-dontwarn androidx.slice.**
 -keep class androidx.biometric.** { *; }
 -keep class androidx.credentials.** { *; }
 

@@ -762,7 +762,7 @@ class SettingsScreen extends ConsumerWidget {
               if (Platform.isAndroid)
                 ListTile(
                   leading: const Icon(Icons.verified_user_outlined),
-                  title: Text(ui(context, "授权默认浏览器填充网站账号")),
+                  title: Text(ui(context, "管理网站填充浏览器")),
                   onTap: () => ref
                       .read(androidSecurityProvider)
                       .confirmAutofillBrowser(),
@@ -1123,7 +1123,7 @@ class SettingsScreen extends ConsumerWidget {
                     [
                       status.enabled
                           ? ui(ctx, "系统已启用 SafeCode。")
-                          : ui(ctx, "请在系统设置里选择 SafeCode。"),
+                          : ui(ctx, "请在系统设置里选择 SafeCode CL。旧版 SafeCode 的自动填充选择不会迁移。"),
                       status.browserTrusted
                           ? ui(ctx, "当前默认浏览器已授权。")
                           : ui(ctx, "当前默认浏览器尚未授权。"),
@@ -1136,13 +1136,13 @@ class SettingsScreen extends ConsumerWidget {
               onPressed: () => Navigator.pop(ctx),
               child: Text(ui(ctx, "关闭")),
             ),
-            if (status.supported && !status.browserTrusted)
+            if (status.supported)
               TextButton(
                 onPressed: () {
                   Navigator.pop(ctx);
                   security.confirmAutofillBrowser();
                 },
-                child: Text(ui(ctx, "授权浏览器")),
+                child: Text(ui(ctx, "管理网站填充浏览器")),
               ),
             if (status.supported)
               FilledButton(

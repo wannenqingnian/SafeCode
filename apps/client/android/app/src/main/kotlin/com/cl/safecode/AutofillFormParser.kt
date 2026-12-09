@@ -54,6 +54,8 @@ internal object AutofillFormParser {
         "com.mi.globalbrowser",
     )
 
+    fun isKnownBrowser(pkg: String): Boolean = pkg in KNOWN_BROWSER_PACKAGES
+
     private val PASSWORD_KEYWORDS = listOf(
         "password", "passwd", "pwd", "passcode", "密码", "口令",
     )
@@ -108,7 +110,7 @@ internal object AutofillFormParser {
     ): AutofillFormTarget? {
         val caller = structure.activityComponent?.packageName
         if (caller.isNullOrBlank() || caller == context.packageName) return null
-        val browser = caller in KNOWN_BROWSER_PACKAGES || AutofillBrowserTrust.isDefault(context, caller)
+        val browser = isKnownBrowser(caller) || AutofillBrowserTrust.isDefault(context, caller)
 
         val forms = mutableListOf<ParsedForm>()
         for (i in 0 until structure.windowNodeCount) {

@@ -780,6 +780,7 @@ const uiTranslations = <String, (String, String)>{
   "换一个": ("Change", "換一個"),
   "授权人": ("Authorized Person", "授權人"),
   "授权浏览器": ("authorized browser", "授權瀏覽器"),
+  "管理网站填充浏览器": ("Manage Browsers for Autofill", "管理網站填充瀏覽器"),
   "授权默认浏览器填充网站账号": (
     "authorizes the default browser to populate the website account",
     "授權預設瀏覽器填充網站賬號",
@@ -1304,6 +1305,10 @@ const uiTranslations = <String, (String, String)>{
   "请在系统设置里选择 SafeCode。": (
     "Please select SafeCode in system settings.",
     "請在系統設定裡選擇 SafeCode。",
+  ),
+  "请在系统设置里选择 SafeCode CL。旧版 SafeCode 的自动填充选择不会迁移。": (
+    "Select SafeCode CL in system settings. An autofill selection from an older SafeCode version does not carry over.",
+    "請在系統設定裡選擇 SafeCode CL。舊版 SafeCode 的自動填充選擇不會移轉。",
   ),
   "请填写卡片标题": ("Please fill in the card title", "請填寫卡片標題"),
   "请妥善保存 256-bit 恢复码": (

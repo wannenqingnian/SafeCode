@@ -71,7 +71,7 @@
              This is used by the Flutter tool to generate GeneratedPluginRegistrant.java -->
         <service
             android:name=".SafeCodeAutofillService"
-            android:label="SafeCode 自动填充"
+            android:label="SafeCode CL"
             android:exported="true"
             android:permission="android.permission.BIND_AUTOFILL_SERVICE">
             <intent-filter>

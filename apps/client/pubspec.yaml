@@ -1,7 +1,7 @@
 name: safecode
 description: "SafeCode — Zero-knowledge, end-to-end encrypted multi-platform password manager."
 publish_to: 'none'
-version: 1.0.3+33
+version: 1.0.4+34
 
 environment:
   sdk: ^3.13.5

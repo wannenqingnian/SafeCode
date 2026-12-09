@@ -258,6 +258,13 @@ open class MainActivity : FlutterFragmentActivity() {
 
     protected fun hasPendingAutofill() = pendingUsernameId != null || pendingPasswordId != null
 
+    private fun isAutofillWebCallerAllowed(caller: String): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return false
+        val isBrowser = AutofillFormParser.isKnownBrowser(caller) ||
+            AutofillBrowserTrust.isDefault(this, caller)
+        return !isBrowser || AutofillBrowserTrust.isTrusted(this, caller)
+    }
+
     protected fun keepAutofillSuggestionOnDismiss() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || !hasPendingAutofill()) return
         val caller = pendingAutofillPackage ?: return
@@ -266,7 +273,7 @@ open class MainActivity : FlutterFragmentActivity() {
         val clientState = pendingAutofillClientState
         val structure = pendingAutofillStructure
         clearPendingAutofill()
-        if (domain != null && !AutofillBrowserTrust.isTrusted(this, caller)) return
+        if (domain != null && !isAutofillWebCallerAllowed(caller)) return
 
         // A canceled Android authentication result destroys the current fill session.
         // Replace its response with a fresh selection entry containing no credentials.
@@ -357,7 +364,9 @@ open class MainActivity : FlutterFragmentActivity() {
                         )
                     }
                     "confirmAutofillBrowser" -> {
-                        AutofillBrowserTrust.confirm(this)
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                            AutofillBrowserTrust.confirm(this)
+                        }
                         result.success(null)
                     }
                     "setAutofillInlineSuggestions" -> {
@@ -472,7 +481,8 @@ open class MainActivity : FlutterFragmentActivity() {
                                 manager?.isAutofillSupported == true),
                             "enabled" to (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
                                 manager?.hasEnabledAutofillServices() == true),
-                            "browserTrusted" to AutofillBrowserTrust.isDefaultTrusted(this),
+                            "browserTrusted" to (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+                                AutofillBrowserTrust.isDefaultTrusted(this)),
                         ))
                     }
                     "openAutofillSettings" -> {
@@ -654,7 +664,7 @@ open class MainActivity : FlutterFragmentActivity() {
                     }
                     "completeAutofill" -> {
                         if (!pendingAutofillDomain.isNullOrEmpty() &&
-                            pendingAutofillPackage?.let { AutofillBrowserTrust.isTrusted(this, it) } != true) {
+                            pendingAutofillPackage?.let { isAutofillWebCallerAllowed(it) } != true) {
                             clearPendingAutofill()
                             setResult(Activity.RESULT_CANCELED)
                             result.success(false)
