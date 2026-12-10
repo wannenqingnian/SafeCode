@@ -149,6 +149,41 @@ jobs:
           cargo build --locked --release --features vault-sqlite
           Copy-Item target/release/safecode_core.dll ../../apps/client/windows/safecode_core.dll -Force
 
+      - name: Ensure unzip is available for flutter-action
+        shell: bash
+        run: |
+          if command -v unzip >/dev/null 2>&1; then
+            exit 0
+          fi
+          shim_dir="$(cygpath -u "$RUNNER_TEMP")/bin"
+          mkdir -p "$shim_dir"
+          cat > "${shim_dir}/unzip" << 'EOF'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          dest="."
+          archive=""
+          while [ $# -gt 0 ]; do
+            case "$1" in
+              -q|-o) shift ;;
+              -d) dest="$2"; shift 2 ;;
+              -*) shift ;;
+              *) archive="$1"; shift ;;
+            esac
+          done
+          mkdir -p "$dest"
+          dest_win="$(cygpath -w "$dest")"
+          arch_win="$(cygpath -w "$archive")"
+          if command -v 7z >/dev/null 2>&1; then
+            exec 7z x -y -o"$dest_win" "$arch_win" >/dev/null
+          elif [ -x "/c/Program Files/7-Zip/7z.exe" ]; then
+            exec "/c/Program Files/7-Zip/7z.exe" x -y -o"$dest_win" "$arch_win" >/dev/null
+          else
+            exec /c/Windows/System32/tar.exe -xf "$arch_win" -C "$dest_win"
+          fi
+          EOF
+          chmod +x "${shim_dir}/unzip"
+          cygpath -w "$shim_dir" >> "$GITHUB_PATH"
+
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
