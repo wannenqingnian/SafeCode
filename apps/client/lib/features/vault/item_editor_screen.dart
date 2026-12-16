@@ -1,3 +1,5 @@
+import 'dart:convert';
+import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:file_picker/file_picker.dart';
@@ -8,6 +10,9 @@ import '../../core/l10n/app_strings.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:uuid/uuid.dart';
 
+import '../../core/bridge/desktop_passkey.dart';
+import '../../core/crypto/crypto_engine.dart';
+import '../../core/crypto/rust_argon2_ffi.dart';
 import '../../core/crypto/password_generator.dart';
 import '../../core/crypto/totp_engine.dart';
 import '../../core/security/android_security_service.dart';
@@ -17,6 +22,7 @@ import '../../core/vault/card_templates.dart';
 import '../../core/vault/vault_models.dart';
 import '../generator/generator_preferences.dart';
 import 'totp_qr_scanner_screen.dart';
+import 'passkey_qr_scanner_screen.dart';
 
 class _EditableField {
   _EditableField({
@@ -86,6 +92,7 @@ class _ItemEditorScreenState extends ConsumerState<ItemEditorScreen> {
   bool _saving = false;
   bool _showHistoryPasswords = false;
   String? _lastAutoAppTitle;
+  final List<PasskeyCredential> _passkeys = [];
 
   late final TextEditingController _titleController;
   late final TextEditingController _notesController;
@@ -124,6 +131,7 @@ class _ItemEditorScreenState extends ConsumerState<ItemEditorScreen> {
       _titleController = TextEditingController(text: existing.payload.title);
       _notesController = TextEditingController(text: existing.payload.notes);
       _tags.addAll(existing.payload.tags);
+      _passkeys.addAll(existing.payload.passkeys);
       _hydrateFieldsFromPayload(existing.payload);
       _prefetchLinkedAppIcons();
     } else if (tpl != null) {
@@ -1255,7 +1263,7 @@ class _ItemEditorScreenState extends ConsumerState<ItemEditorScreen> {
       fieldLayout: fieldLayout,
       passwordHistory: widget.existingItem?.payload.passwordHistory ?? const [],
       attachments: widget.existingItem?.payload.attachments ?? const [],
-      passkeys: widget.existingItem?.payload.passkeys ?? const [],
+      passkeys: List<PasskeyCredential>.from(_passkeys),
       colorHex: _colorHex,
       iconName: _iconName,
       importSourceId: widget.existingItem?.payload.importSourceId,
@@ -1600,6 +1608,10 @@ class _ItemEditorScreenState extends ConsumerState<ItemEditorScreen> {
 
           const SizedBox(height: 20),
 
+          _buildPasskeySection(theme),
+
+          const SizedBox(height: 20),
+
           Row(
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
@@ -1619,6 +1631,272 @@ class _ItemEditorScreenState extends ConsumerState<ItemEditorScreen> {
         ],
       ),
     ),
+    );
+  }
+
+  /// 站点通行密钥（WebAuthn / FIDO2）区块：为本条目生成新密钥或删除已有密钥。
+  Widget _buildPasskeySection(ThemeData theme) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          children: [
+            Icon(Icons.key_rounded, size: 18, color: theme.colorScheme.primary),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                _passkeys.isEmpty
+                    ? ui(context, "通行密钥")
+                    : ui(context, "通行密钥 ({0})", [_passkeys.length]),
+                style: theme.textTheme.titleSmall,
+              ),
+            ),
+            TextButton.icon(
+              onPressed: _saving ? null : _addPasskey,
+              icon: const Icon(Icons.add_circle_outline_rounded, size: 18),
+              label: Text(ui(context, "添加")),
+            ),
+            const SizedBox(width: 4),
+            TextButton.icon(
+              onPressed: _saving ? null : _importPasskeyFromQr,
+              icon: const Icon(Icons.qr_code_scanner_rounded, size: 18),
+              label: Text(ui(context, "扫码导入")),
+            ),
+          ],
+        ),
+        if (_passkeys.isEmpty)
+          Padding(
+            padding: const EdgeInsets.only(top: 4),
+            child: Text(
+              ui(context, "为本条目创建一个站点通行密钥，可在浏览器扩展中免密登录"),
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: theme.colorScheme.onSurfaceVariant,
+              ),
+            ),
+          ),
+        for (final (index, pk) in _passkeys.indexed)
+          ListTile(
+            contentPadding: EdgeInsets.zero,
+            dense: true,
+            leading: const Icon(Icons.key_rounded),
+            title: Text(pk.username, overflow: TextOverflow.ellipsis),
+            subtitle: Text(pk.rpId, overflow: TextOverflow.ellipsis),
+            trailing: IconButton(
+              tooltip: ui(context, "删除"),
+              icon: const Icon(Icons.delete_outline_rounded),
+              onPressed: _saving
+                  ? null
+                  : () => setState(() => _passkeys.removeAt(index)),
+            ),
+          ),
+      ],
+    );
+  }
+
+  Future<void> _addPasskey() async {
+    final username = _firstLoginValue();
+    final rpId = _deriveRpId();
+    if (rpId == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            ui(context, "请先填写 https:// 开头的网址，再添加通行密钥"),
+          ),
+        ),
+      );
+      return;
+    }
+    if (username.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(ui(context, "请先填写账号，再添加通行密钥"))),
+      );
+      return;
+    }
+    if (_passkeys.any(
+      (k) => k.rpId == rpId && k.username.toLowerCase() == username.toLowerCase(),
+    )) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(ui(context, "该账号在此站点已有通行密钥"))),
+      );
+      return;
+    }
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(ui(ctx, "添加通行密钥")),
+        content: Text(ui(ctx, "将为 {0} 在 {1} 创建一个新的站点通行密钥", [username, rpId])),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: Text(ui(ctx, "取消")),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: Text(ui(ctx, "创建")),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    setState(() => _saving = true);
+    try {
+      final crypto = ref.read(cryptoEngineProvider);
+      final rust = crypto is DartCryptoEngine ? crypto.nativeCore : null;
+      final created = DesktopPasskey.create(
+        rpId: rpId,
+        origin: 'https://$rpId',
+        challenge: DesktopPasskey.encode(_randomChallenge(rust)),
+        userHandle: DesktopPasskey.encode(_randomUserHandle(rust)),
+        username: username,
+        rust: rust,
+      );
+      if (!mounted) return;
+      setState(() {
+        _passkeys.add(created.passkey);
+        _saving = false;
+      });
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(ui(context, "通行密钥已添加，保存条目后生效"))),
+      );
+    } catch (e) {
+      if (mounted) {
+        setState(() => _saving = false);
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(ui(context, "生成通行密钥失败，请重试"))),
+        );
+      }
+    }
+  }
+
+  String _firstLoginValue() {
+    for (final f in _fields) {
+      if (f.fieldType != 'login' && f.fieldType != 'email') continue;
+      final v = f.controller.text.trim();
+      if (v.isNotEmpty) return v;
+    }
+    return '';
+  }
+
+  /// 从条目的第一个 https 网址推导 WebAuthn RP ID（仅保留主机名）。
+  String? _deriveRpId() {
+    for (final f in _fields) {
+      if (f.fieldType != 'url') continue;
+      final raw = f.controller.text.trim();
+      if (raw.isEmpty) continue;
+      final uri = Uri.tryParse(
+        raw.contains('://') ? raw : 'https://$raw',
+      );
+      final host = uri?.host.toLowerCase();
+      if (host != null && host.isNotEmpty && host.contains('.')) {
+        return host;
+      }
+    }
+    return null;
+  }
+
+  static Uint8List _randomUserHandle(RustVaultCrypto? rust) {
+    return rust?.randomBytes(16) ?? _fallbackRandom(16);
+  }
+
+  /// Rust 与 Dart 路径都要求 challenge 为 16-1024 字节的 base64url 值。
+  static Uint8List _randomChallenge(RustVaultCrypto? rust) {
+    return rust?.randomBytes(32) ?? _fallbackRandom(32);
+  }
+
+  static Uint8List _fallbackRandom(int length) {
+    final random = Random.secure();
+    return Uint8List.fromList(
+      List.generate(length, (_) => random.nextInt(256)),
+    );
+  }
+
+  /// 从二维码导入通行密钥：支持 otpauth-migration 迁移二维码与手动粘贴。
+  Future<void> _importPasskeyFromQr() async {
+    final raw = await Navigator.of(context).push<String>(
+      MaterialPageRoute(builder: (_) => const PasskeyQrScannerScreen()),
+    );
+    if (raw == null || raw.isEmpty || !mounted) return;
+
+    final draft = parseOtpauthMigration(raw);
+    if (draft != null) {
+      await _applyImportedPasskey(
+        username: draft.username,
+        rpId: draft.rpId,
+        privateKeyPkcs8: draft.privateKeyPkcs8,
+        userHandle: draft.userHandle,
+        credentialId: draft.credentialId,
+      );
+      return;
+    }
+
+    // 非 otpauth-migration 格式：提示并让用户确认是否按 FIDO 密钥句柄导入。
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(ui(ctx, "导入二维码内容")),
+        content: Text(ui(ctx, "未识别为 otpauth-migration 迁移二维码。\n\n内容：\n{0}", [raw])),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: Text(ui(ctx, "取消")),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: Text(ui(ctx, "仍然导入")),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    await _applyImportedPasskey(
+      username: _firstLoginValue(),
+      rpId: _deriveRpId() ?? '',
+      privateKeyPkcs8: base64UrlNoPad(utf8.encode(raw)),
+      userHandle: '',
+      credentialId: '',
+    );
+  }
+
+  Future<void> _applyImportedPasskey({
+    required String username,
+    required String rpId,
+    required String privateKeyPkcs8,
+    required String userHandle,
+    required String credentialId,
+  }) async {
+    if (username.isEmpty || rpId.isEmpty || privateKeyPkcs8.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            ui(context, "导入失败：请先填写账号与 https 网址，再扫码导入"),
+          ),
+        ),
+      );
+      return;
+    }
+    if (_passkeys.any(
+      (k) => k.rpId == rpId && k.username.toLowerCase() == username.toLowerCase(),
+    )) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(ui(context, "该账号在此站点已有通行密钥"))),
+      );
+      return;
+    }
+    final passkey = PasskeyCredential(
+      credentialId: credentialId.isEmpty
+          ? base64UrlNoPad(utf8.encode('$rpId|$username|$userHandle'))
+          : credentialId,
+      rpId: rpId,
+      userHandle: userHandle,
+      username: username,
+      privateKeyPkcs8: privateKeyPkcs8,
+      createdAt: DateTime.now().toUtc(),
+    );
+    if (!mounted) return;
+    setState(() => _passkeys.add(passkey));
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text(ui(context, "已扫码导入通行密钥，保存条目后生效"))),
     );
   }
 
